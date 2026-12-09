@@ -17,6 +17,9 @@ wifi-wabbit-backend-sim.workspace = true
 wifi-wabbit-ui.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
 
-# Real backends per platform (Windows follows, see README roadmap).
+# Real backend per platform; anywhere else the simulation runs.
 [target.'cfg(target_os = "linux")'.dependencies]
 wifi-wabbit-backend-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wifi-wabbit-backend-windows.workspace = true

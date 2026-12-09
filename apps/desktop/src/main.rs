@@ -2,7 +2,7 @@
 //! by default (`./wifi-wabbit-logs`), no installation needed.
 //!
 //! Invocations:
-//!   wifi-wabbit                    # Linux: real nl80211 backend; otherwise simulation
+//!   wifi-wabbit                    # Linux: nl80211, Windows: Native Wifi; otherwise simulation
 //!   wifi-wabbit --sim              # simulation, desktop profile
 //!   wifi-wabbit --android-profile  # simulation with Android gaps ("not measurable")
 //!   wifi-wabbit --size 400x800     # initial window size in points (layout checks, screenshots)
@@ -28,8 +28,11 @@ fn real_sources() -> Option<Sources> {
     {
         Some(wifi_wabbit_backend_linux::sources())
     }
-    // TODO(backend-windows): WLAN API (wlanapi) + ETW; simulation until then.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Some(wifi_wabbit_backend_windows::sources())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }

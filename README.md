@@ -12,19 +12,20 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.4.3)
+## 0. Status (version 0.5.0)
 
 | Component | Status |
 |---|---|
-| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 26 unit tests green (incl. the memory of the connected SSID's access points) |
+| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 37 unit tests green (incl. the memory of the connected SSID's access points and the shared HTTP probe `http_probe`, used by Linux and Windows) |
 | `backend-sim`: simulation backend with Desktop and Android profiles | **implemented** (UI development, demo, gap presentation); 6 integration tests drive the real `Monitor` (online check at start, AP memory, the one-time setup button) |
 | `ui`: egui interface (continuous 1–3 column layout, text zoom, nothing ever hidden), 3 layout tests | **implemented**, visually checked under Xvfb at 320 – 1900 px width, including 130 % zoom and a 360 px-high landscape window |
-| `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started, Windows target type-checked only |
+| `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started; the Windows target is type-checked and has never been started on Windows |
 | `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. The app currently shows the **simulation** only (Android profile) |
 | Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. No CI (GitHub Actions or similar) exists |
-| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, proxy, TCP RTT/retransmits (sock_diag), passive DNS latency, one-time capability setup, HTTP probe | **implemented, 118 tests green — but developed without Wi-Fi hardware.** Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution and DNS timing), DHCP/proxy parsers on sample texts, kernel address lifetimes against the real kernel (loopback and a temporary leased address), `nmcli` path with a stand-in script, **`sock_diag` against the real kernel (loopback connection), the DNS packet filter (kernel BPF program checked with a test interpreter, and live on loopback with a delayed answer), the capability handling (dropping `CAP_NET_RAW` is visible and irreversible; a socket opened before the drop still captures afterwards; file capabilities written by the real `setcap` are read back correctly and vanish when the file is rewritten), and the whole path as an unprivileged user with a real file capability (`examples/dns_check`: a DNS server answering after 40 ms is measured as 40.3 ms)**. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhcpcd / dhclient installations and real desktop proxy settings (A3); the DNS listener on a real Wi-Fi interface; the real polkit dialog behind the "Enable DNS measurement" button (`pkexec` is not installed in the development environment – a stand-in script was used) |
-| Real backends `windows`, `android` (JNI) | **open** — only the simulation runs there so far |
-| Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver, DNS time reported); HTTPS, Windows, Android **open** |
+| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, proxy, TCP RTT/retransmits (sock_diag), passive DNS latency, one-time capability setup, HTTP probe | **implemented, 111 tests green — but developed without Wi-Fi hardware.** (Seven probe tests moved to `core` with the shared HTTP probe.) Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution and DNS timing), DHCP/proxy parsers on sample texts, kernel address lifetimes against the real kernel (loopback and a temporary leased address), `nmcli` path with a stand-in script, **`sock_diag` against the real kernel (loopback connection), the DNS packet filter (kernel BPF program checked with a test interpreter, and live on loopback with a delayed answer), the capability handling (dropping `CAP_NET_RAW` is visible and irreversible; a socket opened before the drop still captures afterwards; file capabilities written by the real `setcap` are read back correctly and vanish when the file is rewritten), and the whole path as an unprivileged user with a real file capability (`examples/dns_check`: a DNS server answering after 40 ms is measured as 40.3 ms)**. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhcpcd / dhclient installations and real desktop proxy settings (A3); the DNS listener on a real Wi-Fi interface; the real polkit dialog behind the "Enable DNS measurement" button (`pkexec` is not installed in the development environment – a stand-in script was used) |
+| `backend-windows`: Native Wifi (`WlanGetNetworkBssList`, `WlanQueryInterface`, `WlanRegisterNotification`), IP Helper (adapters, DHCP lease, `GetIfEntry2`), TCP RTT/retransmits (`GetPerTcpConnectionEStats`, administrator only), DNS latency from the DNS-Client event log (button "Enable DNS measurement"), proxy (WinINET/WinHTTP), HTTP probe (`IP_UNICAST_IF`) | **implemented, 42 tests green — but never run on Windows and never with Wi-Fi hardware.** All Win32 calls are type-checked against `windows-sys` for `x86_64-pc-windows-gnu`. Everything that can be separated from the OS lives in modules that compile on every host and are tested under Linux on synthetic bytes: the `WLAN_BSS_ENTRY` block (bounds, IE offset, kHz, FILETIME age), the notification state machine (connect / roam with duration / disconnect with reason), address and lease lists, proxy summary, TCP statistics window, DNS event XML and latency tracker, tooltip texts, `IP_UNICAST_IF` byte order. **Not tested:** every call into Windows (the `cfg(windows)` layer) and all assumptions listed under "First Windows check" in section 2/A1 |
+| Real backend `android` (JNI) | **open** — only the simulation runs there so far |
+| Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver, DNS time reported); Windows: **implemented, untested on Windows** (`IP_UNICAST_IF`, same HTTP code as Linux); HTTPS, Android **open** |
 | UI language | **English only** (strings are hard-coded); a translation layer for further languages is **open** |
 
 All statements in section 2 about operating-system APIs are **requirements/research status**, not verified implementation. Where something could not be checked against primary documentation, it says "(verify)".
@@ -87,11 +88,14 @@ wifi-wabbit/
 │   ├── core/                   # platform-neutral, no UI/OS deps (only chrono)
 │   │   └── src/ lib.rs models.rs traits.rs events.rs
 │   │            ie_parser.rs correlator.rs sink.rs monitor.rs
+│   │            http_probe.rs text.rs     # shared HTTP probe, small text helpers
 │   ├── backend-sim/            # simulation (profiles: Desktop | AndroidLike)
 │   ├── backend-linux/          # nl80211 (own Netlink layer over libc), /sys, /proc, HTTP probe
 │   │   └── src/ netlink.rs nl80211.rs sysnet.rs probe.rs lib.rs
 │   │                           # (open: wpa_supplicant control socket)
-│   ├── backend-windows/        # (open) WLAN API, EvtSubscribe, IP Helper
+│   ├── backend-windows/        # Native Wifi, IP Helper, EStats, event log, WinHTTP proxy
+│   │   └── src/ bss.rs notif.rs netinfo.rs proxy.rs tcpstats.rs dnsevt.rs notes.rs util.rs   # pure, host-tested
+│   │            wlan.rs iphlp.rs estats.rs evt.rs elevate.rs probe.rs perf.rs backend.rs   # cfg(windows) only
 │   ├── backend-android/        # (open) JNI -> public Android APIs
 │   └── ui/                     # egui: theme.rs panels.rs app.rs
 └── apps/
@@ -188,6 +192,8 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 
 **Windows:** Interface GUID from `WlanEnumInterfaces`; probe via `IP_UNICAST_IF` (a source address alone typically does not force the interface path because of the weak-host model).
 
+**Implemented (`backend-windows`):** the adapter list comes from `WlanEnumInterfaces`; the probe sets `IP_UNICAST_IF` (interface index in network byte order for IPv4, host order for IPv6) on its socket. If the adapter's index cannot be resolved, the probe reports `TcpRefused` instead of quietly using another interface. That Windows really keeps the check on the Wi-Fi interface while a second network is up is **not verified** (see the first Windows check below).
+
 **Linux:** Interface name; probe with `SO_BINDTODEVICE` (alternatively `reqwest::ClientBuilder::interface`, if `reqwest` is used).
 
 **Android:** Usually a single Wi-Fi adapter (`wlan0`). Probe via `Network.bindSocket()` onto the Wi-Fi `Network` (through JNI); otherwise traffic may go over cellular.
@@ -199,6 +205,17 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 **Why:** 500 ms polling loses intermediate roams and sub-second dropouts; exactly these are diagnostically relevant.
 
 **Windows:** `EvtSubscribe` on `Microsoft-Windows-WLAN-AutoConfig/Operational` (connection/disconnection typically 8001–8003, association/security phases in the 11xxx range; exact IDs are version-dependent, so filter by category instead of hard-coding). The reason code is part of the event. Additionally `Microsoft-Windows-Dhcp-Client/Operational` and `Microsoft-Windows-DNS-Client/Operational` (the channel may first have to be enabled, see C3). Check read permission on the Operational channels (administrators or "Event Log Readers"). The `radiochron` crate exists (Wi-Fi diagnostics) but is not an event API — a reference, not a dependency.
+
+**Implemented (`backend-windows`) — differs from the line above:** events come from **`WlanRegisterNotification`** (ACM and MSM sources, one dedicated handle) instead of the WLAN-AutoConfig event log: the notifications arrive immediately, carry the `WLAN_REASON_CODE` directly and need no read permission on a log. The callback only queues the raw notification; a worker thread decodes it (the callback must not call back into the WLAN API). Mapping: *connection complete* → connect; *roaming start/end* → roam with the duration between the two (BSSID of the new AP looked up in the BSS list, up to three tries); *disconnected* → disconnect with a reason of the domain `WindowsWlan` (the program waits up to 1.5 s for the ACM message that carries the reason); associating/authenticating/associated and "link quality degraded/improved" become text events, a removed adapter becomes a link-down event; the plain signal-quality notification is ignored (the RSSI graph is polled). Retries and beacon loss are **not measurable** on Windows (no counters). `Microsoft-Windows-Dhcp-Client/Operational` is not read.
+
+**First Windows check (recommended, not yet done):** everything below was written from the documentation and type-checked, never executed.
+1. Start the program on a Windows machine with a Wi-Fi adapter: are the adapter, SSID, BSSID, RSSI, channel, link rates and the access-point list shown? (`WlanQueryInterface` opcodes, `WLAN_BSS_ENTRY` layout.)
+2. Roam between two access points: is exactly one roam logged, with a plausible duration? Switch Wi-Fi off and on: connect/disconnect with a reason? (Order and content of ACM/MSM notifications.)
+3. The *Last seen* age of access points: plausible, or empty? (`ullHostTimestamp` is assumed to be a FILETIME and checked for plausibility; if it is not, the age stays empty on purpose.)
+4. As administrator: do *TCP RTT* and *TCP retrans* appear while something is downloading? (Per-connection collection is switched on when a connection is first seen; the first values arrive on the next sample.)
+5. Press **Enable DNS measurement** (UAC prompt): does *DNS latency* appear after the restart? Event IDs 3006/3008 and the XML field names (`QueryName`, `QueryType`, `Execution/@ProcessID`, `TimeCreated/@SystemTime`) are taken from documentation and **unverified** — compare with Event Viewer → `Microsoft-Windows-DNS-Client/Operational`. If the log cannot be read without administrator rights or the "Event Log Readers" group, the card says so.
+6. With Ethernet connected as well: does the online check still go over Wi-Fi (`IP_UNICAST_IF`)? Compare with the route the packets take (Wireshark on the Wi-Fi adapter).
+7. DHCP row and lease times on a DHCP network and on a static address (`GetAdaptersInfo`); proxy row with and without a proxy configured in Windows settings.
 
 **Linux:** Netlink `nl80211` (implemented with a small Generic Netlink layer of our own over `libc`; no `neli`) with multicast group `mlme`. **Correction:** Which events arrive depends on the driver type. On most laptops (SoftMAC, e.g. `iwlwifi` + `wpa_supplicant`) authentication/association run in userspace; the kernel reports `NL80211_CMD_AUTHENTICATE`/`ASSOCIATE`/`DEAUTHENTICATE`/`DISASSOCIATE`. `NL80211_CMD_CONNECT`/`ROAM` is sent by the kernel only for drivers with an internal SME (FullMAC). `NL80211_CMD_DEL_STATION` concerns AP/mesh operation and is **not** relevant for a client (previous version wrong). Beacon loss comes via CQM: `NL80211_CMD_NOTIFY_CQM` with a nested `NL80211_ATTR_CQM` containing the flag `NL80211_ATTR_CQM_BEACON_LOSS_EVENT` — **correction** of the interim version, which named `NL80211_CQM_BEACON_LOSS_EVENT` (that name does not exist; the enum value `NL80211_CQM_RSSI_BEACON_LOSS_EVENT` is marked "reserved, never sent" in the header). Whether a driver sends the event depends on its CQM support. Additionally the `wpa_supplicant` control socket (`/run/wpa_supplicant/<iface>`, `ATTACH`; events `CTRL-EVENT-DISCONNECTED … reason=… locally_generated=…`, `CTRL-EVENT-CONNECTED`) for reason code and auth details; access requires group membership/permissions, with fallback to plain nl80211 events. DHCP via D-Bus (`org.freedesktop.NetworkManager`) or lease files (NetworkManager or `systemd-networkd`).
 
@@ -236,6 +253,8 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 
 **Windows:** `WlanQueryInterface` (`wlan_intf_opcode_current_connection`), `GetAdaptersAddresses`; proxy/WPAD from the WinHTTP/WinINET configuration.
 
+**Implemented (`backend-windows`):** SSID/BSSID/PHY type/rates from the current connection; RSSI from the dedicated opcode, else from the BSS entry of the connected AP, else "not measurable"; channel and band from the BSS entry (centre frequency in kHz) with the channel number as a fallback; addresses, gateways, DNS and subnet from `GetAdaptersAddresses`; DHCP (on/off) from the same call, **server and lease times from `GetAdaptersInfo`** (IPv4 only). Proxy: WinINET settings of the current user (`WinHttpGetIEProxyConfigForCurrentUser`: auto-detect, PAC URL, manual list, bypass) and the machine-wide WinHTTP proxy; credentials in a proxy URL are masked. **WPAD via DHCP option 252 cannot be read passively** on Windows and stays "not measurable" (with a note); the *auto-detect* flag of the WinINET settings is shown instead.
+
 **Linux:** `netdev` crate (adapter data), `/etc/resolv.conf` or `resolvectl`; signal/rate from `NL80211_CMD_GET_STATION`/`iw dev <iface> link`.
 
 **Linux — DHCP lease (implemented, `crates/backend-linux/src/{dhcp,rtnl,exec}.rs`):** The kernel has no "lease" API; the lease lives in the DHCP client, whose files and tools differ per distribution. Two kinds of sources are therefore combined:
@@ -268,6 +287,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 **Note (new):** The radio counters (`retries`, `beacon_loss`) are **per association** and are reset on roam or reconnect. Delta calculation must tolerate counter resets (in code: `saturating_sub` ⇒ 0 instead of underflow; a reset must not be counted as "0 retries" when the source changes — open).
 
 **Windows:** `GetIfTable2` (`MIB_IF_ROW2.InErrors/OutErrors/InDiscards/OutDiscards`). Retries can only be derived from the WLAN event log.
+
+**Implemented (`backend-windows`):** `GetIfEntry2` for the selected adapter (errors and discards). Retries and beacon loss: **not measurable** (no counters; the WLAN-AutoConfig log is not read).
 
 **Linux:** `/sys/class/net/<iface>/statistics/{rx_errors,tx_errors,rx_dropped,tx_dropped}`. **Correction:** Retries and beacon losses come reliably from nl80211 station info (`NL80211_CMD_GET_STATION`: `tx retries`, `tx failed`, `beacon loss`; on the command line `iw dev <iface> station dump`). `/proc/net/wireless` (fields `retry`, `missed beacon`) is a Wireless Extensions relic and is not populated by many nl80211 drivers — fallback only.
 
@@ -315,6 +336,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Windows:** `GetIfTable2` (`InOctets`, `OutOctets`). **Linux:** `/sys/class/net/<iface>/statistics/{rx_bytes,tx_bytes}`.
 
+**Implemented (`backend-windows`):** `GetIfEntry2` (`InOctets`/`OutOctets`) for the selected adapter, read through its interface GUID → LUID → index.
+
 **Android:** `TrafficStats` — app-wide or device-wide, not per interface; label as an approximation (meaningful only when cellular is inactive).
 
 #### C2 · TCP RTT and retransmits from real flows
@@ -327,6 +350,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Windows:** `GetPerTcpConnectionEStats` with `TcpConnectionEstatsPath` (`SmoothedRtt` in `TCP_ESTATS_PATH_ROD_v0`). **Correction:** Enabling the statistic per connection (`SetPerTcpConnectionEStats`) requires administrator rights. Global retransmits: `GetTcpStatisticsEx2` → field `dwRetransSegs` (previous version: `dwRetransmittedSegments`, which does not exist).
 
+**Implemented (`backend-windows`):** only when the program runs as **administrator** (otherwise the counters card says so and the values stay "not measurable"). `GetExtendedTcpTable` (IPv4 and IPv6, established connections) is attributed to the adapter by local address; at most 256 connections per sample; collection is switched on for a connection the first time it is seen (`SetPerTcpConnectionEStats`, Path and Data), so its values start with the next sample. RTT = median of the smoothed RTTs of connections that took a new sample in the last 10 s; retransmits = retransmitted segments (`PktsRetrans`) ÷ data segments sent (`DataSegsOut`) over that window, shown only after at least 20 segments (the same rules as on Linux). Global `GetTcpStatisticsEx2` is not used.
+
 **Linux (implemented):** `NETLINK_SOCK_DIAG` (`SOCK_DIAG_BY_FAMILY`, `INET_DIAG_INFO` = `tcp_info`; the interface `ss -ti` uses), IPv4 and IPv6, **no privileges needed**. Connections are attributed to the interface by their **local address**; IPv4-mapped IPv6 addresses count as IPv4. **RTT** = median of the smoothed RTT of all established connections that received an ACK in the last 10 s (idle connections keep an old value that would mislead). **Retransmits** = Σ Δ`total_retrans` / Σ Δ`segs_out` per connection over a 10 s window (a long-lived connection does not bring its whole history); fewer than 20 segments in the window ⇒ no percentage ("too little traffic"). Kernels before 4.2 lack `segs_out`: that value is then unknown, not 0. The counters card says *why* a value is missing: "no TCP traffic" vs. "too little traffic" vs. an error, and a tooltip names the number of connections the value is based on.
 
 **Android:** **Not publicly available.** Documented gap. Substitute: the online check provides RTT (D1), but must be presented separately as an **active** metric.
@@ -338,6 +363,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 **Why:** DNS is the most common cause of "Wi-Fi feels slow".
 
 **Windows:** `Microsoft-Windows-DNS-Client/Operational` — events 3006 (query started) and 3008 (query completed). **Correction:** The events contain no ready-made latency; it must be computed from the timestamp difference of related events. The channel is disabled by default and must be enabled (administrator right) (verify).
+
+**Implemented (`backend-windows`):** a live `EvtSubscribe` (future events only) on the channel; start (3006) and completion (3008) are paired per query name/type/process, the latency is the timestamp difference. The value is **system-wide** (Windows does not say which adapter a query used) and includes answers from the DNS cache; answers below 1 ms are ignored as cache hits. Median over 60 s. The card shows why a value is missing: *listening* (no query yet), *channel disabled*, *access denied*, *failed*. **Button "Enable DNS measurement"** (shown when the channel is off): runs `wevtutil.exe sl Microsoft-Windows-DNS-Client/Operational /e:true` elevated (one UAC prompt, waits up to 120 s) and then offers the restart. Encrypted DNS (DoH) may not appear in this log. Event IDs, field names and the need for administrator rights to read the channel are **unverified** (see the first Windows check).
 
 **Linux (implemented):** `systemd-resolved` offers counters but **no latencies**, so the latency is taken from the wire: a packet socket (`AF_PACKET`, `SOCK_DGRAM`) bound to the interface with a small kernel BPF filter (UDP port 53, IPv4 and IPv6, unfragmented) — only DNS packets are ever copied to user space, **nothing is sent**. Query and response are paired by (client, port, server, transaction id); a retransmitted query keeps its first timestamp (that is what the user waited); the value is the **median of the last 60 s**. It needs **`CAP_NET_RAW`** – but only to *open* the socket. A process cannot grant itself a capability; it can only drop one. So the capability is given to the **file** (`setcap`), and the program uses it like this: first thing in `main`, before any thread exists, `early_init()` opens the socket, filter attached but not yet bound, and then **drops `CAP_NET_RAW`** (effective, permitted, inheritable). The GUI and every thread it starts run without the capability; binding the already open socket to an interface needs none, so a change of adapter just rebinds it. (On kernels before 5.7 the capability is kept, because `SO_BINDTODEVICE` of the online check needs it there.)
 
@@ -370,7 +397,7 @@ pub enum ProbeOutcome {
 }
 ```
 
-**Implementation:** blocking HTTP client in its own thread (no `tokio` in the core). Binding to the interface requires access to the socket (`socket2`/platform-specific); a high-level client alone is not sufficient everywhere (A0). The choice of client is open.
+**Implementation:** blocking HTTP client in its own thread (no `tokio` in the core). Since 0.5.0 the HTTP code itself (URL parsing, resolution, request, status, classification) lives in `core::http_probe` and is shared; Linux (`SO_BINDTODEVICE`) and Windows (`IP_UNICAST_IF`) only supply the way a socket is connected. Binding to the interface requires access to the socket (`socket2`/platform-specific); a high-level client alone is not sufficient everywhere (A0). The choice of client is open.
 
 **UI requirement:** Own card/tab "Online check" with an orange frame and the badge "ACTIVE · generates traffic", clearly separated from the passive timeline. **No entry in the passive CSV log;** `roaming_*.csv` refers to `active_probes_*.csv` only via `probe_id`.
 
@@ -535,7 +562,11 @@ These points are **not** (or not reliably) achievable with public APIs and are s
 | Disconnect reason codes | Android | `onLost` without reason; `EXTRA_SUPPLICANT_ERROR` deprecated, only `ERROR_AUTHENTICATING` named |
 | 802.11k use inference | all | NR requests are not passively observable from the client |
 | 802.11v use inference (portable) | Windows, Android | BTM requests visible only in Linux supplicant debug logs |
-| Retries / beacon loss | Windows | derivable only from the event log, no counters |
+| Retries / beacon loss | Windows | no counters in the Windows API; stays "not measurable" |
+| TCP RTT / retransmits | Windows without administrator rights | `GetPerTcpConnectionEStats` is for administrators only; the card says so |
+| DNS latency | Windows | system-wide (not per adapter), includes the resolver cache, needs the DNS-Client log enabled (button) and readable; DoH may be invisible |
+| DHCP server, lease, WPAD | Windows | server and lease from `GetAdaptersInfo` (IPv4 only); DHCP option 252 (WPAD) is not readable passively |
+| Adapter kind (internal/USB) | Windows | only a heuristic ("USB" in the adapter description); otherwise "unknown" |
 | Roam duration (incl. 4-way handshake) | Linux (until `wpa_supplicant` integration) | Kernel events end before the handshake; duration stays empty instead of misleading |
 | DHCP server, option 252 | Linux | read from systemd-networkd, NetworkManager (`nmcli`), `dhcpcd -U`, ISC dhclient; `udhcpc`, static configuration and unreadable files stay "not measurable". Lease *expiry* and *obtained* come from the kernel address lifetime and need no client |
 | Application-specific proxies; DNS-based WPAD | Linux | proxy is read from environment, GNOME and KDE settings only; browser-internal settings are not visible; DNS-based WPAD discovery is not checked |
@@ -547,14 +578,14 @@ For the Android gaps: **behavioral inference (E2)** serves as a documented subst
 
 ## 4. Roadmap
 
-Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backend, without hardware test), Android entry point type-checked.
+Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backend, without hardware test), 3 (Windows backend, never run on Windows), Android entry point type-checked.
 
 1. ~~**Refactor `core`:** traits, `DiagEvent`, `LinkStats`, `PerformanceSample`, `NetworkCapabilities`, `ProbeOutcome`.~~ ✔
 2. **Linux first (backend):** ~~`nl80211` EventSource (SoftMAC *and* FullMAC events, CQM), `/sys` stats, `GET_STATION` counters, `GET_SCAN` + `ie_parser`~~ ✔ (without hardware test). Open: hardware check, `wpa_supplicant` control socket (roam duration including handshake). `sock_diag` (TCP RTT/retransmits) ✔ and passive DNS latency ✔ (0.4.2, without a test on real Wi-Fi). DHCP lease ✔ (systemd-networkd, NetworkManager, dhclient; no test on real installations).
-3. **Windows (backend):** `EvtSubscribe` (WLAN-AutoConfig), `GetIfTable2`, `WlanGetNetworkBssList` + shared IE parser, `GetPerTcpConnectionEStats` (admin).
+3. ~~**Windows (backend):** WLAN notifications, `GetIfEntry2`, `WlanGetNetworkBssList` + shared IE parser, `GetPerTcpConnectionEStats` (admin), DNS-Client event log.~~ ✔ (type-checked and unit-tested on synthetic data; **first run on Windows open**, see "First Windows check" in A1). Open: `Microsoft-Windows-Dhcp-Client` events, WLAN-AutoConfig log as a second source, adapter kind from `MIB_IF_ROW2`.
 4. ~~**Correlator + sink:** windowing, baseline, CSV rotation.~~ ✔ (further anomaly metrics open)
 5. ~~**UI:** responsive layout, capability chips, anomaly view.~~ ✔ (against simulation)
-6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Open: TLS, Windows (`IP_UNICAST_IF`), Android (`Network.bindSocket`), retry logic (D1).
+6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Windows ✔ (`IP_UNICAST_IF`, untested on Windows). Open: TLS, Android (`Network.bindSocket`), retry logic (D1).
 7. **Android backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`; runtime broadcasts; inference heuristic; APK build and device test.
 8. **Compliance review:** manifest (H3), foreground service, no hidden APIs.
 9. **UI localization:** the UI is English only and its strings are hard-coded; move UI texts, log messages and finding texts to a translation layer to add further languages (e.g. German).
@@ -576,10 +607,10 @@ The order of the roadmap is not arbitrary. Three entry points were particularly 
 ## 6. Building, running, checking
 
 ```bash
-# Tests: core (IE parser, correlator, sink) and backend-linux (Netlink, nl80211, probe, DHCP)
-cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux
+# Tests: core (IE parser, correlator, sink, HTTP probe), backend-linux, backend-windows (pure layer)
+cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux -p wifi-wabbit-backend-windows
 
-# Start the desktop app: Linux = real nl80211 backend, otherwise simulation
+# Start the desktop app: Linux = nl80211 backend, Windows = Native Wifi backend, otherwise simulation
 cargo run -p wifi-wabbit
 cargo run -p wifi-wabbit -- --sim                # simulation (desktop profile)
 cargo run -p wifi-wabbit -- --android-profile    # simulation with Android gaps ("not measurable")
@@ -590,6 +621,7 @@ cargo build --release -p wifi-wabbit
 
 # Type check for the other targets (without linker/NDK)
 cargo check -p wifi-wabbit --target x86_64-pc-windows-gnu
+cargo clippy -p wifi-wabbit-backend-windows --target x86_64-pc-windows-gnu --all-targets
 cargo check -p wifi-wabbit-android --target aarch64-linux-android
 ```
 
@@ -624,7 +656,7 @@ cargo install cargo-apk2
 
 **Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover. The Android app so far contains only the simulation (Android profile), no JNI backend.
 
-Verification status overall: `cargo test` for `core` (26), `backend-sim` (6, integration), `backend-linux` (118) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware.** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
+Verification status overall: `cargo test` for `core` (37), `backend-sim` (6, integration), `backend-linux` (111), `backend-windows` (42, pure layer) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware, and no run on Windows at all (the Windows backend is type-checked for `x86_64-pc-windows-gnu` and its parsing/decision logic tested on Linux).** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
 
 ---
 
@@ -658,6 +690,7 @@ Verification status overall: `cargo test` for `core` (26), `backend-sim` (6, int
 
 | Version | Changes |
 |---|---|
+| 0.5.0 | **Windows backend (`backend-windows`)** replaces the simulation on Windows: adapters, connection and link rates, access-point list with IEs and age (Native Wifi, no scan triggered), roam/connect/disconnect events with Windows reason codes (`WlanRegisterNotification`), DHCP lease and server, WinINET/WinHTTP proxy, interface counters, **TCP RTT and retransmits** (administrator), **DNS latency** from the DNS-Client event log with an **"Enable DNS measurement"** button (elevated `wevtutil`), and the online check bound to the adapter (`IP_UNICAST_IF`). **Not run on Windows yet** – type-checked and unit-tested on synthetic data under Linux; see "First Windows check" (A1). **Core:** the HTTP probe moved to `core::http_probe` and is shared by Linux and Windows; `mask_userinfo` moved to `core::text`. |
 | 0.4.3 | **DNS latency without a permanent capability:** the program opens the DNS packet socket at start and then **drops `CAP_NET_RAW`**, so the GUI never runs with it (verified as an unprivileged user with a real file capability). New button **"Enable DNS measurement"** in the counters card: one polkit dialog runs `setcap cap_net_raw+ep` on the program's own file, then **"Restart to enable DNS measurement"** relaunches it cleanly (files closed first). The tooltip explains when the button cannot work (no `pkexec`/`setcap`; capability present but ignored, e.g. `nosuid`). New diagnostic `--example dns_check`. |
 | 0.4.2 | **Fix:** the access points of the connected SSID vanished together with the "Other detected Wi-Fi networks" list (the kernel drops scan entries after ~30 s without a scan). They are now remembered for 30 min with a *Last seen* age (header "Alternatives last scanned …", column or "seen N s ago"; stale signal values muted). A different SSID starts a new list, a short disconnect keeps it. **Fix:** the automatic online check ran only after a roam; it now also runs for the first connection at program start and after every new connection/SSID change (see D1). **Linux backend:** *TCP RTT* and *TCP retrans* from `sock_diag`, *DNS latency* from a passive DNS listener (needs `CAP_NET_RAW`, with a marked fallback to the online check's DNS time); the counters card says why a value is missing; a backend error is now shown as the tooltip instead of a bare "not measurable". |
 | 0.4.1 | **Linux backend:** *Lease obtained/expires* and *DHCP* now come from the kernel address lifetime (works with any DHCP client); DHCP server/WPAD additionally via `dhcpcd -U`, and all client sources can match any of the interface's addresses; **proxy is now read** (environment, GNOME, KDE) instead of always "not measurable"; "none via DHCP" for WPAD where NetworkManager reports the option as requested; tooltips on the DHCP and proxy rows list what each source said or why it had nothing; lease times show the date when not today; helper programs can no longer stall on large output. |

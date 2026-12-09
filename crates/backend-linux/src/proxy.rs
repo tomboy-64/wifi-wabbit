@@ -33,18 +33,7 @@ const ENV_NAMES: [&str; 4] = ["http_proxy", "https_proxy", "ftp_proxy", "all_pro
 
 // ───────────────────────── Pure parsers ─────────────────────────
 
-/// `scheme://user:secret@host:port` → `scheme://***@host:port`.
-pub fn mask_userinfo(url: &str) -> String {
-    let (scheme, rest) = match url.split_once("://") {
-        Some((s, r)) => (format!("{s}://"), r),
-        None => (String::new(), url),
-    };
-    let auth_end = rest.find('/').unwrap_or(rest.len());
-    match rest[..auth_end].rfind('@') {
-        Some(at) => format!("{scheme}***@{}", &rest[at + 1..]),
-        None => url.to_string(),
-    }
-}
+pub use wifi_wabbit_core::text::mask_userinfo;
 
 /// Environment proxies, `get` returns the value of a variable.
 pub fn env_proxies(get: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
