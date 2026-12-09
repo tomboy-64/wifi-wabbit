@@ -23,3 +23,7 @@ wifi-wabbit-backend-linux.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 wifi-wabbit-backend-windows.workspace = true
+
+# Puts the icon and the version into wifi-wabbit.exe (build.rs; it does nothing for other targets).
+[build-dependencies]
+winresource = "0.1"

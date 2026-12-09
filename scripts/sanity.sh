@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that need no compiler (CI job "sanity", on every push; works locally as well):
 #   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
-#                              consistency of the Linux packaging files, format of the Android metadata
+#                              consistency of the Linux packaging files, format of the Android metadata, icon files
 #   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
 # On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
 #
@@ -80,7 +80,10 @@ else
   err "${table_msg#ERROR: }"
 fi
 icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
-[[ -f packaging/linux/$icon.svg ]] || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but packaging/linux/$icon.svg does not exist"
+[[ -f assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg ]] \
+  || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg does not exist"
+[[ -f assets/icon/generated/linux/hicolor/256x256/apps/$icon.png ]] \
+  || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but assets/icon/generated/linux/hicolor/256x256/apps/$icon.png does not exist"
 exec_cmd=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' packaging/linux/wifi-wabbit.desktop)
 [[ $exec_cmd == wifi-wabbit ]] || err "packaging/linux/wifi-wabbit.desktop: Exec must start with wifi-wabbit (found '$exec_cmd')"
 
@@ -97,6 +100,20 @@ grep -q '^\[\[package\.metadata\.android\.application\.activity\]\]' "$android" 
   || err "$android: the activity must be an array table, [[package.metadata.android.application.activity]] (cargo-apk2 has no default activity)"
 grep -q 'android\.intent\.category\.LAUNCHER' "$android" \
   || err "$android: no LAUNCHER intent filter - the app would have nothing to start"
+
+# icons: the master, and the generated files that the platforms use (Windows installer and exe, Android, window icon)
+for f in assets/icon/wifi-wabbit.svg assets/icon/generated/windows/wifi-wabbit.ico assets/icon/generated/png/wifi-wabbit-256.png \
+         assets/icon/generated/android/res/mipmap-anydpi-v26/ic_launcher.xml; do
+  [[ -f $f ]] || err "$f is missing (scripts/make-icons.sh makes the generated icons from assets/icon/wifi-wabbit.svg)"
+done
+res=$(sed -n 's/^resources[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' apps/android/Cargo.toml)
+if [[ -z $res ]]; then
+  err "apps/android/Cargo.toml: no resources = \"...\" (the launcher icons) in [package.metadata.android]"
+elif [[ ! -d apps/android/$res/mipmap-anydpi-v26 ]]; then
+  err "apps/android/Cargo.toml: resources = \"$res\" does not lead to the Android icon folder"
+fi
+grep -q '^icon = "@mipmap/ic_launcher"' apps/android/Cargo.toml \
+  || err 'apps/android/Cargo.toml: [package.metadata.android.application] needs icon = "@mipmap/ic_launcher"'
 
 # shell scripts, git hook and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
 for f in scripts/*.sh .githooks/pre-push packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do

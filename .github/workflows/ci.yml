@@ -234,7 +234,12 @@ jobs:
           cache-key: build-windows
           save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
       - name: Build
-        run: cargo build --release --locked -p wifi-wabbit
+        run: |
+          cargo build --release --locked -p wifi-wabbit 2>&1 | tee build.log
+          # apps/desktop/build.rs puts the icon into the exe; without a resource compiler it only warns
+          if grep -q 'gets no icon' build.log; then
+            echo "::warning title=Windows icon::wifi-wabbit.exe was built without its icon (resource compiler not found?) - see the build log"
+          fi
       - name: Package
         shell: pwsh
         env:
@@ -380,7 +385,7 @@ jobs:
       - name: Look inside
         run: |
           7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
-          for f in wifi-wabbit.exe README.md README-de.md; do
+          for f in wifi-wabbit.exe wifi-wabbit.ico README.md README-de.md; do
             grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
           done
           if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi
@@ -429,6 +434,12 @@ jobs:
           bash scripts/build-deb.sh --verify -o dist bin/wifi-wabbit
       - name: Dependency list
         run: |
+          dpkg-deb --contents dist/*.deb | awk '{ print $NF }' | sed 's|^\./||' > listing.txt
+          for f in usr/bin/wifi-wabbit usr/share/applications/wifi-wabbit.desktop \
+                   usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg usr/share/icons/hicolor/48x48/apps/wifi-wabbit.png \
+                   usr/share/icons/hicolor/256x256/apps/wifi-wabbit.png; do
+            grep -qx "$f" listing.txt || { echo "missing in the package: $f"; exit 1; }
+          done
           deps=$(dpkg-deb --field dist/*.deb Depends)
           echo "Depends: $deps"
           [[ $deps == *"libc6 (>= "* ]] || { echo "dpkg-shlibdeps result is missing"; exit 1; }
@@ -483,7 +494,9 @@ jobs:
         run: |
           pkg=$(ls dist/*.pkg.tar.zst)
           zstd -dc "$pkg" | tar -tf - | tee listing.txt
-          for f in usr/bin/wifi-wabbit usr/share/applications/wifi-wabbit.desktop usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg; do
+          for f in usr/bin/wifi-wabbit usr/share/applications/wifi-wabbit.desktop \
+                   usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg usr/share/icons/hicolor/48x48/apps/wifi-wabbit.png \
+                   usr/share/icons/hicolor/256x256/apps/wifi-wabbit.png; do
             grep -qx "$f" listing.txt || { echo "missing in the package: $f"; exit 1; }
           done
           zstd -dc "$pkg" | tar -xOf - .PKGINFO | sed -n 's/^depend = //p' | sort > got.txt

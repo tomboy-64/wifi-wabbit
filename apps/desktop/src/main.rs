@@ -120,6 +120,15 @@ fn real_sources() -> Option<Sources> {
     }
 }
 
+/// The window icon (title bar, taskbar, Alt-Tab), compiled into the program from `assets/icon`. On Wayland the
+/// compositor takes the icon from the desktop file instead (`packaging/linux`), the app id is `wifi-wabbit`.
+fn window_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../assets/icon/generated/png/wifi-wabbit-256.png"
+    ))
+    .ok()
+}
+
 /// `--size WxH` (points): initial window size.
 fn window_size() -> Option<[f32; 2]> {
     let mut args = std::env::args();
@@ -174,11 +183,15 @@ fn main() -> eframe::Result {
     };
 
     let size = window_size().unwrap_or([1280.0, 820.0]);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(concat!("wifi-wabbit ", env!("CARGO_PKG_VERSION")))
+        .with_inner_size(size)
+        .with_min_inner_size([300.0, 300.0]);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(concat!("wifi-wabbit ", env!("CARGO_PKG_VERSION")))
-            .with_inner_size(size)
-            .with_min_inner_size([300.0, 300.0]),
+        viewport,
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -201,8 +214,18 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{Os, choose_log_dir, keep_beside_exe};
+    use super::{Os, choose_log_dir, keep_beside_exe, window_icon};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_window_icon_is_compiled_in_and_has_a_rounded_transparent_tile() {
+        let icon = window_icon().expect("the embedded PNG must decode");
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        let alpha = |x: usize, y: usize| icon.rgba[(y * 256 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "the tile corner is transparent");
+        assert_eq!(alpha(128, 128), 255, "the middle is opaque");
+    }
 
     fn p(s: &str) -> Option<PathBuf> {
         Some(PathBuf::from(s))

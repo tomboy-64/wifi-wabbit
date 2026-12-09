@@ -49,7 +49,12 @@ printf 'Source: wifi-wabbit\n\nPackage: wifi-wabbit\nArchitecture: any\n' > "$wo
 
 install -D -m 755 "$bin" "$root/usr/bin/wifi-wabbit"
 install -D -m 644 packaging/linux/wifi-wabbit.desktop "$root/usr/share/applications/wifi-wabbit.desktop"
-install -D -m 644 packaging/linux/wifi-wabbit.svg "$root/usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg"
+# icons: every size in assets/icon/generated/linux/hicolor (PNG 16 to 512 px and the scalable SVG)
+icons=assets/icon/generated/linux
+[[ -f $icons/hicolor/scalable/apps/wifi-wabbit.svg ]] || { echo "ERROR: $icons/hicolor/scalable/apps/wifi-wabbit.svg not found (scripts/make-icons.sh makes the icons)" >&2; exit 1; }
+while IFS= read -r f; do
+  install -D -m 644 "$icons/$f" "$root/usr/share/icons/$f"
+done < <(cd "$icons" && find hicolor -type f | sort)
 doc=$root/usr/share/doc/wifi-wabbit
 install -d -m 755 "$doc"
 install -m 644 packaging/debian/copyright "$doc/copyright"

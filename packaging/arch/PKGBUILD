@@ -10,7 +10,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 
 pkgname=wifi-wabbit
-pkgver=0.8.4
+pkgver=0.8.5
 pkgrel=1
 pkgdesc='Wi-Fi roaming and connection diagnostics'
 arch=('x86_64')
@@ -41,6 +41,10 @@ package() {
   cd "$startdir/../.." || return 1
   install -Dm755 "$bin" "$pkgdir/usr/bin/wifi-wabbit"
   install -Dm644 packaging/linux/wifi-wabbit.desktop "$pkgdir/usr/share/applications/wifi-wabbit.desktop"
-  install -Dm644 packaging/linux/wifi-wabbit.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg"
+  # every size in assets/icon/generated/linux/hicolor (PNG 16 to 512 px and the scalable SVG)
+  local icon
+  while IFS= read -r icon; do
+    install -Dm644 "assets/icon/generated/linux/$icon" "$pkgdir/usr/share/icons/$icon"
+  done < <(cd assets/icon/generated/linux && find hicolor -type f | sort)
   install -Dm644 README.md README-de.md -t "$pkgdir/usr/share/doc/$pkgname"
 }

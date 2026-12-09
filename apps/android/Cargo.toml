@@ -23,6 +23,8 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 package = "wifiwabbit.app"
 apk_name = "wifi-wabbit"
 build_targets = ["aarch64-linux-android"]
+# launcher icons (adaptive + legacy + monochrome), made by scripts/make-icons.sh; the path is relative to this file
+resources = "../../assets/icon/generated/android/res"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
@@ -30,6 +32,7 @@ target_sdk_version = 35
 
 [package.metadata.android.application]
 label = "wifi-wabbit"
+icon = "@mipmap/ic_launcher"
 
 # cargo-apk2 has no default activity: it has to be declared here (array table!),
 # including the launcher intent filter and the name of the native library.

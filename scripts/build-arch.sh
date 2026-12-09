@@ -44,6 +44,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/packaging" "$work/pkgs"
 cp -r packaging/arch packaging/linux "$work/packaging/"
+mkdir -p "$work/assets/icon/generated"
+cp -r assets/icon/generated/linux "$work/assets/icon/generated/"
 cp README.md README-de.md "$work/"
 cp "$bin" "$work/wifi-wabbit.bin"
 
