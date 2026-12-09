@@ -1,7 +1,6 @@
 //! Interface info from `/sys` and `/proc` as well as `getifaddrs`.
 //! The text parsers are pure functions (testable with sample texts).
 
-use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
@@ -158,45 +157,21 @@ pub fn dns_servers() -> Vec<IpAddr> {
     main
 }
 
-/// All IPv4 addresses (address, netmask) of the interface via `getifaddrs`.
+/// All IPv4 addresses (address, netmask) of the interface, primary first (the kernel's order),
+/// from the same `RTM_GETADDR` dump the lease reader uses (no root, no `unsafe`).
 pub fn ipv4_addrs(iface: &str) -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    let mut found = Vec::new();
-    // SAFETY: getifaddrs fills a linked list that we only read and
-    // then free with freeifaddrs; pointers are checked for null before
-    // dereferencing, `sa_family` determines the cast to sockaddr_in.
-    unsafe {
-        if libc::getifaddrs(&mut head) != 0 {
-            return found;
-        }
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            if !ifa.ifa_addr.is_null()
-                && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET
-                && CStr::from_ptr(ifa.ifa_name).to_bytes() == iface.as_bytes()
-            {
-                let ip = u32::from_be(
-                    (*(ifa.ifa_addr as *const libc::sockaddr_in))
-                        .sin_addr
-                        .s_addr,
-                );
-                let mask = if ifa.ifa_netmask.is_null() {
-                    0
-                } else {
-                    u32::from_be(
-                        (*(ifa.ifa_netmask as *const libc::sockaddr_in))
-                            .sin_addr
-                            .s_addr,
-                    )
-                };
-                found.push((Ipv4Addr::from(ip), Ipv4Addr::from(mask)));
-            }
-            cur = ifa.ifa_next;
-        }
-        libc::freeifaddrs(head);
+    if !valid_iface(iface) {
+        return Vec::new();
     }
-    found
+    let Some(index) = ifindex(iface) else {
+        return Vec::new();
+    };
+    crate::rtnl::dump_ipv4()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.ifindex == index)
+        .map(|a| (a.addr, a.netmask()))
+        .collect()
 }
 
 /// First (primary) IPv4 address and netmask of the interface.

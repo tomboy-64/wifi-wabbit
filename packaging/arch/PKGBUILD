@@ -10,7 +10,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 
 pkgname=wifi-wabbit
-pkgver=0.8.8
+pkgver=0.8.9
 pkgrel=1
 pkgdesc='Wi-Fi roaming and connection diagnostics'
 arch=('x86_64')

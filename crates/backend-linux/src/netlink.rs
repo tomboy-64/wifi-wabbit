@@ -5,7 +5,8 @@
 //!   `put_attr`, `build_genl`, `parse_family`) – run and test on any
 //!   machine, without a socket.
 //! * **Thin socket part** (`GenlSocket`, Linux only) – `socket/bind/send/recv`
-//!   over `libc`, nothing else.
+//!   over `rustix` (safe wrappers); the single `unsafe` is `NETLINK_ADD_MEMBERSHIP`,
+//!   which no crate wraps.
 //!
 //! Netlink encodes numbers in **host byte order** (not network order) –
 //! hence `from_ne_bytes`/`to_ne_bytes` everywhere. In contrast, fields *inside*
@@ -244,8 +245,14 @@ pub use sock::{GenlSocket, dump_raw};
 #[cfg(target_os = "linux")]
 mod sock {
     use super::*;
+    use rustix::net::netlink::SocketAddrNetlink;
+    use rustix::net::{
+        AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send,
+        socket_with, sockopt,
+    };
     use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::num::NonZeroU32;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
@@ -305,14 +312,6 @@ mod sock {
         }
     }
 
-    fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-        if r < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(r)
-        }
-    }
-
     impl GenlSocket {
         /// Opens a NETLINK_GENERIC socket. Default timeout 3 s.
         pub fn open() -> io::Result<Self> {
@@ -321,50 +320,37 @@ mod sock {
 
         /// Opens a Netlink socket of any protocol (`NETLINK_ROUTE`, `NETLINK_SOCK_DIAG`, …).
         pub fn open_proto(protocol: libc::c_int) -> io::Result<Self> {
-            // SAFETY: plain syscalls with valid arguments; the returned fd
-            // is immediately taken over by an OwnedFd (RAII).
-            let fd = cvt(unsafe {
-                libc::socket(
-                    libc::AF_NETLINK,
-                    libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                    protocol,
-                )
-            })?;
-            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-            sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-            cvt(unsafe {
-                libc::bind(
-                    fd.as_raw_fd(),
-                    (&sa as *const libc::sockaddr_nl).cast(),
-                    size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-                )
-            })?;
+            // rustix takes the protocol as a non-zero number; `None` is protocol 0 (NETLINK_ROUTE).
+            let protocol = u32::try_from(protocol)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            let fd = socket_with(
+                AddressFamily::NETLINK,
+                SocketType::RAW,
+                SocketFlags::CLOEXEC,
+                NonZeroU32::new(protocol).map(Protocol::from_raw),
+            )?;
+            // Port 0 = the kernel picks one; no multicast groups yet (see `add_membership`).
+            bind(&fd, &SocketAddrNetlink::new(0, 0))?;
             let s = GenlSocket { fd };
             s.set_timeout(Duration::from_secs(3))?;
             Ok(s)
         }
 
+        /// Receive timeout; `Duration::ZERO` = none (block).
         pub fn set_timeout(&self, d: Duration) -> io::Result<()> {
-            let tv = libc::timeval {
-                tv_sec: d.as_secs() as libc::time_t,
-                tv_usec: d.subsec_micros() as libc::suseconds_t,
-            };
-            cvt(unsafe {
-                libc::setsockopt(
-                    self.fd.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_RCVTIMEO,
-                    (&tv as *const libc::timeval).cast(),
-                    size_of::<libc::timeval>() as libc::socklen_t,
-                )
-            })?;
-            Ok(())
+            Ok(sockopt::set_socket_timeout(
+                &self.fd,
+                sockopt::Timeout::Recv,
+                (!d.is_zero()).then_some(d),
+            )?)
         }
 
         /// Subscribe to a multicast group (`NETLINK_ADD_MEMBERSHIP`).
         pub fn add_membership(&self, group: u32) -> io::Result<()> {
-            cvt(unsafe {
+            // The one place without a safe wrapper: neither rustix nor socket2 knows this
+            // option, and re-binding with a group mask would cap the group ids at 32.
+            // SAFETY: valid fd; the pointer/length describe one live `u32`.
+            let r = unsafe {
                 libc::setsockopt(
                     self.fd.as_raw_fd(),
                     libc::SOL_NETLINK,
@@ -372,17 +358,17 @@ mod sock {
                     (&group as *const u32).cast(),
                     size_of::<u32>() as libc::socklen_t,
                 )
-            })?;
-            Ok(())
-        }
-
-        fn send(&self, msg: &[u8]) -> io::Result<()> {
-            let n = unsafe { libc::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
-            if n < 0 {
+            };
+            if r < 0 {
                 Err(io::Error::last_os_error())
             } else {
                 Ok(())
             }
+        }
+
+        fn send(&self, msg: &[u8]) -> io::Result<()> {
+            send(&self.fd, msg, SendFlags::empty())?;
+            Ok(())
         }
 
         /// Receives a datagram (may contain several Netlink messages).
@@ -390,19 +376,14 @@ mod sock {
         /// `raw_os_error() == Some(ENOBUFS)`.
         pub fn recv(&self, buf: &mut Vec<u8>) -> io::Result<()> {
             buf.resize(RECV_BUF, 0);
-            let n = unsafe {
-                libc::recv(
-                    self.fd.as_raw_fd(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    libc::MSG_TRUNC,
-                )
+            // `TRUNC`: the second value is the real length even if it did not fit.
+            let n = match recv(&self.fd, &mut buf[..], RecvFlags::TRUNC) {
+                Ok((_, n)) => n,
+                Err(e) => {
+                    buf.clear();
+                    return Err(e.into());
+                }
             };
-            if n < 0 {
-                buf.clear();
-                return Err(io::Error::last_os_error());
-            }
-            let n = n as usize;
             if n > RECV_BUF {
                 buf.clear();
                 return Err(io::Error::new(

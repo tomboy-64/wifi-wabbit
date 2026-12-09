@@ -33,12 +33,22 @@ const AF_INET: u8 = 2;
 pub struct Addr4 {
     pub ifindex: u32,
     pub addr: Ipv4Addr,
+    /// Length of the network prefix (`/24` = 24).
+    pub prefix_len: u8,
     /// `IFA_F_SECONDARY` set (not the interface's primary address).
     pub secondary: bool,
     /// Remaining valid lifetime in seconds; `None` = infinite (static, or an infinite lease).
     pub valid_secs: Option<u32>,
     /// Time of the last lifetime update, 1/100 s since boot.
     pub tstamp_cs: Option<u32>,
+}
+
+impl Addr4 {
+    /// The prefix as a netmask (`/24` → `255.255.255.0`).
+    pub fn netmask(&self) -> Ipv4Addr {
+        let bits = u32::from(self.prefix_len.min(32));
+        Ipv4Addr::from(u32::MAX.checked_shl(32 - bits).unwrap_or(0))
+    }
 }
 
 /// Payload of one `RTM_NEWADDR` message (`struct ifaddrmsg` + attributes).
@@ -90,6 +100,7 @@ pub fn parse_newaddr(payload: &[u8]) -> Option<Addr4> {
     Some(Addr4 {
         ifindex,
         addr,
+        prefix_len: payload[1],
         secondary: flags & IFA_F_SECONDARY != 0,
         valid_secs,
         tstamp_cs: tstamp,
@@ -107,13 +118,8 @@ pub fn parse_dump(buf: &[u8]) -> Vec<Addr4> {
 /// Time since boot in 1/100 s (same clock family as the kernel's address timestamps).
 #[cfg(target_os = "linux")]
 pub fn uptime_cs() -> Option<u64> {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: valid pointer to a timespec, CLOCK_MONOTONIC is always supported.
-    let r = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    (r == 0).then(|| ts.tv_sec as u64 * 100 + ts.tv_nsec as u64 / 10_000_000)
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    Some(ts.tv_sec as u64 * 100 + ts.tv_nsec as u64 / 10_000_000)
 }
 
 /// Dumps all IPv4 addresses of the system (no root needed).
@@ -152,6 +158,23 @@ mod tests {
             v.push(0);
         }
         v
+    }
+
+    #[test]
+    fn prefix_becomes_netmask() {
+        let mask = |p: u8| {
+            let mut a = parse_newaddr(&newaddr(1, [10, 0, 0, 5], 100, 1, 0)).unwrap();
+            a.prefix_len = p;
+            a.netmask()
+        };
+        assert_eq!(mask(24), Ipv4Addr::new(255, 255, 255, 0));
+        assert_eq!(mask(8), Ipv4Addr::new(255, 0, 0, 0));
+        assert_eq!(mask(31), Ipv4Addr::new(255, 255, 255, 254));
+        assert_eq!(mask(32), Ipv4Addr::new(255, 255, 255, 255));
+        assert_eq!(mask(0), Ipv4Addr::new(0, 0, 0, 0));
+        assert_eq!(mask(99), Ipv4Addr::new(255, 255, 255, 255), "clamped");
+        let a = parse_newaddr(&newaddr(1, [10, 0, 0, 5], 100, 1, 0)).unwrap();
+        assert_eq!(a.prefix_len, 24, "taken from ifaddrmsg");
     }
 
     fn newaddr(ifindex: u32, ip: [u8; 4], valid: u32, tstamp: u32, flags: u32) -> Vec<u8> {

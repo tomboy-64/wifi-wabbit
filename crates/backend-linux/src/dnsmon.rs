@@ -13,10 +13,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use rustix::net::{RecvFlags, recv};
+use socket2::{Domain, Socket, Type};
 
 use crate::sockdiag::median;
 
@@ -215,76 +218,43 @@ impl Tracker {
 
 // ───────────────────────── Packet socket ─────────────────────────
 
-fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r)
-    }
-}
-
 /// Packet socket with the filter attached but **not bound yet** (protocol 0: it receives
 /// nothing, so the filter is in place before the first packet). Creating the socket is the
 /// only step that needs `CAP_NET_RAW`; attaching a filter and binding do not.
 fn open_unbound() -> io::Result<OwnedFd> {
-    // SAFETY: plain syscalls with valid arguments; the fd is owned (RAII) right away.
-    let fd = unsafe {
-        let raw = cvt(libc::socket(
-            libc::AF_PACKET,
-            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
-            0,
-        ))?;
-        OwnedFd::from_raw_fd(raw)
-    };
-    let prog = bpf_program();
-    let fprog = libc::sock_fprog {
-        len: prog.len() as u16,
-        filter: prog.as_ptr() as *mut libc::sock_filter,
-    };
-    // SAFETY: `fprog` points to `prog`, which outlives the call; the kernel copies the program.
-    cvt(unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_ATTACH_FILTER,
-            &fprog as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::sock_fprog>() as libc::socklen_t,
-        )
-    })?;
+    // `Socket::new` sets close-on-exec; protocol `None` = 0.
+    let sock = Socket::new(Domain::PACKET, Type::DGRAM, None)?;
+    sock.attach_filter(&bpf_program())?;
     // Short timeout: the capture thread notices "stop" quickly and hands the socket back.
-    let tv = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 200_000,
-    };
-    // SAFETY: valid pointer/length of a timeval.
-    cvt(unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            &tv as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    })?;
-    Ok(fd)
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    Ok(sock.into())
 }
 
 /// (Re)binds the socket to an interface: from now on it sees that interface's DNS traffic.
 fn bind_to(fd: &OwnedFd, ifindex: u32) -> io::Result<()> {
-    // SAFETY: sockaddr_ll is plain data; all-zero is a valid starting value.
-    let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
-    sll.sll_family = libc::AF_PACKET as u16;
-    sll.sll_protocol = (libc::ETH_P_ALL as u16).to_be();
-    sll.sll_ifindex = ifindex as i32;
-    // SAFETY: `sll` is valid for the given length.
-    cvt(unsafe {
+    let sll = libc::sockaddr_ll {
+        sll_family: libc::AF_PACKET as u16,
+        sll_protocol: (libc::ETH_P_ALL as u16).to_be(),
+        sll_ifindex: ifindex as i32,
+        sll_hatype: 0,
+        sll_pkttype: 0,
+        sll_halen: 0,
+        sll_addr: [0; 8],
+    };
+    // The one place without a safe wrapper (neither rustix nor socket2 can address a packet
+    // socket). SAFETY: valid fd; `sll` is a fully initialised `sockaddr_ll` of the given length.
+    let r = unsafe {
         libc::bind(
             fd.as_raw_fd(),
-            &sll as *const _ as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+            (&sll as *const libc::sockaddr_ll).cast(),
+            size_of::<libc::sockaddr_ll>() as libc::socklen_t,
         )
-    })?;
-    Ok(())
+    };
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 // ── The socket opened at program start ──
@@ -423,24 +393,23 @@ impl Monitor {
             .spawn(move || {
                 let mut buf = [0u8; 600]; // headers + start of the DNS message are enough
                 while !st.load(Ordering::Relaxed) {
-                    // SAFETY: `buf` is valid for `buf.len()` bytes.
-                    let n = unsafe {
-                        libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0)
-                    };
-                    if n > 0 {
-                        let now = Instant::now();
-                        sh.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .feed(now, &buf[..n as usize]);
-                    } else if n < 0 {
-                        let e = io::Error::last_os_error();
-                        if !matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::Interrupted
-                        ) {
-                            break; // e.g. the interface is gone: the owner starts a new monitor
+                    match recv(&fd, &mut buf[..], RecvFlags::empty()) {
+                        Ok((n, _)) if n > 0 => {
+                            let now = Instant::now();
+                            sh.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .feed(now, &buf[..n]);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            if !matches!(
+                                io::Error::from(e).kind(),
+                                io::ErrorKind::WouldBlock
+                                    | io::ErrorKind::TimedOut
+                                    | io::ErrorKind::Interrupted
+                            ) {
+                                break; // e.g. the interface is gone: the owner starts a new monitor
+                            }
                         }
                     }
                 }

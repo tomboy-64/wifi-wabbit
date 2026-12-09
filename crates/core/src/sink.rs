@@ -19,12 +19,36 @@ pub const DEFAULT_RETENTION: Duration = Duration::from_secs(90 * 24 * 3600);
 /// Total cap for all CSV files in the log directory.
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Escape a field according to RFC 4180.
+/// Does a spreadsheet read this cell as a formula? (OWASP "CSV injection":
+/// `=`, `+`, `-`, `@`, tab and carriage return at the start.) Plain numbers
+/// such as `-67`, `+3` or `1e-3` are not touched – every measured value is one.
+fn looks_like_formula(s: &str) -> bool {
+    let Some(first) = s.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
+        return false;
+    }
+    let is_number = s
+        .trim_start_matches(['+', '-'])
+        .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && s.parse::<f64>().is_ok();
+    !is_number
+}
+
+/// Escape a field according to RFC 4180. Text a spreadsheet would run as a
+/// formula (an SSID is chosen by whoever runs the access point, so it can be
+/// `=HYPERLINK(…)`) gets a leading `'`, the usual defence; numbers stay as they are.
 pub fn csv_field(s: &str) -> String {
+    let s = if looks_like_formula(s) {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        s.to_string()
+        s
     }
 }
 
@@ -206,6 +230,42 @@ mod tests {
         assert_eq!(csv_field("sa\"y"), "\"sa\"\"y\"");
         assert_eq!(opt::<u64>(None), "");
         assert_eq!(row(&["1".into(), opt::<u64>(None), "x".into()]), "1,,x");
+    }
+
+    #[test]
+    fn formeln_werden_entschaerft_zahlen_nicht() {
+        // Text a spreadsheet would execute: leading apostrophe.
+        for s in [
+            "=1+1",
+            "+cmd|' /C calc'!A0",
+            "-1+2",
+            "@SUM(A1:A9)",
+            "\t=x",
+            "=HYPERLINK(\"http://x\")",
+        ] {
+            assert!(csv_field(s).trim_matches('"').starts_with('\''), "{s:?}");
+        }
+        assert_eq!(csv_field("=1+1"), "'=1+1");
+        // Quoting and defence together; the quote is doubled after the prefix.
+        assert_eq!(csv_field("=a,b"), "\"'=a,b\"");
+        // Measured values and ordinary text stay byte for byte the same.
+        for s in [
+            "-67",
+            "+3",
+            "-0.5",
+            "1e-3",
+            "-.5",
+            "0",
+            "",
+            "Cafe WLAN",
+            "aa:bb:cc:dd:ee:ff",
+            "http://x/-",
+        ] {
+            assert_eq!(csv_field(s), s, "{s:?}");
+        }
+        // A sign alone, or a sign and letters, is no number.
+        assert_eq!(csv_field("-inf"), "'-inf");
+        assert_eq!(csv_field("-"), "'-");
     }
 
     #[test]

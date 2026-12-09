@@ -5,74 +5,40 @@
 //! **drops the capability**, so the GUI never runs with it afterwards. A process can only
 //! drop capabilities, never grant itself one – granting is done on the file (`setcap`).
 
-use std::ffi::CString;
 use std::io;
 use std::path::Path;
 
+use rustix::io::Errno;
+use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+
 pub const CAP_NET_RAW: u32 = 13;
 
-const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
-
-#[repr(C)]
-struct Header {
-    version: u32,
-    pid: i32, // 0 = calling thread
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Data {
-    effective: u32,
-    permitted: u32,
-    inheritable: u32,
-}
-
-fn capget() -> io::Result<[Data; 2]> {
-    let mut h = Header {
-        version: LINUX_CAPABILITY_VERSION_3,
-        pid: 0,
-    };
-    let mut d = [Data::default(); 2];
-    // SAFETY: `h` and `d` are valid for the sizes the kernel expects for version 3
-    // (one header, two data structs).
-    let r = unsafe { libc::syscall(libc::SYS_capget, &mut h as *mut Header, d.as_mut_ptr()) };
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(d)
+/// The one bit of capability number `cap` (rustix keeps both kernel words in one `u64`).
+fn bit(cap: u32) -> io::Result<CapabilitySet> {
+    if cap >= 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "capability number out of range",
+        ));
     }
-}
-
-fn capset(d: &[Data; 2]) -> io::Result<()> {
-    let mut h = Header {
-        version: LINUX_CAPABILITY_VERSION_3,
-        pid: 0,
-    };
-    // SAFETY: as in `capget`; the kernel only reads `d`.
-    let r = unsafe { libc::syscall(libc::SYS_capset, &mut h as *mut Header, d.as_ptr()) };
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    Ok(CapabilitySet::from_bits_retain(1u64 << cap))
 }
 
 /// Is the capability in the **effective** set of the calling thread?
 pub fn effective(cap: u32) -> io::Result<bool> {
-    let d = capget()?;
-    Ok(d[(cap / 32) as usize].effective & (1 << (cap % 32)) != 0)
+    Ok(capabilities(None)?.effective.contains(bit(cap)?))
 }
 
 /// Removes the capability from the effective, permitted and inheritable set of the calling
 /// thread; threads started afterwards inherit that. Call it **before any other thread
 /// exists** (capabilities are per thread), i.e. first thing in `main`.
 pub fn drop_cap(cap: u32) -> io::Result<()> {
-    let mut d = capget()?;
-    let (i, bit) = ((cap / 32) as usize, 1u32 << (cap % 32));
-    d[i].effective &= !bit;
-    d[i].permitted &= !bit;
-    d[i].inheritable &= !bit;
-    capset(&d)
+    let bit = bit(cap)?;
+    let mut sets = capabilities(None)?;
+    sets.effective.remove(bit);
+    sets.permitted.remove(bit);
+    sets.inheritable.remove(bit);
+    Ok(set_capabilities(None, sets)?)
 }
 
 // ───────────────────────── File capabilities ─────────────────────────
@@ -100,27 +66,12 @@ pub fn parse_file_caps(raw: &[u8], cap: u32) -> bool {
 
 /// Does the **file** carry `CAP_NET_RAW` (effective + permitted)? "No attribute" is `Ok(false)`.
 pub fn file_has_net_raw(path: &Path) -> io::Result<bool> {
-    use std::os::unix::ffi::OsStrExt;
-    let p = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
     let mut buf = [0u8; 64];
-    // SAFETY: valid NUL-terminated strings and a buffer of the stated length.
-    let n = unsafe {
-        libc::getxattr(
-            p.as_ptr(),
-            c"security.capability".as_ptr(),
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    if n < 0 {
-        let e = io::Error::last_os_error();
-        return match e.raw_os_error() {
-            Some(libc::ENODATA) | Some(libc::EOPNOTSUPP) => Ok(false),
-            _ => Err(e),
-        };
+    match rustix::fs::getxattr(path, "security.capability", &mut buf[..]) {
+        Ok(n) => Ok(parse_file_caps(&buf[..n], CAP_NET_RAW)),
+        Err(Errno::NODATA | Errno::OPNOTSUPP) => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    Ok(parse_file_caps(&buf[..n as usize], CAP_NET_RAW))
 }
 
 // ───────────────────────── Kernel version ─────────────────────────
@@ -228,24 +179,15 @@ mod tests {
     fn reads_the_real_attribute_back() {
         let p = std::env::temp_dir().join(format!("wabbit-caps-set-{}", std::process::id()));
         std::fs::write(&p, b"x").unwrap();
-        let cp = CString::new(p.to_str().unwrap()).unwrap();
         let v = vfs(0x0200_0001, [1 << CAP_NET_RAW, 0]);
-        // SAFETY: valid strings/buffer.
-        let r = unsafe {
-            libc::setxattr(
-                cp.as_ptr(),
-                c"security.capability".as_ptr(),
-                v.as_ptr().cast(),
-                v.len(),
-                0,
-            )
-        };
-        if r != 0 {
+        if let Err(e) = rustix::fs::setxattr(
+            &p,
+            "security.capability",
+            &v,
+            rustix::fs::XattrFlags::empty(),
+        ) {
             let _ = std::fs::remove_file(&p);
-            return eprintln!(
-                "cannot set file capabilities here, skipped: {}",
-                io::Error::last_os_error()
-            );
+            return eprintln!("cannot set file capabilities here, skipped: {e}");
         }
         assert!(file_has_net_raw(&p).unwrap());
         let _ = std::fs::remove_file(&p);
@@ -261,13 +203,15 @@ mod tests {
             drop_cap(CAP_NET_RAW).unwrap();
             assert!(!effective(CAP_NET_RAW).unwrap());
             // and the kernel agrees: creating a packet socket is refused now
-            // SAFETY: plain syscall; a returned fd is closed right away.
-            let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM, 0) };
-            assert!(fd < 0 && io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied);
+            use rustix::net::{AddressFamily, SocketType, socket};
+            assert_eq!(
+                socket(AddressFamily::PACKET, SocketType::DGRAM, None).err(),
+                Some(Errno::PERM)
+            );
             // it cannot be taken back
-            let mut d = capget().unwrap();
-            d[0].effective |= 1 << CAP_NET_RAW;
-            assert!(capset(&d).is_err());
+            let mut sets = capabilities(None).unwrap();
+            sets.effective |= CapabilitySet::NET_RAW;
+            assert!(set_capabilities(None, sets).is_err());
         })
         .join()
         .unwrap();
