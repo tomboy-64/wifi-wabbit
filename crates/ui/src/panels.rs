@@ -640,48 +640,159 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
 
 // ───────────────────────── Active check (separate axis) ─────────────────────────
 
-pub fn active_probe(ui: &mut Ui, st: &UiState, settings: &SharedSettings, url_edit: &mut String) {
-    card(ui, "Online check (HTTP)", Some(Axis::Active), |ui| {
-        let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
-        ui.checkbox(
-            &mut s.probe_enabled,
-            "Check automatically at start, after every connect and every AP change",
+pub fn active_probe(
+    ui: &mut Ui,
+    st: &UiState,
+    settings: &SharedSettings,
+    url_edit: &mut String,
+    domain_edit: &mut String,
+) {
+    card(
+        ui,
+        "Online check (HTTP and DNS)",
+        Some(Axis::Active),
+        |ui| {
+            let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
+            ui.checkbox(
+                &mut s.probe_enabled,
+                "Check automatically at start, after every connect and every AP change",
+            );
+            ui.horizontal(|ui| {
+                ui.label(muted("URL"));
+                if ui
+                    .add(egui::TextEdit::singleline(url_edit).desired_width(f32::INFINITY))
+                    .changed()
+                {
+                    s.probe_url = url_edit.clone();
+                }
+            });
+            if ui.button("Check now").clicked() {
+                s.probe_now = true;
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(RichText::new("DNS check (resolver)").strong());
+            ui.add(
+            egui::Label::new(
+                muted(
+                    "Asks the DNS servers of this adapter directly: a name nobody can have cached (uncached) and a name just asked (cached). \
+                     The difference is what the resolver needs upstream. Runs with the automatic online check.",
+                )
+                .small(),
+            )
+            .wrap(),
         );
-        ui.horizontal(|ui| {
-            ui.label(muted("URL"));
+            ui.horizontal(|ui| {
+            ui.label(muted("Domain"));
             if ui
-                .add(egui::TextEdit::singleline(url_edit).desired_width(f32::INFINITY))
+                .add(egui::TextEdit::singleline(domain_edit).desired_width(f32::INFINITY))
+                .on_hover_text(
+                    "Needs an A record at the top, no wildcard, an unsigned zone and fast name servers \
+                     (in a signed zone a resolver may make up the NXDOMAIN itself and the miss looks like a hit).",
+                )
                 .changed()
             {
-                s.probe_url = url_edit.clone();
+                s.dns_domain = domain_edit.clone();
             }
         });
-        if ui.button("Check now").clicked() {
-            s.probe_now = true;
-        }
-        drop(s);
+            if ui.button("Check DNS now").clicked() {
+                s.dns_now = true;
+            }
+            drop(s);
+            dns_results(ui, st);
 
-        ui.add_space(6.0);
-        ui.label(muted("Recent checks"));
-        if st.probes.is_empty() {
-            ui.label(muted("none yet"));
+            ui.add_space(6.0);
+            ui.label(muted("Recent checks"));
+            if st.probes.is_empty() {
+                ui.label(muted("none yet"));
+            }
+            for p in st.probes.iter().rev().take(8) {
+                ui.horizontal_wrapped(|ui| {
+                    let color = probe_color(&p.state);
+                    dot(ui, color);
+                    ui.label(muted(fmt_time(p.ts)));
+                    ui.label(mono(p.bssid.short()));
+                    ui.label(muted(p.trigger.label()));
+                    match &p.state {
+                        ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
+                        _ => ui.label(RichText::new("checking …").color(WARN)),
+                    };
+                });
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(muted("Active results never go into the passive CSV files (separate files active_probes_*.csv and active_dns_*.csv).").small()).wrap());
+        },
+    );
+}
+
+fn dns_reply_text(r: &wifi_wabbit_core::dns_probe::DnsReply) -> RichText {
+    let color = if r.rtt_ms().is_some() { TEXT } else { BAD };
+    RichText::new(r.short()).color(color)
+}
+
+/// Latest DNS check in detail (per server), the earlier ones as one line each.
+fn dns_results(ui: &mut Ui, st: &UiState) {
+    ui.add_space(6.0);
+    ui.label(muted("Recent DNS checks"));
+    if st.dns_checks.is_empty() {
+        ui.label(muted("none yet"));
+    }
+    for (n, r) in st.dns_checks.iter().rev().take(4).enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            match &r.state {
+                DnsCheckState::Pending => dot(ui, WARN),
+                DnsCheckState::Done(c) if c.servers.is_empty() => dot(ui, WARN),
+                DnsCheckState::Done(c) if c.servers.iter().any(|s| s.note().is_some()) => {
+                    dot(ui, WARN)
+                }
+                DnsCheckState::Done(c) if c.servers.iter().any(|s| s.cached.rtt_ms().is_none()) => {
+                    dot(ui, BAD)
+                }
+                DnsCheckState::Done(_) => dot(ui, OK),
+            }
+            ui.label(muted(fmt_time(r.ts)));
+            ui.label(mono(r.bssid.short()));
+            ui.label(muted(r.trigger.label()));
+            ui.label(muted(&r.domain));
+            if let DnsCheckState::Pending = r.state {
+                ui.label(RichText::new("checking …").color(WARN));
+            }
+        });
+        let DnsCheckState::Done(c) = &r.state else {
+            continue;
+        };
+        if let Some(note) = &c.note {
+            ui.label(RichText::new(note).color(WARN));
         }
-        for p in st.probes.iter().rev().take(8) {
+        for s in &c.servers {
             ui.horizontal_wrapped(|ui| {
-                let color = probe_color(&p.state);
-                dot(ui, color);
-                ui.label(muted(fmt_time(p.ts)));
-                ui.label(mono(p.bssid.short()));
-                ui.label(muted(p.trigger.label()));
-                match &p.state {
-                    ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
-                    _ => ui.label(RichText::new("checking …").color(WARN)),
-                };
+                ui.add_space(14.0);
+                ui.label(mono(s.server.to_string()));
+                ui.label(muted("cached"));
+                ui.label(dns_reply_text(&s.cached));
+                ui.label(muted("uncached"));
+                ui.label(dns_reply_text(&s.uncached));
+                if let Some(d) = s.recursion_ms() {
+                    ui.label(muted(format!("(+{d:.0} ms)")))
+                        .on_hover_text("What the resolver needs upstream: uncached minus cached.");
+                }
             });
+            if let Some(note) = s.note() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(note).color(WARN).small());
+                });
+            }
         }
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(muted("Active results never go into the passive CSV files (separate file active_probes_*.csv).").small()).wrap());
-    });
+        if n == 0 {
+            for (ip, why) in &c.skipped {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(muted(format!("{ip} not asked: {why}")).small());
+                });
+            }
+        }
+    }
 }
 
 // ───────────────────────── 6 · Log & recording ─────────────────────────

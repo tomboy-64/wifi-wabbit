@@ -8,9 +8,11 @@
 //! means "not measurable on this platform" – the UI displays it that way.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+use crate::dns_probe::DnsCheck;
 use crate::events::DiagEvent;
 use crate::models::*;
 
@@ -90,6 +92,13 @@ pub trait ActiveProbe: Send + Sync {
             outcome: self.probe(iface, url),
             dns_ms: None,
         }
+    }
+
+    /// The active DNS check (cached vs. uncached, see `dns_probe`): asks the given DNS servers
+    /// **directly**, through the selected adapter. Backends that cannot bind a UDP socket to
+    /// the adapter keep the default and say so.
+    fn dns_check(&self, _iface: &str, _servers: &[IpAddr], domain: &str) -> DnsCheck {
+        DnsCheck::nothing(domain, "not available on this platform")
     }
 }
 

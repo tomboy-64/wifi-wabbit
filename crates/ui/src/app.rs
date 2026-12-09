@@ -114,6 +114,7 @@ fn layout(cols: usize) -> (&'static [Card], &'static [&'static [Card]]) {
 pub struct WabbitApp {
     monitor: Monitor,
     url_edit: String,
+    domain_edit: String,
     /// Set by the jump bar, consumed when the section's first card is drawn.
     jump: Option<Section>,
 }
@@ -129,9 +130,15 @@ impl WabbitApp {
             .lock()
             .map(|s| s.probe_url.clone())
             .unwrap_or_default();
+        let domain_edit = monitor
+            .settings
+            .lock()
+            .map(|s| s.dns_domain.clone())
+            .unwrap_or_default();
         Self {
             monitor,
             url_edit,
+            domain_edit,
             jump: None,
         }
     }
@@ -261,7 +268,7 @@ impl WabbitApp {
             Card::OtherAps => panels::other_networks(ui, st),
             Card::Probe => {
                 let settings = self.settings();
-                panels::active_probe(ui, st, &settings, &mut self.url_edit);
+                panels::active_probe(ui, st, &settings, &mut self.url_edit, &mut self.domain_edit);
             }
             Card::Log => {
                 let rec = self.with_settings(|s| s.recording);

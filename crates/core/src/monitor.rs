@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::correlator::{Anomaly, Correlator, CorrelatorConfig, RoamingEvent};
+use crate::dns_probe::{self, DnsCheck};
 use crate::events::DiagEvent;
 use crate::models::*;
 use crate::sink::*;
@@ -46,6 +47,10 @@ pub struct Settings {
     pub probe_url: String,
     /// Trigger a one-off check (UI sets, worker clears).
     pub probe_now: bool,
+    /// Domain of the active DNS check (`dns_probe`); it runs with every automatic online check.
+    pub dns_domain: String,
+    /// Trigger a one-off DNS check (UI sets, worker clears).
+    pub dns_now: bool,
     /// Carry out the offered one-time setup (UI sets, worker clears).
     pub setup_now: bool,
 }
@@ -59,6 +64,8 @@ impl Default for Settings {
             probe_enabled: true,
             probe_url: "http://connectivitycheck.gstatic.com/generate_204".into(),
             probe_now: false,
+            dns_domain: dns_probe::DEFAULT_DOMAIN.into(),
+            dns_now: false,
             setup_now: false,
         }
     }
@@ -171,6 +178,23 @@ pub enum LogLevel {
     Error,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum DnsCheckState {
+    Pending,
+    Done(DnsCheck),
+}
+
+/// One run of the active DNS check (`dns_probe`).
+#[derive(Clone, Debug)]
+pub struct DnsCheckRecord {
+    pub id: u64,
+    pub ts: TimestampMs,
+    pub bssid: Bssid,
+    pub trigger: ProbeTrigger,
+    pub domain: String,
+    pub state: DnsCheckState,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogLine {
     pub ts: TimestampMs,
@@ -215,6 +239,8 @@ pub struct UiState {
     /// Name resolution time of the last online check (timestamp, ms) – a fallback
     /// where passive DNS timing is not available.
     pub dns_probe: Option<(TimestampMs, u32)>,
+    /// The active DNS checks, oldest first (separate axis, own CSV `active_dns_*.csv`).
+    pub dns_checks: VecDeque<DnsCheckRecord>,
     /// Progress of the one-time setup the UI offered (see `PerformanceSample::dns_setup`).
     pub setup: SetupStatus,
     pub csv_files: Vec<PathBuf>,
@@ -445,6 +471,7 @@ impl Worker {
             st.rssi_history.clear();
             st.anomalies.clear();
             st.probes.clear();
+            st.dns_checks.clear();
             drop(st);
             self.log(LogLevel::Info, format!("Adapter selected: {iface}"));
         }
@@ -620,6 +647,14 @@ impl Worker {
             }
         }
 
+        // 6b) Manual DNS check
+        if cfg.dns_now {
+            lock(&self.settings).dns_now = false;
+            if let Some(c) = &conn {
+                self.spawn_dns_check(iface, &cfg.dns_domain, c.bssid, ProbeTrigger::Manual);
+            }
+        }
+
         // 7) Recording of the periodic tables
         if cfg.recording {
             if let Some(c) = &conn {
@@ -734,6 +769,7 @@ impl Worker {
                 let mut probe = ProbeState::Off;
                 if cfg.probe_enabled {
                     let id = self.spawn_probe(iface, &cfg.probe_url, to, ProbeTrigger::PostRoam);
+                    self.spawn_dns_check(iface, &cfg.dns_domain, to, ProbeTrigger::PostRoam);
                     self.last_auto_probe = Some(Instant::now());
                     roam.probe_id = Some(id);
                     probe = ProbeState::Pending;
@@ -863,6 +899,7 @@ impl Worker {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
                 let id = self.spawn_probe(iface, &cfg.probe_url, c.bssid, trigger);
+                self.spawn_dns_check(iface, &cfg.dns_domain, c.bssid, trigger);
                 let mut st = lock(&self.state);
                 if let Some(v) = st.visits.last_mut()
                     && v.bssid == c.bssid
@@ -934,6 +971,90 @@ impl Worker {
                     MAX_LOG,
                 );
                 st.setup = status;
+            }
+            waker();
+        });
+    }
+
+    /// The active DNS check on its own thread: it asks the DNS servers the adapter got
+    /// (as shown in the network details), so it neither waits for nor delays the HTTP check.
+    fn spawn_dns_check(&self, iface: &str, domain: &str, bssid: Bssid, trigger: ProbeTrigger) {
+        let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
+        let ts = now_ms();
+        let servers: Vec<std::net::IpAddr> = lock(&self.state)
+            .details
+            .as_ref()
+            .map(|d| d.dns.clone())
+            .unwrap_or_default();
+        push_capped(
+            &mut lock(&self.state).dns_checks,
+            DnsCheckRecord {
+                id,
+                ts,
+                bssid,
+                trigger,
+                domain: domain.into(),
+                state: DnsCheckState::Pending,
+            },
+            MAX_LIST,
+        );
+        let (probe, state, sink, waker) = (
+            self.src.probe.clone(),
+            self.state.clone(),
+            self.sink.clone(),
+            self.waker.clone(),
+        );
+        let (iface, domain) = (iface.to_string(), domain.to_string());
+        thread::spawn(move || {
+            let check = probe.dns_check(&iface, &servers, &domain);
+            {
+                let mut st = lock(&state);
+                if let Some(r) = st.dns_checks.iter_mut().find(|r| r.id == id) {
+                    r.state = DnsCheckState::Done(check.clone());
+                }
+                let level = if check.servers.is_empty()
+                    || check.servers.iter().any(|s| s.note().is_some())
+                {
+                    LogLevel::Warn
+                } else {
+                    LogLevel::Info
+                };
+                push_capped(
+                    &mut st.log,
+                    LogLine {
+                        ts: now_ms(),
+                        level,
+                        text: format!(
+                            "DNS check ({}) {}: {}",
+                            trigger.label(),
+                            bssid.short(),
+                            check.summary()
+                        ),
+                    },
+                    MAX_LOG,
+                );
+            }
+            // Separate axis, separate file – one row per server.
+            if let Some(s) = lock(&sink).as_mut() {
+                for r in &check.servers {
+                    let _ = s.append(
+                        "active_dns",
+                        H_ACTIVE_DNS,
+                        &[
+                            id.to_string(),
+                            ts_cell(ts),
+                            bssid.to_string(),
+                            trigger.label().into(),
+                            check.domain.clone(),
+                            r.server.to_string(),
+                            opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
+                            r.cached.code(),
+                            opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
+                            r.uncached.code(),
+                            r.note().unwrap_or_default().into(),
+                        ],
+                    );
+                }
             }
             waker();
         });

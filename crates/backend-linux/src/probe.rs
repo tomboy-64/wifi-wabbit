@@ -9,9 +9,10 @@
 //!   resolution may therefore take another path.
 //! * **`http://` only** (see `core::http_probe`).
 
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 
 use socket2::{Domain, Protocol, Socket, Type};
+use wifi_wabbit_core::dns_probe::{self, DnsCheck};
 use wifi_wabbit_core::http_probe::{self, TIMEOUT};
 use wifi_wabbit_core::models::ProbeOutcome;
 use wifi_wabbit_core::traits::{ActiveProbe, ProbeReport};
@@ -27,6 +28,24 @@ impl ActiveProbe for HttpProbe {
         let (outcome, dns_ms) = run_report(Some(iface), url);
         ProbeReport { outcome, dns_ms }
     }
+
+    fn dns_check(&self, iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+        dns_probe::run_ips(&|addr| udp(addr, Some(iface)), servers, domain)
+    }
+}
+
+/// UDP socket to a DNS server, bound to the adapter like the TCP connection of the HTTP check.
+fn udp(server: SocketAddr, iface: Option<&str>) -> std::io::Result<UdpSocket> {
+    let s = Socket::new(
+        Domain::for_address(server),
+        Type::DGRAM,
+        Some(Protocol::UDP),
+    )?;
+    if let Some(i) = iface {
+        s.bind_device(Some(i.as_bytes()))?;
+    }
+    s.connect(&server.into())?;
+    Ok(s.into())
 }
 
 fn connect(addr: SocketAddr, iface: Option<&str>) -> std::io::Result<TcpStream> {
@@ -66,6 +85,28 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn udp_socket_bound_to_loopback_talks_to_a_local_server() {
+        // SO_BINDTODEVICE on "lo" (root or kernel ≥ 5.7), like the TCP test below.
+        let srv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut b = [0u8; 64];
+            if let Ok((n, from)) = srv.recv_from(&mut b) {
+                let _ = srv.send_to(&b[..n], from);
+            }
+        });
+        let s = udp(addr, Some("lo")).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        s.send(b"ping").unwrap();
+        let mut b = [0u8; 64];
+        let n = s.recv(&mut b).unwrap();
+        assert_eq!(&b[..n], b"ping");
+        // an interface that does not exist is an error, never an unbound socket
+        assert!(udp(addr, Some("does-not-exist0")).is_err());
     }
 
     #[test]

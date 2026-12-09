@@ -9,7 +9,7 @@
 //! * **`http://` only** (see `core::http_probe`).
 
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -17,6 +17,7 @@ use windows_sys::Win32::Networking::WinSock::{
     IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET, setsockopt,
 };
 
+use wifi_wabbit_core::dns_probe::{self, DnsCheck};
 use wifi_wabbit_core::http_probe::{self, TIMEOUT};
 use wifi_wabbit_core::models::ProbeOutcome;
 use wifi_wabbit_core::traits::{ActiveProbe, ProbeReport};
@@ -56,6 +57,18 @@ fn connect(addr: SocketAddr, if_index: u32) -> io::Result<TcpStream> {
     Ok(s.into())
 }
 
+/// UDP socket to a DNS server, bound to the adapter the same way as the TCP connection.
+fn udp(server: SocketAddr, if_index: u32) -> io::Result<UdpSocket> {
+    let s = Socket::new(
+        Domain::for_address(server),
+        Type::DGRAM,
+        Some(Protocol::UDP),
+    )?;
+    bind_to_interface(&s, server.is_ipv6(), if_index)?;
+    s.connect(&server.into())?;
+    Ok(s.into())
+}
+
 fn run_report(iface: &str, url: &str) -> (ProbeOutcome, Option<u32>) {
     // An adapter we cannot resolve is a failure – never a measurement over some other adapter.
     let Some(guid) = util::guid_from_str(iface) else {
@@ -75,5 +88,16 @@ impl ActiveProbe for HttpProbe {
     fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {
         let (outcome, dns_ms) = run_report(iface, url);
         ProbeReport { outcome, dns_ms }
+    }
+
+    fn dns_check(&self, iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+        // An adapter we cannot resolve is a failure – never a measurement over some other adapter.
+        let Some(guid) = util::guid_from_str(iface) else {
+            return DnsCheck::nothing(domain, "adapter not found");
+        };
+        let Ok(if_index) = iphlp::if_index(&guid) else {
+            return DnsCheck::nothing(domain, "adapter not found");
+        };
+        dns_probe::run_ips(&|addr| udp(addr, if_index), servers, domain)
     }
 }

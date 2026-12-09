@@ -209,6 +209,9 @@ retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,probe
 pub const H_EVENTS: &str = "ts_ms,kind,detail";
 pub const H_ANOMALIES: &str = "ts_ms,metric,value,baseline,text";
 pub const H_ACTIVE_PROBES: &str = "probe_id,ts_ms,url,outcome,detail";
+/// One row per DNS server of one check (`dns_probe`); times in ms, empty = not measurable.
+pub const H_ACTIVE_DNS: &str = "check_id,ts_ms,bssid,trigger,domain,server,cached_ms,cached_result,\
+uncached_ms,uncached_result,note";
 
 pub fn ts_cell(ts: TimestampMs) -> String {
     ts.to_string()

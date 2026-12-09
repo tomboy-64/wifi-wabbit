@@ -1,6 +1,7 @@
 //! `wifi-wabbit-core` – platform-neutral core (no UI, no OS dependencies).
 
 pub mod correlator;
+pub mod dns_probe;
 pub mod events;
 pub mod http_probe;
 pub mod ie_parser;

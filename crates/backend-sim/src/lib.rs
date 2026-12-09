@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use wifi_wabbit_core::dns_probe::{DnsCheck, DnsReply, Rcode, ServerCheck};
 use wifi_wabbit_core::events::DiagEvent;
 use wifi_wabbit_core::ie_parser::parse_capabilities;
 use wifi_wabbit_core::models::*;
@@ -614,6 +615,58 @@ impl ActiveProbe for SimBackend {
             _ => Some(9 + self.w().rnd(0, 30) as u32),
         };
         ProbeReport { outcome, dns_ms }
+    }
+
+    fn dns_check(&self, _iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+        let black_hole = self.aps[self.w().cur].black_hole;
+        thread::sleep(Duration::from_millis(if black_hole { 1500 } else { 350 }));
+        let asked: Vec<IpAddr> = servers
+            .iter()
+            .copied()
+            .filter(|ip| !ip.is_loopback())
+            .take(3)
+            .collect();
+        if asked.is_empty() {
+            return DnsCheck::nothing(
+                domain,
+                "no DNS server of this adapter can be asked directly",
+            );
+        }
+        let mut w = self.w();
+        let results = asked
+            .into_iter()
+            .map(|server| {
+                // Cached: the resolver is a few ms away; uncached: it has to recurse.
+                let near = 2.0 + w.rnd(0, 40) as f32 / 10.0;
+                let (cached, uncached) = if black_hole {
+                    (DnsReply::Timeout, DnsReply::Timeout)
+                } else {
+                    (
+                        DnsReply::Answer {
+                            rtt_ms: near,
+                            rcode: Rcode::NoError,
+                            answers: 1,
+                        },
+                        DnsReply::Answer {
+                            rtt_ms: near + 20.0 + w.rnd(0, 700) as f32 / 10.0,
+                            rcode: Rcode::NxDomain,
+                            answers: 0,
+                        },
+                    )
+                };
+                ServerCheck {
+                    server,
+                    cached,
+                    uncached,
+                }
+            })
+            .collect();
+        DnsCheck {
+            domain: domain.into(),
+            servers: results,
+            skipped: Vec::new(),
+            note: None,
+        }
     }
 }
 

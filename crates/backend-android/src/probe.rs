@@ -5,13 +5,14 @@
 
 use std::ffi::CString;
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_char, c_int};
 use std::sync::Arc;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
+use wifi_wabbit_core::dns_probe::{self, DnsCheck};
 use wifi_wabbit_core::http_probe::{self, Resolver, TIMEOUT};
 use wifi_wabbit_core::models::ProbeOutcome;
 use wifi_wabbit_core::traits::{ActiveProbe, ProbeReport};
@@ -33,19 +34,46 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-fn connect(addr: SocketAddr, handle: u64) -> io::Result<TcpStream> {
-    let domain = if addr.is_ipv4() {
-        Domain::IPV4
-    } else {
-        Domain::IPV6
-    };
-    let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+/// Attaches the socket to the Wi-Fi network (the one `unsafe` call both sockets share).
+fn attach_to_network(handle: u64, sock: &Socket) -> io::Result<()> {
     // SAFETY: valid, open socket; the call only attaches it to a network.
     if unsafe { android_setsocknetwork(handle, sock.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+fn domain_of(addr: SocketAddr) -> Domain {
+    if addr.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    }
+}
+
+fn connect(addr: SocketAddr, handle: u64) -> io::Result<TcpStream> {
+    let sock = Socket::new(domain_of(addr), Type::STREAM, Some(Protocol::TCP))?;
+    attach_to_network(handle, &sock)?;
     sock.connect_timeout(&addr.into(), TIMEOUT)?;
     Ok(sock.into())
+}
+
+/// UDP socket to a DNS server, attached to the Wi-Fi network like the TCP connection.
+fn udp(server: SocketAddr, handle: u64) -> io::Result<UdpSocket> {
+    let sock = Socket::new(domain_of(server), Type::DGRAM, Some(Protocol::UDP))?;
+    attach_to_network(handle, &sock)?;
+    sock.connect(&server.into())?;
+    Ok(sock.into())
+}
+
+/// The Wi-Fi network to bind to; `None` = there is none (never fall back to mobile data).
+fn wifi_handle() -> Option<u64> {
+    with_env(|env, act| {
+        let sdk = sdk_int(env)?;
+        Ok(wifi_network(env, act, sdk, false)?.map(|n| n.handle))
+    })
+    .ok()
+    .flatten()
 }
 
 fn resolve(handle: u64, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
@@ -83,12 +111,15 @@ impl ActiveProbe for HttpProbe {
         self.probe_report(iface, url).outcome
     }
 
+    fn dns_check(&self, _iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+        let Some(handle) = wifi_handle() else {
+            return DnsCheck::nothing(domain, "no Wi-Fi network to bind to");
+        };
+        dns_probe::run_ips(&|addr| udp(addr, handle), servers, domain)
+    }
+
     fn probe_report(&self, _iface: &str, url: &str) -> ProbeReport {
-        let handle = with_env(|env, act| {
-            let sdk = sdk_int(env)?;
-            Ok(wifi_network(env, act, sdk, false)?.map(|n| n.handle))
-        });
-        let Ok(Some(handle)) = handle else {
+        let Some(handle) = wifi_handle() else {
             // No Wi-Fi network to bind to: report it as a refused connection rather than
             // quietly using another network.
             return ProbeReport {
