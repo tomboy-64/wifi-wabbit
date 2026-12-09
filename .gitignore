@@ -1,0 +1,10 @@
+target/
+*.csv
+wifi-wabbit-logs/
+
+# IDE / Android-Signierung (Schlüssel nie einchecken)
+.idea/
+*.apk
+*.aab
+*.keystore
+*.jks
