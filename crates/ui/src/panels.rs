@@ -13,6 +13,7 @@ use eframe::egui::{
     self, Align, FontFamily, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
 };
 use wifi_wabbit_core::correlator::RoamingEvent;
+use wifi_wabbit_core::dns_probe::{DnsCheck, DnsReply, ServerCheck};
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
 
@@ -129,7 +130,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
 
 // ───────────────────────── 3 · Current connection ─────────────────────────
 
-pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
+pub fn connection(ui: &mut Ui, st: &UiState) {
     card(ui, "Current connection", Some(Axis::Passive), |ui| {
         let Some(c) = &st.connection else {
             ui.add(
@@ -149,21 +150,14 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             "{RSSI_TIP}\n\nThe percentage is a convenience scale derived from dBm (OS-specific, e.g. -100 dBm = 0 %, \
              -50 dBm = 100 % on Linux). Rely on the dBm value."
         );
-        let probe = st.visits.last().map(|v| &v.probe);
+        let now = now_ms();
+        let bands = ssid_bands(st, c, now);
         kv_table(
             ui,
             "conn_grid",
             vec![
-                Row::text("SSID", RichText::new(&c.ssid).strong()),
-                Row::text("BSSID", mono(c.bssid.to_string())),
-                Row::new("IPv4", |ui| match c.ipv4 {
-                    Some(ip) => {
-                        ui.label(mono(ip.to_string()));
-                    }
-                    None => {
-                        ui.label(none(true));
-                    }
-                }),
+                Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP),
+                Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP),
                 Row::new("Signal", |ui| {
                     ui.add(
                         egui::Label::new(
@@ -186,32 +180,38 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
                     );
                 })
                 .tip(&signal_tip),
-                Row::text(
-                    "Channel / band",
-                    RichText::new(format!(
-                        "{} · {} ({} MHz)",
-                        c.channel,
-                        c.band.label(),
-                        c.freq_mhz
-                    )),
-                ),
-                Row::text("Wi-Fi standard", RichText::new(c.standard.label())),
+                Row::new("Channel / band", |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(format!(
+                            "{} · {} ({} MHz)",
+                            c.channel,
+                            c.band.label(),
+                            c.freq_mhz
+                        )))
+                        .wrap(),
+                    );
+                    // The bands this network is offered on right now – where a roam could lead.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(muted("network seen on").small());
+                        for (b, n) in &bands {
+                            let t = RichText::new(format!("{} ×{n}", b.label())).small();
+                            ui.label(if *b == c.band {
+                                t.strong().color(PASSIVE)
+                            } else {
+                                t
+                            });
+                        }
+                    });
+                })
+                .tip(CHANNEL_TIP),
+                Row::text("Wi-Fi standard", RichText::new(c.standard.label())).tip(STANDARD_TIP),
                 Row::opt(
                     "Rx / Tx",
                     c.rx_mbps
                         .zip(c.tx_mbps)
                         .map(|(r, t)| format!("{r:.0} / {t:.0} Mbit/s")),
-                ),
-                Row::new("Online check", |ui| {
-                    let t = match probe {
-                        Some(p @ ProbeState::Done(o)) => {
-                            RichText::new(o.label()).color(probe_color(p))
-                        }
-                        Some(ProbeState::Pending) => RichText::new("checking …").color(WARN),
-                        _ => muted("no check since last AP change"),
-                    };
-                    ui.add(egui::Label::new(t).wrap());
-                }),
+                )
+                .tip(LINK_RATE_TIP),
             ],
         );
 
@@ -223,8 +223,84 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
         ui.label(muted("Counters & passive performance"));
         ui.add_space(2.0);
         counters(ui, st);
-        dns_setup(ui, st, settings);
     });
+}
+
+const SSID_TIP: &str = "SSID – Service Set Identifier: the name of the Wi-Fi network.\n\
+Several access points can share one SSID; that is what makes roaming between them possible. \
+The BSSID tells them apart.";
+
+const BSSID_TIP: &str = "BSSID – Basic Service Set Identifier: the MAC address of the access point radio you are connected to.\n\
+An AP has one per band and per SSID, so this identifies the exact AP and band you are on. \
+A change while connected is a roam.";
+
+const CHANNEL_TIP: &str = "Channel: the numbered slice of the band the AP transmits in (centre frequency in MHz in brackets).\n\
+Band: 2.4 GHz reaches far but is crowded and slow (only channels 1, 6 and 11 do not overlap). \
+5 GHz is faster and less crowded, with a shorter range. 6 GHz (Wi-Fi 6E / 7) is the cleanest and has the shortest range.\n\n\
+Network seen on: the bands in which access points of this network were seen during the last minute, \
+with their number (the band you are on is highlighted). It shows where a roam could lead. \
+It does not say which bands your adapter supports.";
+
+const STANDARD_TIP: &str = "The Wi-Fi generation of the current link as the OS reports it: \
+a/b/g = legacy, n = Wi-Fi 4, ac = Wi-Fi 5, ax = Wi-Fi 6 / 6E, be = Wi-Fi 7. \
+Usually the best generation AP and adapter both support.";
+
+const LINK_RATE_TIP: &str = "Link rate: the data rate the radio currently uses to receive (Rx) and to transmit (Tx). \
+It is chosen continuously from signal quality, channel width and number of streams.\n\
+It is the raw rate on the air, not throughput: real transfer speeds are well below it \
+(protocol overhead, airtime shared with other devices). A falling rate with falling signal is normal.\n\
+Not measurable where the OS does not report it.";
+
+const RETRIES_TIP: &str = "Transmit retries: frames the adapter had to send again because no acknowledgement came back. \
+Cumulative counter – watch how fast it grows, not the absolute number. \
+Many retries point to interference, weak signal or collisions.\n\
+Linux only; Windows and Android do not expose it.";
+
+const BEACON_LOSS_TIP: &str = "Beacons are the AP's regular heartbeat frames (about every 100 ms). \
+This counts those the adapter expected but did not receive. \
+A rising count points to weak signal or interference; many in a row make the OS drop the connection.\n\
+Linux only; Windows and Android do not expose it.";
+
+const ERRORS_TIP: &str = "Frames received (rx) / sent (tx) with errors, counted by the OS for this interface (e.g. failed checksums, driver errors). \
+Cumulative. Should stay at 0 or grow very slowly; a steady rise points to interference or a driver problem.";
+
+const DROPPED_TIP: &str = "Frames the OS discarded on receive (rx) / transmit (tx) although they were not faulty – typically full buffers or filtering. \
+Cumulative. A rise under load means the system or driver cannot keep up.";
+
+const THROUGHPUT_TIP: &str = "The data rate actually transferred over this adapter right now, taken from the byte counters \
+(difference between two readings). All traffic of this computer on the adapter counts; it is not a speed test and is about 0 when idle. \
+Passive: creates no traffic of its own.";
+
+const TCP_RTT_TIP: &str = "TCP round-trip time: how long the TCP connections currently running over this adapter need for a packet and its acknowledgement, \
+from the OS's TCP statistics. It covers the whole path to the servers you use, not just the Wi-Fi hop. \
+Passive: no packets of our own. \"no TCP traffic\" = nothing was active.";
+
+const TCP_RETRANS_TIP: &str = "Share of TCP segments that had to be sent again because they were lost or arrived too late, \
+for the connections currently running over this adapter. A few percent already slow transfers noticeably. \
+Passive: no packets of our own. Needs some traffic to be meaningful.";
+
+/// Bands the connected network is offered on right now (APs seen during the last minute,
+/// the connected one always counts), with the number of APs per band.
+fn ssid_bands(st: &UiState, c: &ConnectionInfo, now: TimestampMs) -> Vec<(Band, usize)> {
+    let mut n = [0usize; 3];
+    let idx = |b: Band| match b {
+        Band::Ghz2_4 => 0,
+        Band::Ghz5 => 1,
+        Band::Ghz6 => 2,
+    };
+    let mut connected_seen = false;
+    for k in st.own_aps.iter().filter(|k| now - k.seen_at <= STALE_MS) {
+        n[idx(k.ap.band)] += 1;
+        connected_seen |= k.ap.bssid == c.bssid;
+    }
+    if !connected_seen {
+        n[idx(c.band)] += 1;
+    }
+    [Band::Ghz2_4, Band::Ghz5, Band::Ghz6]
+        .into_iter()
+        .zip(n)
+        .filter(|(_, n)| *n > 0)
+        .collect()
 }
 
 fn counters(ui: &mut Ui, st: &UiState) {
@@ -247,33 +323,42 @@ fn counters(ui: &mut Ui, st: &UiState) {
         (None, Some(_)) => muted("no TCP traffic"),
         _ => na(),
     };
-    // Passive DNS timing where permitted; otherwise the last online check's resolution time (active, orange).
-    let now = now_ms();
-    let (dns, dns_tip) = match (p.dns_latency_ms, p.dns_samples, st.dns_probe) {
-        (Some(x), _, _) => (mono(format!("{x:.1} ms")), p.dns_note.clone()),
-        (None, _, Some((ts, ms))) => (
-            mono(format!("{ms} ms · check")).color(ACTIVE),
-            Some(format!(
-                "Shown: name resolution time of the last online check, {} ago – an active measurement, not passive.\n\nPassive timing: {}",
-                fmt_age(now - ts),
-                p.dns_note.as_deref().unwrap_or("not available")
-            )),
-        ),
-        (None, Some(_), None) => (muted("no DNS queries"), p.dns_note.clone()),
-        _ => (na(), p.dns_note.clone()),
+    // Fixed explanation first, then what the platform says about how the value was obtained.
+    let with_note = |base: &str, note: &Option<String>| match note {
+        Some(n) => format!("{base}\n\nHere: {n}"),
+        None => base.to_string(),
     };
     let items: Vec<(&str, RichText, Option<String>)> = vec![
-        ("Retries", num(s.retries), None),
-        ("Beacon loss", num(s.beacon_loss), None),
-        ("rx_errors", num(s.rx_errors), None),
-        ("tx_errors", num(s.tx_errors), None),
-        ("rx_dropped", num(s.rx_dropped), None),
-        ("tx_dropped", num(s.tx_dropped), None),
-        ("Throughput Rx", rate(st.throughput_bps, false), None),
-        ("Throughput Tx", rate(st.throughput_bps, true), None),
-        ("TCP RTT", tcp_rtt, p.tcp_note.clone()),
-        ("TCP retrans", tcp_retrans, p.tcp_note.clone()),
-        ("DNS latency", dns, dns_tip),
+        ("Retries", num(s.retries), Some(RETRIES_TIP.into())),
+        (
+            "Beacon loss",
+            num(s.beacon_loss),
+            Some(BEACON_LOSS_TIP.into()),
+        ),
+        ("rx_errors", num(s.rx_errors), Some(ERRORS_TIP.into())),
+        ("tx_errors", num(s.tx_errors), Some(ERRORS_TIP.into())),
+        ("rx_dropped", num(s.rx_dropped), Some(DROPPED_TIP.into())),
+        ("tx_dropped", num(s.tx_dropped), Some(DROPPED_TIP.into())),
+        (
+            "Throughput Rx",
+            rate(st.throughput_bps, false),
+            Some(THROUGHPUT_TIP.into()),
+        ),
+        (
+            "Throughput Tx",
+            rate(st.throughput_bps, true),
+            Some(THROUGHPUT_TIP.into()),
+        ),
+        (
+            "TCP RTT",
+            tcp_rtt,
+            Some(with_note(TCP_RTT_TIP, &p.tcp_note)),
+        ),
+        (
+            "TCP retrans",
+            tcp_retrans,
+            Some(with_note(TCP_RETRANS_TIP, &p.tcp_note)),
+        ),
     ];
     // As many label/value pairs per row as fit.
     let pairs = ((ui.available_width() / COUNTER_PAIR_W).floor() as usize).clamp(1, 3);
@@ -289,37 +374,6 @@ fn counters(ui: &mut Ui, st: &UiState) {
                 }
             }
         });
-}
-
-/// Button under the counters when the platform offers a one-time step that makes DNS
-/// latency measurable (Linux: grant the program `CAP_NET_RAW`, then restart).
-fn dns_setup(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
-    let Some(offer) = &st.perf.dns_setup else {
-        return;
-    };
-    ui.add_space(6.0);
-    if st.setup == SetupStatus::Running {
-        ui.add_enabled(false, egui::Button::new("Waiting for authentication…"));
-    } else {
-        match offer {
-            SetupOffer::Apply { label, detail } => {
-                if tip_ui(ui.button(label), detail).clicked() {
-                    settings.lock().unwrap_or_else(|e| e.into_inner()).setup_now = true;
-                }
-            }
-            SetupOffer::Restart { label, detail } => {
-                if tip_ui(ui.button(label), detail).clicked() {
-                    // The entry point relaunches the program once the window is closed (all files get closed properly).
-                    wifi_wabbit_core::lifecycle::request_restart();
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        }
-    }
-    if let SetupStatus::Failed(why) = &st.setup {
-        ui.add_space(2.0);
-        ui.add(egui::Label::new(RichText::new(why).small().color(BAD)).wrap());
-    }
 }
 
 // ───────────────────────── 4/5 · AP tables ─────────────────────────
@@ -638,7 +692,45 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
     });
 }
 
-// ───────────────────────── Active check (separate axis) ─────────────────────────
+// ───────────────────────── Online check (active axis) ─────────────────────────
+
+/// Rows of the check table that are visible at once; older ones are scrolled.
+const CHECK_ROWS_VISIBLE: usize = 30;
+
+const HTTP_BOX_TIP: &str = "HTTP check: requests the URL (below) through this adapter and shows the outcome with the time \
+the whole request took – OK, HTTP error, DNS error, TCP refused, TLS error or timeout.\n\
+Ticked = part of every online check, automatic or by \"Check\".";
+
+const DNS_BOX_TIP: &str = "DNS check: asks every DNS server of this adapter directly – for a name nobody can have cached (uncached) \
+and for a name just asked (cached). The difference is what the resolver needs upstream.\n\
+Servers on loopback (e.g. the systemd-resolved stub) are not asked.\n\
+Ticked = part of every online check, automatic or by \"Check\".";
+
+const CHECK_TIP: &str = "Runs the ticked checks now, in parallel, and adds one row to the table.\n\
+The same checks also run by themselves at start, after every connect and every AP change.\n\
+They generate traffic; results go to active_probes_*.csv and active_dns_*.csv, never into the passive tables.";
+
+const COL_WHEN_TIP: &str = "When the checks of this row started, what started them (program start, new connection, \
+AP change = roam, or the \"Check\" button) and the access point (last three bytes of its BSSID) the computer \
+was connected to. Hover a row for the details.";
+
+const COL_HTTP_TIP: &str = "Outcome of the HTTP check and how long the request took. Hover a result for the URL. \
+\"–\" = the check was not ticked when this row ran.";
+
+const COL_DNS_TIP: &str = "One line per DNS server of the adapter, in the order the OS lists them (#1 first). \
+Dot: green = both answers usable, orange = the numbers look doubtful, red = no usable answer.\n\
+Numbers: answer time in ms, cached / uncached. Hover a line for the server's address and details. \
+\"–\" = the check was not ticked when this row ran.";
+
+const URL_TIP: &str = "Address requested by the HTTP check. It should answer quickly and without content \
+(the default returns an empty 204).";
+
+const DOMAIN_TIP: &str = "Domain for the DNS check.\n\
+Uncached: a random name below it (wabbit-<random>.<domain>). Nobody has it cached, so the resolver has to ask the \
+domain's own name servers – that is the upstream lookup being measured – and the answer is NXDOMAIN.\n\
+Cached: the domain itself, asked twice; the second answer comes from the resolver's cache.\n\
+So it needs an A record at the top, no wildcard, an unsigned zone (in a signed zone a resolver may make up the \
+NXDOMAIN itself and the miss looks like a hit) and fast name servers.";
 
 pub fn active_probe(
     ui: &mut Ui,
@@ -647,152 +739,274 @@ pub fn active_probe(
     url_edit: &mut String,
     domain_edit: &mut String,
 ) {
-    card(
-        ui,
-        "Online check (HTTP and DNS)",
-        Some(Axis::Active),
-        |ui| {
+    card(ui, "Online check", Some(Axis::Active), |ui| {
+        let runs = check_runs(st);
+        let busy = runs.first().is_some_and(|r| {
+            r.http.is_some_and(|p| p.state == ProbeState::Pending)
+                || r.dns.is_some_and(|d| d.state == DnsCheckState::Pending)
+        });
+
+        // Which checks are part of an online check, and one button for all of them.
+        let (mut http_on, mut dns_on) = {
+            let s = settings.lock().unwrap_or_else(|e| e.into_inner());
+            (s.probe_enabled, s.dns_enabled)
+        };
+        let mut changed = false;
+        let mut run = false;
+        ui.horizontal_wrapped(|ui| {
+            changed |= tip_ui(ui.checkbox(&mut http_on, "HTTP"), HTTP_BOX_TIP).changed();
+            changed |= tip_ui(ui.checkbox(&mut dns_on, "DNS"), DNS_BOX_TIP).changed();
+            let can_run = (http_on || dns_on) && !busy;
+            let r = ui.add_enabled(can_run, egui::Button::new("Check"));
+            run = tip_ui(r, CHECK_TIP).clicked();
+        });
+        if changed || run {
             let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
-            ui.checkbox(
-                &mut s.probe_enabled,
-                "Check automatically at start, after every connect and every AP change",
-            );
-            ui.horizontal(|ui| {
-                ui.label(muted("URL"));
-                if ui
-                    .add(egui::TextEdit::singleline(url_edit).desired_width(f32::INFINITY))
-                    .changed()
-                {
-                    s.probe_url = url_edit.clone();
-                }
-            });
-            if ui.button("Check now").clicked() {
-                s.probe_now = true;
+            s.probe_enabled = http_on;
+            s.dns_enabled = dns_on;
+            if run {
+                s.check_now = true;
             }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.label(RichText::new("DNS check (resolver)").strong());
-            ui.add(
+        }
+        ui.add(
+            egui::Label::new(
+                if http_on || dns_on {
+                    muted("The ticked checks also run by themselves at start, after every connect and every AP change.")
+                } else {
+                    RichText::new("Nothing ticked: no check runs, neither by itself nor by \"Check\".")
+                        .color(WARN)
+                }
+                .small(),
+            )
+            .wrap(),
+        );
+
+        ui.add_space(6.0);
+        if runs.is_empty() {
+            ui.label(muted("no check yet"));
+        } else {
+            check_table(ui, &runs);
+        }
+
+        // What the checks ask for.
+        ui.add_space(6.0);
+        ui.separator();
+        let field_w = (ui.available_width() - 110.0).max(80.0);
+        egui::Grid::new("check_inputs")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                hint_label(ui, "URL (HTTP)", Some(URL_TIP));
+                let r = ui.add(egui::TextEdit::singleline(url_edit).desired_width(field_w));
+                if r.changed() {
+                    settings.lock().unwrap_or_else(|e| e.into_inner()).probe_url = url_edit.clone();
+                }
+                ui.end_row();
+                hint_label(ui, "Domain (DNS)", Some(DOMAIN_TIP));
+                let r = ui.add(egui::TextEdit::singleline(domain_edit).desired_width(field_w));
+                if r.changed() {
+                    settings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .dns_domain = domain_edit.clone();
+                }
+                ui.end_row();
+            });
+        ui.add_space(2.0);
+        ui.add(
             egui::Label::new(
                 muted(
-                    "Asks the DNS servers of this adapter directly: a name nobody can have cached (uncached) and a name just asked (cached). \
-                     The difference is what the resolver needs upstream. Runs with the automatic online check.",
+                    "Active results never go into the passive CSV files \
+                     (separate files active_probes_*.csv and active_dns_*.csv).",
                 )
                 .small(),
             )
             .wrap(),
         );
-            ui.horizontal(|ui| {
-            ui.label(muted("Domain"));
-            if ui
-                .add(egui::TextEdit::singleline(domain_edit).desired_width(f32::INFINITY))
-                .on_hover_text(
-                    "Needs an A record at the top, no wildcard, an unsigned zone and fast name servers \
-                     (in a signed zone a resolver may make up the NXDOMAIN itself and the miss looks like a hit).",
-                )
-                .changed()
-            {
-                s.dns_domain = domain_edit.clone();
-            }
-        });
-            if ui.button("Check DNS now").clicked() {
-                s.dns_now = true;
-            }
-            drop(s);
-            dns_results(ui, st);
-
-            ui.add_space(6.0);
-            ui.label(muted("Recent checks"));
-            if st.probes.is_empty() {
-                ui.label(muted("none yet"));
-            }
-            for p in st.probes.iter().rev().take(8) {
-                ui.horizontal_wrapped(|ui| {
-                    let color = probe_color(&p.state);
-                    dot(ui, color);
-                    ui.label(muted(fmt_time(p.ts)));
-                    ui.label(mono(p.bssid.short()));
-                    ui.label(muted(p.trigger.label()));
-                    match &p.state {
-                        ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
-                        _ => ui.label(RichText::new("checking …").color(WARN)),
-                    };
-                });
-            }
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(muted("Active results never go into the passive CSV files (separate files active_probes_*.csv and active_dns_*.csv).").small()).wrap());
-        },
-    );
+    });
 }
 
-fn dns_reply_text(r: &wifi_wabbit_core::dns_probe::DnsReply) -> RichText {
-    let color = if r.rtt_ms().is_some() { TEXT } else { BAD };
-    RichText::new(r.short()).color(color)
-}
-
-/// Latest DNS check in detail (per server), the earlier ones as one line each.
-fn dns_results(ui: &mut Ui, st: &UiState) {
-    ui.add_space(6.0);
-    ui.label(muted("Recent DNS checks"));
-    if st.dns_checks.is_empty() {
-        ui.label(muted("none yet"));
+/// What started a run, in words.
+fn trigger_text(t: ProbeTrigger) -> &'static str {
+    match t {
+        ProbeTrigger::Start => "the first connection seen after the program started",
+        ProbeTrigger::Connect => "a new connection (after a disconnect, or to another network)",
+        ProbeTrigger::PostRoam => "a change of the access point within the network (roam)",
+        ProbeTrigger::Manual => "the \"Check\" button",
     }
-    for (n, r) in st.dns_checks.iter().rev().take(4).enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            match &r.state {
-                DnsCheckState::Pending => dot(ui, WARN),
-                DnsCheckState::Done(c) if c.servers.is_empty() => dot(ui, WARN),
-                DnsCheckState::Done(c) if c.servers.iter().any(|s| s.note().is_some()) => {
-                    dot(ui, WARN)
-                }
-                DnsCheckState::Done(c) if c.servers.iter().any(|s| s.cached.rtt_ms().is_none()) => {
-                    dot(ui, BAD)
-                }
-                DnsCheckState::Done(_) => dot(ui, OK),
-            }
-            ui.label(muted(fmt_time(r.ts)));
-            ui.label(mono(r.bssid.short()));
-            ui.label(muted(r.trigger.label()));
-            ui.label(muted(&r.domain));
-            if let DnsCheckState::Pending = r.state {
-                ui.label(RichText::new("checking …").color(WARN));
-            }
-        });
-        let DnsCheckState::Done(c) = &r.state else {
-            continue;
-        };
-        if let Some(note) = &c.note {
-            ui.label(RichText::new(note).color(WARN));
-        }
-        for s in &c.servers {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(14.0);
-                ui.label(mono(s.server.to_string()));
-                ui.label(muted("cached"));
-                ui.label(dns_reply_text(&s.cached));
-                ui.label(muted("uncached"));
-                ui.label(dns_reply_text(&s.uncached));
-                if let Some(d) = s.recursion_ms() {
-                    ui.label(muted(format!("(+{d:.0} ms)")))
-                        .on_hover_text("What the resolver needs upstream: uncached minus cached.");
+}
+
+/// A grid cell whose content starts at the top, whatever the neighbouring cells need.
+fn cell(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    ui.with_layout(Layout::top_down(Align::Min), add).response
+}
+
+/// The runs, newest first: what was started together stands in one row, so one sees
+/// which HTTP and DNS checks happened in parallel. At most [`CHECK_ROWS_VISIBLE`] rows
+/// are visible at once, the older ones are scrolled.
+fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
+    let gap = 4.0;
+    let max_col = ui.available_width() * 0.5;
+    // Where the 31st row starts, measured while drawing and used for the height next frame:
+    // rows differ in height (one line per DNS server), so "30 rows" cannot be a fixed number.
+    let key = ui.make_persistent_id("check_table_cut");
+    let known: Option<f32> = ui.data(|d| d.get_temp(key));
+    let mut cut = None;
+    let mut grid = |ui: &mut Ui| {
+        let top = ui.cursor().min.y;
+        egui::Grid::new("check_run_grid")
+            .num_columns(3)
+            .spacing([12.0, gap])
+            .max_col_width(max_col)
+            .striped(true)
+            .show(ui, |ui| {
+                hint_label(ui, "When", Some(COL_WHEN_TIP));
+                hint_label(ui, "HTTP", Some(COL_HTTP_TIP));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    hint_label(ui, "DNS", Some(COL_DNS_TIP));
+                    ui.label(muted("cached / uncached ms").small());
+                });
+                ui.end_row();
+                for (i, r) in runs.iter().enumerate() {
+                    let when = cell(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(fmt_time(r.ts));
+                        ui.label(
+                            muted(format!("{} · {}", r.trigger.label(), r.bssid.short())).small(),
+                        );
+                    });
+                    tip_ui(
+                        when.clone(),
+                        &format!(
+                            "{}\nStarted by {}.\nAccess point {}",
+                            fmt_datetime(r.ts),
+                            trigger_text(r.trigger),
+                            r.bssid
+                        ),
+                    );
+                    if i == CHECK_ROWS_VISIBLE {
+                        cut = Some(when.rect.min.y - top - gap / 2.0);
+                    }
+                    cell(ui, |ui| http_cell(ui, r.http));
+                    cell(ui, |ui| dns_cell(ui, r.dns));
+                    ui.end_row();
                 }
             });
-            if let Some(note) = s.note() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(note).color(WARN).small());
-                });
+    };
+    if runs.len() > CHECK_ROWS_VISIBLE {
+        ScrollArea::vertical()
+            .id_salt("check_runs")
+            .max_height(known.unwrap_or(CHECK_ROWS_VISIBLE as f32 * 40.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| grid(ui));
+        if let Some(h) = cut {
+            ui.data_mut(|d| d.insert_temp(key, h));
+            if known.is_none_or(|k| (k - h).abs() > 0.5) {
+                ui.ctx().request_repaint();
             }
         }
-        if n == 0 {
+    } else {
+        grid(ui);
+    }
+}
+
+fn http_cell(ui: &mut Ui, rec: Option<&ProbeRecord>) {
+    let Some(p) = rec else {
+        ui.label(muted("–"));
+        return;
+    };
+    let color = probe_color(&p.state);
+    let r = ui
+        .horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            dot(ui, color);
+            match &p.state {
+                ProbeState::Done(o) if o.is_ok() => ui.label(o.label()),
+                ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
+                _ => ui.label(RichText::new("checking …").color(WARN)),
+            };
+        })
+        .response;
+    tip_ui(r, &format!("URL: {}", p.url));
+}
+
+fn dns_cell(ui: &mut Ui, rec: Option<&DnsCheckRecord>) {
+    let Some(rec) = rec else {
+        ui.label(muted("–"));
+        return;
+    };
+    match &rec.state {
+        DnsCheckState::Pending => {
+            ui.label(RichText::new("checking …").color(WARN));
+        }
+        DnsCheckState::Done(c) if c.servers.is_empty() => {
+            let mut tip = c
+                .note
+                .clone()
+                .unwrap_or_else(|| "No DNS server was asked.".into());
             for (ip, why) in &c.skipped {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(muted(format!("{ip} not asked: {why}")).small());
-                });
+                tip.push_str(&format!("\nnot asked: {ip} – {why}"));
             }
+            tip_ui(ui.label(RichText::new("no server asked").color(WARN)), &tip);
+        }
+        DnsCheckState::Done(c) => {
+            // One line per server: which of several succeeded is visible at a glance.
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let many = c.servers.len() > 1;
+                for (i, s) in c.servers.iter().enumerate() {
+                    dns_line(ui, many.then_some(i + 1), s, c);
+                }
+            });
         }
     }
+}
+
+/// `● #2  4.3 / 68.6` – dot (green / orange / red), server number if there are several,
+/// cached and uncached time. The tooltip has the address and the details.
+fn dns_line(ui: &mut Ui, number: Option<usize>, s: &ServerCheck, c: &DnsCheck) {
+    let color = if s.cached.rtt_ms().is_none() || s.uncached.rtt_ms().is_none() {
+        BAD
+    } else if s.note().is_some() {
+        WARN
+    } else {
+        OK
+    };
+    let ms = |r: &DnsReply| match r.rtt_ms() {
+        Some(x) => mono(format!("{x:.1}")),
+        None => RichText::new(r.code()).color(BAD),
+    };
+    let line = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            dot(ui, color);
+            if let Some(n) = number {
+                ui.label(muted(format!("#{n}")).small());
+            }
+            ui.label(ms(&s.cached));
+            ui.label(muted("/"));
+            ui.label(ms(&s.uncached));
+        })
+        .response;
+
+    let mut tip = format!(
+        "DNS server {}\ncached: {}\nuncached: {}",
+        s.server,
+        s.cached.short(),
+        s.uncached.short()
+    );
+    if let Some(d) = s.recursion_ms() {
+        tip.push_str(&format!(" (+{d:.0} ms upstream)"));
+    }
+    tip.push_str(&format!("\ndomain: {}", c.domain));
+    if let Some(n) = s.note() {
+        tip.push_str(&format!("\n\n{n}"));
+    }
+    for (ip, why) in &c.skipped {
+        tip.push_str(&format!("\nnot asked: {ip} – {why}"));
+    }
+    tip_ui(line, &tip);
 }
 
 // ───────────────────────── 6 · Log & recording ─────────────────────────
@@ -833,5 +1047,149 @@ pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
     }
     if let Some(e) = &st.csv_error {
         ui.add(egui::Label::new(RichText::new(format!("CSV error: {e}")).color(BAD)).wrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn own(last: u8, band: Band, freq_mhz: u32, seen_at: TimestampMs) -> OwnAp {
+        OwnAp {
+            ap: ApEntry {
+                bssid: Bssid([0, 0, 0, 0, 0, last]),
+                ssid: Some("Corp".into()),
+                rssi_dbm: -60,
+                channel: band.channel_of(freq_mhz),
+                freq_mhz,
+                band,
+                standard: WifiStandard::Wifi6,
+                caps: NetworkCapabilities::default(),
+                seen_ms_ago: None,
+            },
+            seen_at,
+        }
+    }
+
+    fn conn(last: u8, band: Band, freq_mhz: u32) -> ConnectionInfo {
+        ConnectionInfo {
+            ssid: "Corp".into(),
+            bssid: Bssid([0, 0, 0, 0, 0, last]),
+            ipv4: None,
+            rssi_dbm: -60,
+            signal_pct: 80,
+            channel: band.channel_of(freq_mhz),
+            freq_mhz,
+            band,
+            standard: WifiStandard::Wifi6,
+            rx_mbps: None,
+            tx_mbps: None,
+        }
+    }
+
+    #[test]
+    fn bands_count_recent_aps_and_always_include_the_connected_one() {
+        let now = 1_000_000;
+        let st = UiState {
+            own_aps: vec![
+                own(1, Band::Ghz5, 5180, now - 2_000),
+                own(2, Band::Ghz5, 5240, now - 5_000),
+                own(3, Band::Ghz2_4, 2437, now - 1_000),
+                // remembered, but not seen for a long time: not offered right now
+                own(4, Band::Ghz6, 5955, now - 10 * 60_000),
+            ],
+            ..Default::default()
+        };
+        // connected to AP 1 (in the list): 5 GHz ×2, 2.4 GHz ×1, no 6 GHz
+        let b = ssid_bands(&st, &conn(1, Band::Ghz5, 5180), now);
+        assert_eq!(b, vec![(Band::Ghz2_4, 1), (Band::Ghz5, 2)]);
+        // connected AP not (yet) in the scan memory: its band still counts
+        let b = ssid_bands(&st, &conn(9, Band::Ghz6, 5955), now);
+        assert_eq!(b, vec![(Band::Ghz2_4, 1), (Band::Ghz5, 2), (Band::Ghz6, 1)]);
+        // nothing remembered at all: just the band we are on
+        let b = ssid_bands(&UiState::default(), &conn(1, Band::Ghz5, 5180), now);
+        assert_eq!(b, vec![(Band::Ghz5, 1)]);
+    }
+
+    // ── the check table ──
+
+    fn runs_state(n: u64) -> UiState {
+        use wifi_wabbit_core::dns_probe::{DnsCheck, DnsReply, Rcode, ServerCheck};
+        let bssid = Bssid([0, 0, 0, 0, 0, 1]);
+        let answer = |rtt_ms: f32, rcode| DnsReply::Answer {
+            rtt_ms,
+            rcode,
+            answers: 0,
+        };
+        let server = |ip: &str| ServerCheck {
+            server: ip.parse().unwrap(),
+            cached: answer(3.0, Rcode::NoError),
+            uncached: answer(40.0, Rcode::NxDomain),
+        };
+        let mut st = UiState::default();
+        for run in 0..n {
+            let ts = 1_000_000 + run as i64 * 1_000;
+            st.probes.push_back(ProbeRecord {
+                id: run,
+                run,
+                ts,
+                url: "http://example.org/".into(),
+                bssid,
+                trigger: ProbeTrigger::Manual,
+                state: ProbeState::Done(ProbeOutcome::Ok { rtt_ms: 20 }),
+            });
+            st.dns_checks.push_back(DnsCheckRecord {
+                id: run,
+                run,
+                ts,
+                bssid,
+                trigger: ProbeTrigger::Manual,
+                domain: "example.org".into(),
+                state: DnsCheckState::Done(DnsCheck {
+                    domain: "example.org".into(),
+                    servers: vec![server("10.0.0.1"), server("10.0.0.2")],
+                    skipped: vec![],
+                    note: None,
+                }),
+            });
+        }
+        st
+    }
+
+    /// Height of the whole Online-check card after a few frames (the table measures itself).
+    fn card_height(runs: u64) -> f32 {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let st = runs_state(runs);
+        let settings: SharedSettings = Arc::new(Mutex::new(Settings::default()));
+        let (mut url, mut domain) = (String::new(), String::new());
+        let mut height = 0.0;
+        for _ in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 6000.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                let r = ui.scope(|ui| active_probe(ui, &st, &settings, &mut url, &mut domain));
+                height = r.response.rect.height();
+            });
+            out.drop_without_applying_deltas();
+        }
+        height
+    }
+
+    #[test]
+    fn the_check_table_shows_30_rows_and_scrolls_the_rest() {
+        let few = card_height(10);
+        let thirty = card_height(30);
+        let thirty_one = card_height(31);
+        let many = card_height(120);
+        assert!(few < thirty, "{few} {thirty}");
+        // the 31st row does not make the card taller: it is scrolled
+        assert!((thirty - thirty_one).abs() < 3.0, "{thirty} {thirty_one}");
+        assert!((thirty_one - many).abs() < 1.0, "{thirty_one} {many}");
     }
 }

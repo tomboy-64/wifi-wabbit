@@ -1,29 +1,21 @@
 //! Passive performance values on Linux: TCP RTT and retransmits from the kernel
-//! ([`sockdiag`]) and DNS latency from the DNS traffic on the wire ([`dnsmon`]).
-//!
-//! Both parts report independently: if one is unavailable (e.g. no `CAP_NET_RAW` for
-//! the DNS listener) the other still delivers, and the missing one says **why** in its note.
+//! ([`sockdiag`]). Nothing is sent; a missing value says **why** in its note.
 
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use wifi_wabbit_core::models::PerformanceSample;
 use wifi_wabbit_core::traits::{BResult, BackendError, PerformanceSource};
 
-use crate::dnsmon::{self, DnsStats};
 use crate::sockdiag::{self, TcpStats};
-use crate::{setup, sysnet};
+use crate::sysnet;
 
 /// The monitor asks about once a second; reading sockets more often gains nothing.
 const MIN_INTERVAL: Duration = Duration::from_millis(900);
-/// A failed start of the DNS listener is retried this often (permissions or interface may change).
-const DNS_RETRY: Duration = Duration::from_secs(30);
 
 pub struct Perf {
     min_interval: Duration,
-    /// When the program started – tells "capability granted meanwhile" from "never took effect".
-    started: SystemTime,
     st: Mutex<State>,
 }
 
@@ -32,10 +24,6 @@ struct State {
     iface: String,
     ifindex: u32,
     tcp: sockdiag::Tracker,
-    dns: Option<dnsmon::Monitor>,
-    /// When the DNS listener last failed to start, the explanation, and whether it was a
-    /// missing permission (then a setup may be offered).
-    dns_failed: Option<(Instant, String, bool)>,
     last: Option<(Instant, PerformanceSample)>,
 }
 
@@ -53,7 +41,6 @@ impl Perf {
     pub fn with_interval(min_interval: Duration) -> Self {
         Self {
             min_interval,
-            started: SystemTime::now(),
             st: Mutex::new(State::default()),
         }
     }
@@ -86,22 +73,6 @@ pub fn tcp_note(iface: &str, s: &TcpStats) -> String {
          (kernel tcp_info via sock_diag; nothing is sent). Retransmits: {ratio}.",
         s.active
     )
-}
-
-/// Explanation for the DNS value (tooltip).
-pub fn dns_note(iface: &str, s: &DnsStats) -> String {
-    if s.samples == 0 {
-        format!(
-            "Listening for DNS on {iface}, but no unencrypted DNS query was answered in the last 60 s \
-             (encrypted DNS – DoH/DoT – cannot be seen)."
-        )
-    } else {
-        format!(
-            "Median query-to-answer time of {} DNS answer(s) seen on {iface} in the last 60 s \
-             (passive: UDP port 53 only, encrypted DNS cannot be seen; nothing is sent).",
-            s.samples
-        )
-    }
 }
 
 impl PerformanceSource for Perf {
@@ -152,66 +123,8 @@ impl PerformanceSource for Perf {
             }
         }
 
-        // ── DNS ──
-        if st.dns.as_ref().is_some_and(|m| !m.is_alive()) {
-            st.dns = None;
-            st.dns_failed = Some((
-                now,
-                "The DNS listener stopped (interface gone?); trying again shortly.".into(),
-                false,
-            ));
-        }
-        if st.dns.is_none()
-            && st
-                .dns_failed
-                .as_ref()
-                .is_none_or(|(t, ..)| now.duration_since(*t) >= DNS_RETRY)
-        {
-            match dnsmon::Monitor::start(ifindex) {
-                Ok(m) => {
-                    st.dns = Some(m);
-                    st.dns_failed = None;
-                }
-                Err(e) => {
-                    let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
-                    let why = if denied {
-                        dnsmon::permission_hint()
-                    } else {
-                        format!("The DNS listener could not be started: {e}.")
-                    };
-                    st.dns_failed = Some((now, why, denied));
-                }
-            }
-        }
-        match (&st.dns, &st.dns_failed) {
-            (Some(m), _) => {
-                let s = m.stats();
-                out.dns_samples = Some(s.samples);
-                out.dns_latency_ms = s.median_ms;
-                out.dns_note = Some(dns_note(iface, &s));
-            }
-            (None, Some((_, why, denied))) => {
-                let mut note = why.clone();
-                if *denied {
-                    // Evaluated on every sample (not cached): after the setup the offer turns into "restart".
-                    let a = setup::assess_here(self.started);
-                    out.dns_setup = a.offer;
-                    if let Some(extra) = a.note {
-                        note = format!("{note}\n\n{extra}");
-                    }
-                }
-                out.dns_note = Some(note);
-            }
-            (None, None) => {}
-        }
-
         st.last = Some((now, out.clone()));
         Ok(out)
-    }
-
-    fn run_setup(&self) -> Result<String, String> {
-        // Not under the lock: this waits for a person to type a password.
-        setup::run_here()
     }
 }
 
@@ -245,31 +158,6 @@ mod tests {
         let n = tcp_note("wlan0", &tcp(0, None, 0, 0));
         assert!(
             n.starts_with("No established TCP connection on wlan0 received an ACK"),
-            "{n}"
-        );
-    }
-
-    #[test]
-    fn dns_note_distinguishes_silence_from_data() {
-        assert!(
-            dns_note(
-                "wlan0",
-                &DnsStats {
-                    median_ms: None,
-                    samples: 0
-                }
-            )
-            .contains("no unencrypted DNS query")
-        );
-        let n = dns_note(
-            "wlan0",
-            &DnsStats {
-                median_ms: Some(12.0),
-                samples: 9,
-            },
-        );
-        assert!(
-            n.contains("9 DNS answer(s) seen on wlan0") && n.contains("nothing is sent"),
             "{n}"
         );
     }
@@ -324,12 +212,6 @@ mod tests {
                 ),
             }
             assert!(s.tcp_note.is_some());
-            // DNS: either listening (count + note) or an explanation – never a bare nothing.
-            assert!(s.dns_note.is_some(), "{s:?}");
-            assert_eq!(
-                s.dns_samples.is_some(),
-                s.dns_latency_ms.is_some() || s.dns_samples == Some(0)
-            );
         }
         // 60 more round trips ⇒ ≥ 60 new segments in the window ⇒ a percentage exists (0 % on loopback).
         if second.tcp_active.is_some() {

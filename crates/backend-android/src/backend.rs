@@ -241,7 +241,7 @@ impl LinkStatsSource for Android {
 
 impl PerformanceSource for Android {
     fn sample(&self, _iface: &str) -> BResult<PerformanceSample> {
-        Err(BackendError::Unsupported(notes::NO_TCP_DNS))
+        Err(BackendError::Unsupported(notes::NO_TCP))
     }
 }
 

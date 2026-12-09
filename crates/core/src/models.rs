@@ -262,28 +262,11 @@ pub struct LinkStats {
 pub struct PerformanceSample {
     pub tcp_rtt_ms: Option<f32>,
     pub tcp_retrans_pct: Option<f32>,
-    pub dns_latency_ms: Option<f32>,
     /// TCP connections the TCP values are based on. `Some(0)` = measurable,
     /// but nothing is active right now.
     pub tcp_active: Option<u32>,
-    /// DNS responses the DNS value is based on. `Some(0)` = listening, but no
-    /// queries were seen in the window.
-    pub dns_samples: Option<u32>,
     /// How the values were obtained, or why they are missing (tooltip text).
     pub tcp_note: Option<String>,
-    pub dns_note: Option<String>,
-    /// A one-time system change that would make the DNS value measurable (see [`SetupOffer`]).
-    pub dns_setup: Option<SetupOffer>,
-}
-
-/// What the UI may offer to make a missing value measurable. The platform decides
-/// what a click does (`PerformanceSource::run_setup`); the UI only shows the button.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SetupOffer {
-    /// One click does it; the system asks for authentication.
-    Apply { label: String, detail: String },
-    /// Already done on disk, but the running program does not have it yet.
-    Restart { label: String, detail: String },
 }
 
 // ───────────────────────── Reason codes ─────────────────────────

@@ -82,13 +82,9 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut Ui)) {
-    let border = match axis {
-        Some(Axis::Active) => ACTIVE.gamma_multiply(0.7),
-        _ => CARD_BORDER,
-    };
     Frame::new()
         .fill(CARD)
-        .stroke(Stroke::new(1.0, border))
+        .stroke(Stroke::new(1.0, CARD_BORDER))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -97,7 +93,7 @@ pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut 
                 ui.label(RichText::new(title).strong().size(16.0));
                 match axis {
                     Some(Axis::Passive) => badge(ui, "PASSIVE", PASSIVE),
-                    Some(Axis::Active) => badge(ui, "ACTIVE · generates traffic", ACTIVE),
+                    Some(Axis::Active) => badge(ui, "ACTIVE", ACTIVE),
                     None => {}
                 }
             });

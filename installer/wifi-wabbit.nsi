@@ -11,8 +11,8 @@
 ;
 ; Installation       for the current user (no administrator rights: %LOCALAPPDATA%\Programs\wifi-wabbit)
 ;                    or for all users (C:\Program Files\wifi-wabbit) – chosen on a page of the installer.
-; Silent             setup.exe /S [/CurrentUser | /AllUsers] [/D=C:\target\folder] [/DESKTOP] [/DNSLOG]
-;                    /DESKTOP = desktop shortcut, /DNSLOG = enable the DNS client log (all users only)
+; Silent             setup.exe /S [/CurrentUser | /AllUsers] [/D=C:\target\folder] [/DESKTOP]
+;                    /DESKTOP = desktop shortcut
 ; Uninstall          Add/Remove Programs, or "Uninstall.exe /S". Log files stay where they are.
 ;
 ; Logs are NOT written into the installation folder (Program Files is read-only for users):
@@ -64,7 +64,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MULTIUSER_INSTALLMODE_INSTDIR_REGISTRY_VALUENAME "InstallDir"
 !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_KEY "${UNINSTALL_KEY}"
 !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_VALUENAME "UninstallString"
-!define MULTIUSER_INSTALLMODE_FUNCTION OnInstallMode
 !include MultiUser.nsh
 
 ; --- pages ---
@@ -93,20 +92,14 @@ LangString TXT_MAIN ${LANG_ENGLISH} "wifi-wabbit"
 LangString TXT_MAIN ${LANG_GERMAN} "wifi-wabbit"
 LangString TXT_DESKTOP ${LANG_ENGLISH} "Desktop shortcut"
 LangString TXT_DESKTOP ${LANG_GERMAN} "Desktop-Verknüpfung"
-LangString TXT_DNS ${LANG_ENGLISH} "Enable DNS latency measurement (administrator)"
-LangString TXT_DNS ${LANG_GERMAN} "DNS-Latenzmessung aktivieren (Administrator)"
 LangString DESC_MAIN ${LANG_ENGLISH} "The program, the README files, the Start menu entry and the uninstaller."
 LangString DESC_MAIN ${LANG_GERMAN} "Das Programm, die README-Dateien, der Startmenü-Eintrag und das Deinstallationsprogramm."
 LangString DESC_DESKTOP ${LANG_ENGLISH} "Adds a shortcut to the desktop."
 LangString DESC_DESKTOP ${LANG_GERMAN} "Legt eine Verknüpfung auf dem Desktop an."
-LangString DESC_DNS ${LANG_ENGLISH} "Turns on the Windows event log Microsoft-Windows-DNS-Client/Operational, the source of the DNS latency card (the program has a button for the same step). Only for an installation for all users. Uninstalling does not turn the log off again, other programs may use it."
-LangString DESC_DNS ${LANG_GERMAN} "Schaltet das Windows-Ereignisprotokoll Microsoft-Windows-DNS-Client/Operational ein, die Quelle der DNS-Latenz-Karte (das Programm hat dafür auch eine Schaltfläche). Nur bei einer Installation für alle Benutzer. Das Deinstallieren schaltet das Protokoll nicht wieder aus, andere Programme können es nutzen."
 LangString TXT_RUN ${LANG_ENGLISH} "Start wifi-wabbit"
 LangString TXT_RUN ${LANG_GERMAN} "wifi-wabbit starten"
 LangString MSG_NEED64 ${LANG_ENGLISH} "wifi-wabbit needs 64-bit Windows."
 LangString MSG_NEED64 ${LANG_GERMAN} "wifi-wabbit benötigt ein 64-Bit-Windows."
-LangString MSG_DNS_FAILED ${LANG_ENGLISH} "The DNS client log could not be enabled (exit code below). The program offers the same step as a button."
-LangString MSG_DNS_FAILED ${LANG_GERMAN} "Das DNS-Client-Protokoll ließ sich nicht einschalten (Exit-Code unten). Das Programm bietet denselben Schritt als Schaltfläche an."
 LangString MSG_LOGS_KEPT ${LANG_ENGLISH} "Log and CSV files in %LOCALAPPDATA%\wifi-wabbit were kept."
 LangString MSG_LOGS_KEPT ${LANG_GERMAN} "Protokoll- und CSV-Dateien in %LOCALAPPDATA%\wifi-wabbit wurden nicht gelöscht."
 
@@ -141,32 +134,10 @@ Section /o "$(TXT_DESKTOP)" SecDesktop
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\wifi-wabbit.exe" "" "$INSTDIR\wifi-wabbit.ico"
 SectionEnd
 
-; The same command as the button "Enable DNS measurement" in the program (backend-windows/src/elevate.rs).
-Section /o "$(TXT_DNS)" SecDns
-  ${DisableX64FSRedirection}
-  nsExec::ExecToLog '"$SYSDIR\wevtutil.exe" sl Microsoft-Windows-DNS-Client/Operational /e:true'
-  Pop $0
-  ${EnableX64FSRedirection}
-  ${If} $0 != 0
-    DetailPrint "$(MSG_DNS_FAILED)"
-    DetailPrint "wevtutil: $0"
-  ${EndIf}
-SectionEnd
-
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "$(DESC_MAIN)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "$(DESC_DESKTOP)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecDns} "$(DESC_DNS)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
-
-; Called by MultiUser whenever the install mode is set: the DNS log needs administrator rights.
-Function OnInstallMode
-  ${If} $MultiUser.InstallMode == "AllUsers"
-    SectionSetFlags ${SecDns} 0
-  ${Else}
-    SectionSetFlags ${SecDns} ${SF_RO}
-  ${EndIf}
-FunctionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -176,16 +147,11 @@ Function .onInit
   SetRegView 64
   !insertmacro MULTIUSER_INIT
 
-  ; silent installs: /DESKTOP and /DNSLOG pick the optional parts
+  ; silent installs: /DESKTOP picks the optional part
   ${GetParameters} $R0
   ${StrStr} $R1 $R0 "/DESKTOP"
   ${If} $R1 != ""
     SectionSetFlags ${SecDesktop} ${SF_SELECTED}
-  ${EndIf}
-  ${StrStr} $R1 $R0 "/DNSLOG"
-  ${If} $R1 != ""
-  ${AndIf} $MultiUser.InstallMode == "AllUsers"
-    SectionSetFlags ${SecDns} ${SF_SELECTED}
   ${EndIf}
 FunctionEnd
 
