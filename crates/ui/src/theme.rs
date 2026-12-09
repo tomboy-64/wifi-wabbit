@@ -1,5 +1,5 @@
-//! Gemeinsame Optik. Farbe trennt die beiden Achsen (README H1):
-//! **blau = passiv** (beobachtet nur), **orange = aktiv** (erzeugt Traffic).
+//! Shared look. Color separates the two axes (README H1):
+//! **blue = passive** (observes only), **orange = active** (generates traffic).
 
 use std::collections::VecDeque;
 
@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Sense, 
 use wifi_wabbit_core::models::Feature;
 use wifi_wabbit_core::monitor::ProbeState;
 
-pub const BG: Color32 = Color32::from_rgb(17, 17, 17); // wie NetHawk theme-color #111111
+pub const BG: Color32 = Color32::from_rgb(17, 17, 17); // like NetHawk theme-color #111111
 pub const CARD: Color32 = Color32::from_rgb(28, 30, 34);
 pub const CARD_BORDER: Color32 = Color32::from_rgb(52, 56, 64);
 pub const TEXT: Color32 = Color32::from_rgb(226, 228, 232);
@@ -36,7 +36,7 @@ pub fn apply(ctx: &egui::Context) {
 
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
-        s.spacing.interact_size.y = 30.0; // fingerfreundlich auf Android
+        s.spacing.interact_size.y = 30.0; // finger-friendly on Android
         s.spacing.button_padding = vec2(10.0, 6.0);
     });
 }
@@ -56,8 +56,8 @@ pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut 
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).strong().size(15.0));
                 match axis {
-                    Some(Axis::Passive) => badge(ui, "PASSIV", PASSIVE),
-                    Some(Axis::Active) => badge(ui, "AKTIV · erzeugt Traffic", ACTIVE),
+                    Some(Axis::Passive) => badge(ui, "PASSIVE", PASSIVE),
+                    Some(Axis::Active) => badge(ui, "ACTIVE · generates traffic", ACTIVE),
                     None => {}
                 }
             });
@@ -85,13 +85,20 @@ pub fn muted(text: impl Into<String>) -> RichText {
     RichText::new(text).color(MUTED)
 }
 
-/// Platzhalter für Werte, die auf dieser Plattform **nicht messbar** sind.
+/// Placeholder for values that are **not measurable** on this platform.
 pub fn na() -> RichText {
-    RichText::new("nicht messbar").italics().color(MUTED)
+    RichText::new("not measurable").italics().color(MUTED)
 }
 
 pub fn kv(ui: &mut Ui, k: &str, v: RichText) {
     ui.label(muted(k));
+    ui.label(v);
+    ui.end_row();
+}
+
+/// Like [`kv`], with an explanation on hover over the key (help cursor as a hint).
+pub fn kv_tip(ui: &mut Ui, k: &str, tip: &str, v: RichText) {
+    ui.label(muted(k)).on_hover_cursor(egui::CursorIcon::Help).on_hover_text(tip);
     ui.label(v);
     ui.end_row();
 }
@@ -117,7 +124,7 @@ pub fn probe_color(p: &ProbeState) -> Color32 {
     }
 }
 
-/// RSSI-Verlauf ohne Zusatz-Crate.
+/// RSSI history without an extra crate.
 pub fn sparkline(ui: &mut Ui, data: &VecDeque<i16>, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter_at(rect);
@@ -146,14 +153,14 @@ pub fn sparkline(ui: &mut Ui, data: &VecDeque<i16>, height: f32) {
     p.add(Shape::line(pts, Stroke::new(1.6, PASSIVE)));
 }
 
-/// k/v/r-Chip. Ehrlich dreiwertig: gemessen / Inferenz / nicht messbar.
+/// k/v/r chip. Honestly three-valued: measured / inference / not measurable.
 pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, extra: Option<&str>) {
     let (text, color, tip) = match f {
-        Feature::Supported => (letter.to_string(), OK, "unterstützt – direkte IE-Auswertung"),
-        Feature::NotSupported => (format!("{letter}\u{2212}"), MUTED, "nicht angeboten – direkte IE-Auswertung"),
-        Feature::Inferred(true) => (format!("~{letter}"), WARN, "INFERENZ: vermutlich genutzt (keine Messung)"),
-        Feature::Inferred(false) => (format!("~{letter}\u{2212}"), MUTED, "INFERENZ: vermutlich nicht genutzt (keine Messung)"),
-        Feature::NotMeasurable => (format!("{letter}?"), MUTED, "nicht messbar auf dieser Plattform/mit diesen Daten"),
+        Feature::Supported => (letter.to_string(), OK, "supported – read directly from the IEs"),
+        Feature::NotSupported => (format!("{letter}\u{2212}"), MUTED, "not offered – read directly from the IEs"),
+        Feature::Inferred(true) => (format!("~{letter}"), WARN, "INFERENCE: probably used (not a measurement)"),
+        Feature::Inferred(false) => (format!("~{letter}\u{2212}"), MUTED, "INFERENCE: probably not used (not a measurement)"),
+        Feature::NotMeasurable => (format!("{letter}?"), MUTED, "not measurable on this platform / with this data"),
     };
     let tip = match extra {
         Some(e) => format!("{tip}\n{e}"),

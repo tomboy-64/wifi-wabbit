@@ -1,11 +1,11 @@
-//! Trait-Vertrag zwischen `core` und den Plattform-Backends.
+//! Trait contract between `core` and the platform backends.
 //!
-//! Bewusst **synchron** (Threads + `std::sync::mpsc`): kein Async-Runtime-
-//! Zwang im Kern, trivial auf Android einzubinden, und egui als
-//! Immediate-Mode-UI liest ohnehin einen geteilten Zustand.
+//! Deliberately **synchronous** (threads + `std::sync::mpsc`): no async-runtime
+//! requirement in the core, trivial to embed on Android, and egui as an
+//! immediate-mode UI reads shared state anyway.
 //!
-//! `Err(BackendError::Unsupported(..))` ist ein **reguläres Ergebnis** und
-//! bedeutet „auf dieser Plattform nicht messbar“ – die UI zeigt das so an.
+//! `Err(BackendError::Unsupported(..))` is a **regular result** and
+//! means "not measurable on this platform" – the UI displays it that way.
 
 use std::fmt;
 use std::sync::Arc;
@@ -16,9 +16,9 @@ use crate::models::*;
 
 #[derive(Debug, Clone)]
 pub enum BackendError {
-    /// Plattform bietet keine öffentliche Quelle dafür.
+    /// Platform offers no public source for this.
     Unsupported(&'static str),
-    /// Berechtigung fehlt (Location, Admin, CAP_NET_ADMIN, …).
+    /// Permission missing (location, admin, CAP_NET_ADMIN, …).
     PermissionDenied(String),
     Io(String),
 }
@@ -26,9 +26,9 @@ pub enum BackendError {
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BackendError::Unsupported(w) => write!(f, "nicht messbar: {w}"),
-            BackendError::PermissionDenied(w) => write!(f, "Berechtigung fehlt: {w}"),
-            BackendError::Io(w) => write!(f, "E/A-Fehler: {w}"),
+            BackendError::Unsupported(w) => write!(f, "not measurable: {w}"),
+            BackendError::PermissionDenied(w) => write!(f, "permission denied: {w}"),
+            BackendError::Io(w) => write!(f, "I/O error: {w}"),
         }
     }
 }
@@ -36,8 +36,8 @@ impl std::error::Error for BackendError {}
 
 pub type BResult<T> = Result<T, BackendError>;
 
-/// Weckt die UI (bei egui: `ctx.request_repaint()`), ohne dass `core`
-/// von egui weiß.
+/// Wakes the UI (with egui: `ctx.request_repaint()`) without `core`
+/// knowing about egui.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 pub trait AdapterSource: Send + Sync {
@@ -49,15 +49,15 @@ pub trait ConnectionMonitor: Send + Sync {
     fn details(&self, iface: &str) -> BResult<NetworkDetails>;
 }
 
-/// Passiver Scan: liest die **vom OS bereits gesammelten** Ergebnisse.
-/// Löst selbst keinen Scan aus (ein aktiver Scan würde das Roaming-
-/// Verhalten verfälschen – genau das will NetHawk vermeiden).
-/// Liefert Einträge inkl. bereits via `ie_parser` ausgewerteter Capabilities.
+/// Passive scan: reads the results **already collected by the OS**.
+/// Triggers no scan itself (an active scan would distort the roaming
+/// behavior – exactly what NetHawk wants to avoid).
+/// Returns entries including capabilities already evaluated via `ie_parser`.
 pub trait WifiScanner: Send + Sync {
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>>;
 }
 
-/// Push-basierte Ereignisse (Roam, Disconnect, …).
+/// Push-based events (roam, disconnect, …).
 pub trait EventSource: Send + Sync {
     fn subscribe(&self, iface: &str) -> BResult<Receiver<DiagEvent>>;
 }
@@ -70,17 +70,17 @@ pub trait PerformanceSource: Send + Sync {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample>;
 }
 
-/// Bewusst **aktiv** und getrennt. Muss an den gewählten Adapter gebunden
-/// sein (Linux `SO_BINDTODEVICE`, Windows `IP_UNICAST_IF`, Android
-/// `Network.bindSocket`), sonst misst man evtl. über Mobilfunk.
+/// Deliberately **active** and separate. Must be bound to the selected
+/// adapter (Linux `SO_BINDTODEVICE`, Windows `IP_UNICAST_IF`, Android
+/// `Network.bindSocket`), otherwise the measurement may run over cellular.
 pub trait ActiveProbe: Send + Sync {
     fn probe(&self, iface: &str, url: &str) -> ProbeOutcome;
 }
 
-/// Alles, was der `Monitor` braucht.
+/// Everything the `Monitor` needs.
 #[derive(Clone)]
 pub struct Sources {
-    /// Anzeigename, z. B. „Simulation“ oder „Linux (nl80211)“.
+    /// Display name, e.g. "Simulation" or "Linux (nl80211)".
     pub label: String,
     pub simulated: bool,
     pub adapters: Arc<dyn AdapterSource>,

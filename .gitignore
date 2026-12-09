@@ -2,7 +2,7 @@ target/
 *.csv
 wifi-wabbit-logs/
 
-# IDE / Android-Signierung (Schlüssel nie einchecken)
+# IDE / Android signing (never check in keys)
 .idea/
 *.apk
 *.aab

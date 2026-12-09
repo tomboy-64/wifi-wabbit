@@ -1,20 +1,20 @@
-//! Plattformneutrale Datenmodelle.
+//! Platform-neutral data models.
 //!
-//! Leitregel: **Was eine Plattform nicht messen kann, ist `None` bzw.
-//! `Feature::NotMeasurable` – niemals `0` oder `false`.** Damit kann weder
-//! die UI noch das CSV eine Messung vortäuschen, die es nicht gibt.
+//! Guiding rule: **What a platform cannot measure is `None` or
+//! `Feature::NotMeasurable` – never `0` or `false`.** That way neither
+//! the UI nor the CSV can fake a measurement that does not exist.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Unix-Zeit in Millisekunden (UTC).
+/// Unix time in milliseconds (UTC).
 pub type TimestampMs = i64;
 
 pub fn now_ms() -> TimestampMs {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Lokale Uhrzeit `HH:MM:SS` für Anzeige und Log.
+/// Local time `HH:MM:SS` for display and log.
 pub fn fmt_time(ts: TimestampMs) -> String {
     use chrono::TimeZone;
     chrono::Local
@@ -24,7 +24,7 @@ pub fn fmt_time(ts: TimestampMs) -> String {
         .unwrap_or_else(|| "--:--:--".into())
 }
 
-// ───────────────────────── Adapter ─────────────────────────
+// ───────────────────────── Adapters ─────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdapterKind {
@@ -35,14 +35,14 @@ pub enum AdapterKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterInfo {
-    /// Stabile ID: Linux = Interface-Name, Windows = Interface-GUID, Android = "wlan0".
+    /// Stable ID: Linux = interface name, Windows = interface GUID, Android = "wlan0".
     pub id: String,
     pub name: String,
     pub kind: AdapterKind,
     pub mac: String,
 }
 
-// ───────────────────────── Funk-Basics ─────────────────────────
+// ───────────────────────── Radio basics ─────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Bssid(pub [u8; 6]);
@@ -59,7 +59,7 @@ impl fmt::Display for Bssid {
 }
 
 impl Bssid {
-    /// Kurzform für enge Layouts: die letzten 3 Oktette.
+    /// Short form for narrow layouts: the last 3 octets.
     pub fn short(&self) -> String {
         let b = self.0;
         format!("…{:02x}:{:02x}:{:02x}", b[3], b[4], b[5])
@@ -81,7 +81,7 @@ impl Band {
             _ => Band::Ghz6,
         }
     }
-    /// Kanalnummer aus der Mittenfrequenz (IEEE 802.11-Kanalraster).
+    /// Channel number from the center frequency (IEEE 802.11 channel grid).
     pub fn channel_of(&self, freq_mhz: u32) -> u16 {
         let ch = match self {
             Band::Ghz2_4 if freq_mhz == 2484 => 14,
@@ -95,14 +95,14 @@ impl Band {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Band::Ghz2_4 => "2,4 GHz",
+            Band::Ghz2_4 => "2.4 GHz",
             Band::Ghz5 => "5 GHz",
             Band::Ghz6 => "6 GHz",
         }
     }
 }
 
-/// PHY-Generation. NetHawk zeigt „bis Wi-Fi 7 / Wi-Fi 8“ an.
+/// PHY generation. NetHawk displays "up to Wi-Fi 7 / Wi-Fi 8".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WifiStandard {
     Legacy,
@@ -128,16 +128,16 @@ impl WifiStandard {
 
 // ───────────────────────── Capabilities (k/v/r) ─────────────────────────
 
-/// Vier Zustände statt `bool`: „nicht messbar“ ist ein gültiges Ergebnis.
+/// Four states instead of `bool`: "not measurable" is a valid result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    /// Direkt aus Beacon-IEs gelesen.
+    /// Read directly from beacon IEs.
     Supported,
-    /// IEs gelesen, Feature nicht angeboten.
+    /// IEs were read, feature not offered.
     NotSupported,
-    /// Aus Verhalten geschlossen (z. B. Roam-Dauer) – **keine Messung**.
+    /// Concluded from behavior (e.g. roam duration) – **not a measurement**.
     Inferred(bool),
-    /// Auf dieser Plattform/mit diesen Daten nicht bestimmbar.
+    /// Not determinable on this platform/with this data.
     NotMeasurable,
 }
 
@@ -146,11 +146,11 @@ pub struct NetworkCapabilities {
     pub k: Feature,
     pub v: Feature,
     pub r: Feature,
-    /// 802.11k: Neighbor-Report-Bit gesetzt?
+    /// 802.11k: Neighbor Report bit set?
     pub k_neighbor_report: Option<bool>,
-    /// 802.11v: WNM-Sleep-Mode (Ext.-Cap.-Bit 17).
+    /// 802.11v: WNM sleep mode (Ext. Cap. bit 17).
     pub v_wnm_sleep: Option<bool>,
-    /// 802.11r: FT-over-DS (Mobility-Domain-IE, FT-Policy-Bit 0).
+    /// 802.11r: FT over DS (Mobility Domain IE, FT policy bit 0).
     pub r_over_ds: Option<bool>,
     pub mdid: Option<u16>,
 }
@@ -169,7 +169,7 @@ impl Default for NetworkCapabilities {
     }
 }
 
-// ───────────────────────── Verbindung / AP-Listen ─────────────────────────
+// ───────────────────────── Connection / AP lists ─────────────────────────
 
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo {
@@ -177,7 +177,7 @@ pub struct ConnectionInfo {
     pub bssid: Bssid,
     pub ipv4: Option<Ipv4Addr>,
     pub rssi_dbm: i16,
-    /// 0–100, wie Windows `wlanSignalQuality` bzw. aus RSSI abgeleitet.
+    /// 0–100, like Windows `wlanSignalQuality`, or derived from RSSI.
     pub signal_pct: u8,
     pub channel: u16,
     pub freq_mhz: u32,
@@ -190,7 +190,7 @@ pub struct ConnectionInfo {
 #[derive(Clone, Debug)]
 pub struct ApEntry {
     pub bssid: Bssid,
-    /// `None` = versteckte SSID.
+    /// `None` = hidden SSID.
     pub ssid: Option<String>,
     pub rssi_dbm: i16,
     pub channel: u16,
@@ -200,7 +200,7 @@ pub struct ApEntry {
     pub caps: NetworkCapabilities,
 }
 
-/// Inhalt des ausklappbaren „Netzwerk-Steckbriefs“.
+/// Content of the collapsible "network profile" (UI: "Netzwerk-Steckbrief").
 #[derive(Clone, Debug, Default)]
 pub struct NetworkDetails {
     pub mac: String,
@@ -212,13 +212,17 @@ pub struct NetworkDetails {
     pub lease_expires: Option<TimestampMs>,
     pub gateways: Vec<IpAddr>,
     pub dns: Vec<IpAddr>,
-    pub proxy: Option<String>,
-    pub wpad: Option<String>,
+    /// Outer `None` = not measurable on this platform; `Some(None)` = measured,
+    /// none configured; `Some(Some(url))` = configured.
+    pub proxy: Option<Option<String>>,
+    /// Web Proxy Auto-Discovery (URL of the `wpad.dat` script). Same
+    /// three-valued semantics as `proxy`.
+    pub wpad: Option<Option<String>>,
 }
 
-// ───────────────────────── Zähler & Performance ─────────────────────────
+// ───────────────────────── Counters & performance ─────────────────────────
 
-/// Kumulative Zähler. `None` = auf dieser Plattform nicht lesbar.
+/// Cumulative counters. `None` = not readable on this platform.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkStats {
     pub rx_bytes: Option<u64>,
@@ -238,14 +242,14 @@ pub struct PerformanceSample {
     pub dns_latency_ms: Option<f32>,
 }
 
-// ───────────────────────── ReasonCodes ─────────────────────────
+// ───────────────────────── Reason codes ─────────────────────────
 
-/// Wichtig: Die Zahlenräume sind **nicht** austauschbar.
-/// Windows `WLAN_REASON_CODE` ist ein Microsoft-eigener Enum; der 802.11-
-/// Reason-Code (z. B. 15 = 4-Way-Handshake-Timeout) ist etwas anderes.
+/// Important: the number spaces are **not** interchangeable.
+/// Windows `WLAN_REASON_CODE` is a Microsoft-specific enum; the 802.11
+/// reason code (e.g. 15 = 4-way handshake timeout) is something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReasonDomain {
-    /// IEEE 802.11 Reason Code (Linux nl80211, wpa_supplicant).
+    /// IEEE 802.11 reason code (Linux nl80211, wpa_supplicant).
     Ieee80211,
     /// Windows `WLAN_REASON_CODE`.
     WindowsWlan,
@@ -264,26 +268,26 @@ impl ReasonCode {
         match self.domain {
             ReasonDomain::Ieee80211 => {
                 let t = match self.value {
-                    1 => "unspezifiziert",
-                    2 => "vorherige Authentifizierung ungültig",
-                    3 => "Station verlässt BSS (Deauth)",
-                    4 => "Inaktivität",
-                    5 => "AP überlastet",
-                    8 => "Station verlässt BSS (Disassoc)",
-                    15 => "4-Way-Handshake-Timeout",
-                    23 => "802.1X-Authentifizierung fehlgeschlagen",
-                    34 => "schlechte Verbindungsqualität / Frame-Loss",
-                    _ => "siehe IEEE 802.11 Tab. 9-49",
+                    1 => "unspecified",
+                    2 => "previous authentication no longer valid",
+                    3 => "station is leaving the BSS (deauth)",
+                    4 => "inactivity",
+                    5 => "AP overloaded",
+                    8 => "station is leaving the BSS (disassoc)",
+                    15 => "4-way handshake timeout",
+                    23 => "802.1X authentication failed",
+                    34 => "poor link quality / frame loss",
+                    _ => "see IEEE 802.11 Table 9-49",
                 };
                 format!("802.11 #{} ({t})", self.value)
             }
-            ReasonDomain::WindowsWlan => format!("WLAN-Reason 0x{:08X}", self.value),
-            ReasonDomain::AndroidSupplicant => format!("Supplicant-Error {}", self.value),
+            ReasonDomain::WindowsWlan => format!("WLAN reason 0x{:08X}", self.value),
+            ReasonDomain::AndroidSupplicant => format!("Supplicant error {}", self.value),
         }
     }
 }
 
-// ───────────────────────── Aktive Prüfung ─────────────────────────
+// ───────────────────────── Active check ─────────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeOutcome {
@@ -302,18 +306,18 @@ impl ProbeOutcome {
     pub fn label(&self) -> String {
         match self {
             ProbeOutcome::Ok { rtt_ms } => format!("OK · {rtt_ms} ms"),
-            ProbeOutcome::DnsError { duration_ms } => format!("DNS-Fehler nach {duration_ms} ms"),
+            ProbeOutcome::DnsError { duration_ms } => format!("DNS error after {duration_ms} ms"),
             ProbeOutcome::TcpRefused { duration_ms } => {
-                format!("TCP abgelehnt nach {duration_ms} ms")
+                format!("TCP refused after {duration_ms} ms")
             }
             ProbeOutcome::TlsError { duration_ms, detail } => {
-                format!("TLS-Fehler nach {duration_ms} ms ({detail})")
+                format!("TLS error after {duration_ms} ms ({detail})")
             }
-            ProbeOutcome::Timeout { after_ms } => format!("Timeout nach {after_ms} ms"),
+            ProbeOutcome::Timeout { after_ms } => format!("Timeout after {after_ms} ms"),
             ProbeOutcome::HttpError { status, rtt_ms } => format!("HTTP {status} · {rtt_ms} ms"),
         }
     }
-    /// Kurzcode für CSV-Spalte.
+    /// Short code for the CSV column.
     pub fn code(&self) -> &'static str {
         match self {
             ProbeOutcome::Ok { .. } => "ok",

@@ -1,15 +1,15 @@
-//! Minimaler Netlink-/Generic-Netlink-Baukasten.
+//! Minimal Netlink/Generic Netlink toolkit.
 //!
-//! Zweigeteilt:
-//! * **Reine Byte-Parser/-Builder** (`Attr`, `attrs`, `messages`, `genl`,
-//!   `put_attr`, `build_genl`, `parse_family`) – laufen und testen auf jedem
-//!   Rechner, ohne Socket.
-//! * **Dünner Socket-Teil** (`GenlSocket`, nur Linux) – `socket/bind/send/recv`
-//!   über `libc`, sonst nichts.
+//! Two parts:
+//! * **Pure byte parsers/builders** (`Attr`, `attrs`, `messages`, `genl`,
+//!   `put_attr`, `build_genl`, `parse_family`) – run and test on any
+//!   machine, without a socket.
+//! * **Thin socket part** (`GenlSocket`, Linux only) – `socket/bind/send/recv`
+//!   over `libc`, nothing else.
 //!
-//! Netlink kodiert Zahlen in **Host-Byte-Order** (nicht Network-Order) –
-//! deshalb überall `from_ne_bytes`/`to_ne_bytes`. Dagegen sind Felder *in*
-//! eingebetteten 802.11-Frames immer Little-Endian (siehe `nl80211`).
+//! Netlink encodes numbers in **host byte order** (not network order) –
+//! hence `from_ne_bytes`/`to_ne_bytes` everywhere. In contrast, fields *inside*
+//! embedded 802.11 frames are always little-endian (see `nl80211`).
 
 pub const NLMSG_ERROR: u16 = 2;
 pub const NLMSG_DONE: u16 = 3;
@@ -37,7 +37,7 @@ fn align4(n: usize) -> usize {
 
 // ───────────────────────── Attribute ─────────────────────────
 
-/// Ein Netlink-Attribut (TLV). `ty` ohne NESTED-/BYTEORDER-Flags.
+/// A Netlink attribute (TLV). `ty` without NESTED/BYTEORDER flags.
 #[derive(Clone, Copy, Debug)]
 pub struct Attr<'a> {
     pub ty: u16,
@@ -63,7 +63,7 @@ impl<'a> Attr<'a> {
     pub fn u64(&self) -> Option<u64> {
         Some(u64::from_ne_bytes(self.data.get(..8)?.try_into().ok()?))
     }
-    /// Nullterminierter (oder unterminierter) String.
+    /// Null-terminated (or unterminated) string.
     pub fn cstr(&self) -> Option<String> {
         let end = self.data.iter().position(|b| *b == 0).unwrap_or(self.data.len());
         Some(String::from_utf8_lossy(&self.data[..end]).into_owned())
@@ -71,7 +71,7 @@ impl<'a> Attr<'a> {
     pub fn mac(&self) -> Option<[u8; 6]> {
         self.data.get(..6)?.try_into().ok()
     }
-    /// Verschachtelte Attribute (`data` ist selbst eine Attributliste).
+    /// Nested attributes (`data` is itself an attribute list).
     pub fn nested(&self) -> AttrIter<'a> {
         attrs(self.data)
     }
@@ -87,7 +87,7 @@ impl<'a> Iterator for AttrIter<'a> {
         }
         let len = u16::from_ne_bytes([self.0[0], self.0[1]]) as usize;
         let ty = u16::from_ne_bytes([self.0[2], self.0[3]]) & NLA_TYPE_MASK;
-        // Kaputte Länge ⇒ Iteration endet, statt zu paniken oder zu raten.
+        // Broken length ⇒ iteration ends instead of panicking or guessing.
         if len < 4 || len > self.0.len() {
             self.0 = &[];
             return None;
@@ -102,7 +102,7 @@ pub fn attrs(buf: &[u8]) -> AttrIter<'_> {
     AttrIter(buf)
 }
 
-/// Erstes Attribut dieses Typs.
+/// First attribute of this type.
 pub fn find(buf: &[u8], ty: u16) -> Option<Attr<'_>> {
     attrs(buf).find(|a| a.ty == ty)
 }
@@ -169,7 +169,7 @@ pub fn messages(buf: &[u8]) -> MsgIter<'_> {
     MsgIter(buf)
 }
 
-/// Generic-Netlink-Nutzlast: `cmd` + Attributliste.
+/// Generic Netlink payload: `cmd` + attribute list.
 #[derive(Clone, Copy, Debug)]
 pub struct Genl<'a> {
     pub cmd: u8,
@@ -187,7 +187,7 @@ pub fn build_genl(msg_type: u16, flags: u16, seq: u32, cmd: u8, attr_bytes: &[u8
     v.extend_from_slice(&msg_type.to_ne_bytes());
     v.extend_from_slice(&flags.to_ne_bytes());
     v.extend_from_slice(&seq.to_ne_bytes());
-    v.extend_from_slice(&0u32.to_ne_bytes()); // pid: Kernel vergibt
+    v.extend_from_slice(&0u32.to_ne_bytes()); // pid: assigned by the kernel
     v.push(cmd);
     v.push(1); // genl version
     v.extend_from_slice(&0u16.to_ne_bytes());
@@ -195,12 +195,12 @@ pub fn build_genl(msg_type: u16, flags: u16, seq: u32, cmd: u8, attr_bytes: &[u8
     v
 }
 
-// ───────────────────────── Familien-Auflösung ─────────────────────────
+// ───────────────────────── Family resolution ─────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Family {
     pub id: u16,
-    /// (Gruppenname, Gruppen-ID) – z. B. `("mlme", 5)` bei nl80211.
+    /// (group name, group ID) – e.g. `("mlme", 5)` for nl80211.
     pub groups: Vec<(String, u32)>,
 }
 
@@ -210,7 +210,7 @@ impl Family {
     }
 }
 
-/// Wertet die Antwort auf `CTRL_CMD_GETFAMILY` aus.
+/// Evaluates the reply to `CTRL_CMD_GETFAMILY`.
 pub fn parse_family(attr_bytes: &[u8]) -> Option<Family> {
     let id = find(attr_bytes, CTRL_ATTR_FAMILY_ID)?.u16()?;
     let mut groups = Vec::new();
@@ -226,7 +226,7 @@ pub fn parse_family(attr_bytes: &[u8]) -> Option<Family> {
     Some(Family { id, groups })
 }
 
-// ───────────────────────── Socket (nur Linux) ─────────────────────────
+// ───────────────────────── Socket (Linux only) ─────────────────────────
 
 #[cfg(target_os = "linux")]
 pub use sock::GenlSocket;
@@ -240,7 +240,7 @@ mod sock {
     use std::time::Duration;
 
     static SEQ: AtomicU32 = AtomicU32::new(1);
-    /// Dumps (z. B. GET_SCAN mit vielen BSS) liefern Nachrichten > 16 KiB.
+    /// Dumps (e.g. GET_SCAN with many BSS) deliver messages > 16 KiB.
     const RECV_BUF: usize = 128 * 1024;
 
     pub struct GenlSocket {
@@ -252,10 +252,10 @@ mod sock {
     }
 
     impl GenlSocket {
-        /// Öffnet einen NETLINK_GENERIC-Socket. Standard-Timeout 3 s.
+        /// Opens a NETLINK_GENERIC socket. Default timeout 3 s.
         pub fn open() -> io::Result<Self> {
-            // SAFETY: reine Syscalls mit gültigen Argumenten; der Rückgabe-fd
-            // wird sofort in einen OwnedFd (RAII) übernommen.
+            // SAFETY: plain syscalls with valid arguments; the returned fd
+            // is immediately taken over by an OwnedFd (RAII).
             let fd = cvt(unsafe {
                 libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_GENERIC)
             })?;
@@ -291,7 +291,7 @@ mod sock {
             Ok(())
         }
 
-        /// Multicast-Gruppe abonnieren (`NETLINK_ADD_MEMBERSHIP`).
+        /// Subscribe to a multicast group (`NETLINK_ADD_MEMBERSHIP`).
         pub fn add_membership(&self, group: u32) -> io::Result<()> {
             cvt(unsafe {
                 libc::setsockopt(
@@ -310,8 +310,8 @@ mod sock {
             if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
         }
 
-        /// Empfängt ein Datagramm (kann mehrere Netlink-Nachrichten enthalten).
-        /// Timeout ⇒ `ErrorKind::WouldBlock`; Pufferüberlauf im Kernel ⇒
+        /// Receives a datagram (may contain several Netlink messages).
+        /// Timeout ⇒ `ErrorKind::WouldBlock`; kernel buffer overflow ⇒
         /// `raw_os_error() == Some(ENOBUFS)`.
         pub fn recv(&self, buf: &mut Vec<u8>) -> io::Result<()> {
             buf.resize(RECV_BUF, 0);
@@ -325,15 +325,15 @@ mod sock {
             let n = n as usize;
             if n > RECV_BUF {
                 buf.clear();
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Netlink-Nachricht größer als Empfangspuffer"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Netlink message larger than receive buffer"));
             }
             buf.truncate(n);
             Ok(())
         }
 
-        /// Anfrage senden und alle Antworten dieser Anfrage einsammeln.
-        /// Endet bei `NLMSG_DONE` (Dump) bzw. ACK (`NLMSG_ERROR` mit 0).
-        /// Rückgabe: `(cmd, Attributbytes)` je Antwortnachricht.
+        /// Sends a request and collects all replies to this request.
+        /// Ends at `NLMSG_DONE` (dump) or ACK (`NLMSG_ERROR` with 0).
+        /// Returns: `(cmd, attribute bytes)` per reply message.
         pub fn request(&self, family: u16, flags: u16, cmd: u8, attr_bytes: &[u8]) -> io::Result<Vec<(u8, Vec<u8>)>> {
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
             self.send(&build_genl(family, flags | NLM_F_REQUEST, seq, cmd, attr_bytes))?;
@@ -343,7 +343,7 @@ mod sock {
                 self.recv(&mut buf)?;
                 for m in messages(&buf) {
                     if m.seq != seq {
-                        continue; // Rest einer früheren Anfrage
+                        continue; // remainder of an earlier request
                     }
                     match m.ty {
                         NLMSG_DONE => return Ok(out),
@@ -352,7 +352,7 @@ mod sock {
                             return match errno {
                                 Some(0) => Ok(out),
                                 Some(e) => Err(io::Error::from_raw_os_error(-e)),
-                                None => Err(io::Error::new(io::ErrorKind::InvalidData, "kaputte NLMSG_ERROR")),
+                                None => Err(io::Error::new(io::ErrorKind::InvalidData, "malformed NLMSG_ERROR")),
                             };
                         }
                         t if t == family => {
@@ -366,8 +366,8 @@ mod sock {
             }
         }
 
-        /// Generic-Netlink-Familie per Name auflösen (z. B. `"nl80211"`).
-        /// Unbekannte Familie ⇒ `ErrorKind::NotFound`.
+        /// Resolves a Generic Netlink family by name (e.g. `"nl80211"`).
+        /// Unknown family ⇒ `ErrorKind::NotFound`.
         pub fn resolve_family(&self, name: &str) -> io::Result<Family> {
             let mut a = Vec::new();
             put_cstr(&mut a, CTRL_ATTR_FAMILY_NAME, name);
@@ -375,7 +375,7 @@ mod sock {
             replies
                 .iter()
                 .find_map(|(_, at)| parse_family(at))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Familie nicht gefunden"))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "family not found"))
         }
     }
 }
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn attribute_roundtrip_mit_padding() {
         let mut b = Vec::new();
-        put_attr(&mut b, 1, &[0xAA]); // 5 Byte ⇒ auf 8 aufgefüllt
+        put_attr(&mut b, 1, &[0xAA]); // 5 bytes ⇒ padded to 8
         put_u32(&mut b, 2, 0xDEADBEEF);
         put_cstr(&mut b, 3, "wlan0");
         assert_eq!(b.len() % 4, 0);
@@ -402,12 +402,12 @@ mod tests {
     fn kaputte_laenge_beendet_iteration_ohne_panik() {
         let mut b = Vec::new();
         put_u32(&mut b, 1, 7);
-        // zweites Attribut behauptet 200 Byte, ist aber nur 8 lang
+        // second attribute claims 200 bytes but is only 8 long
         b.extend_from_slice(&200u16.to_ne_bytes());
         b.extend_from_slice(&2u16.to_ne_bytes());
         b.extend_from_slice(&[0; 4]);
         assert_eq!(attrs(&b).count(), 1);
-        // Länge < 4 darf nicht endlos laufen
+        // length < 4 must not loop forever
         let z = [0u8, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(attrs(&z).count(), 0);
         assert_eq!(attrs(&[1, 2]).count(), 0);
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn letztes_attribut_ohne_padding() {
-        // 5 Byte Attribut am Pufferende, kein Padding mehr vorhanden
+        // 5-byte attribute at the end of the buffer, no padding left
         let mut b = Vec::new();
         b.extend_from_slice(&5u16.to_ne_bytes());
         b.extend_from_slice(&9u16.to_ne_bytes());
@@ -456,7 +456,7 @@ mod tests {
         d.extend(build_genl(21, 0, 2, 2, &[]));
         let v: Vec<_> = messages(&d).collect();
         assert_eq!(v.iter().map(|m| m.ty).collect::<Vec<_>>(), [20, 21]);
-        // abgeschnittene zweite Nachricht wird verworfen
+        // truncated second message is discarded
         d.truncate(d.len() - 2);
         assert_eq!(messages(&d).count(), 1);
     }
@@ -480,24 +480,24 @@ mod tests {
         assert!(parse_family(&[]).is_none());
     }
 
-    /// Echter Socket-Test gegen den Kernel-Controller „nlctrl“ (gibt es
-    /// überall, braucht keine WLAN-Hardware). Prüft Senden, Empfangen,
-    /// Seq-Zuordnung, Dump-/ACK-Ende und die Familien-Auflösung.
+    /// Real socket test against the kernel controller "nlctrl" (exists
+    /// everywhere, needs no Wi-Fi hardware). Checks sending, receiving,
+    /// seq matching, dump/ACK termination and family resolution.
     #[cfg(target_os = "linux")]
     #[test]
     fn nlctrl_ueber_echten_socket() {
         let Ok(s) = GenlSocket::open() else {
-            eprintln!("Netlink-Socket nicht verfügbar – Test übersprungen");
+            eprintln!("Netlink socket unavailable – test skipped");
             return;
         };
-        let f = s.resolve_family("nlctrl").expect("nlctrl muss existieren");
+        let f = s.resolve_family("nlctrl").expect("nlctrl must exist");
         assert_eq!(f.id, GENL_ID_CTRL);
-        assert!(f.group("notify").is_some(), "nlctrl hat die Gruppe 'notify': {f:?}");
-        // unbekannte Familie ⇒ NotFound (ENOENT), nicht Hängen/Panik.
-        // (Namen > 15 Zeichen lehnt der Kernel mit EINVAL ab – GENL_NAMSIZ.)
+        assert!(f.group("notify").is_some(), "nlctrl has the group 'notify': {f:?}");
+        // unknown family ⇒ NotFound (ENOENT), no hang/panic.
+        // (Names > 15 characters are rejected by the kernel with EINVAL – GENL_NAMSIZ.)
         let e = s.resolve_family("no-such-fam").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
-        // Dump aller Familien (mehrteilige Antwort, Ende per NLMSG_DONE)
+        // dump of all families (multi-part reply, ends with NLMSG_DONE)
         let all = s.request(GENL_ID_CTRL, NLM_F_DUMP, CTRL_CMD_GETFAMILY, &[]).unwrap();
         assert!(all.len() >= 2);
         assert!(all.iter().any(|(_, a)| parse_family(a).is_some_and(|f| f.id == GENL_ID_CTRL)));

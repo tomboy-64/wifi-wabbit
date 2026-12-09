@@ -1,9 +1,9 @@
-//! CSV-Persistenz mit Rotation (Größe) und Retention (Alter).
+//! CSV persistence with rotation (size) and retention (age).
 //!
-//! * Jede Tabelle hat ein eigenes Schema und eigene Dateien.
-//! * Aktive Prüfungen landen **nur** in `active_probes_*.csv`; `roaming_*.csv`
-//!   verweist per `probe_id` darauf.
-//! * Nicht messbare Werte werden als **leere Zelle** geschrieben, nie als `0`.
+//! * Each table has its own schema and its own files.
+//! * Active checks end up **only** in `active_probes_*.csv`; `roaming_*.csv`
+//!   refers to them via `probe_id`.
+//! * Values that are not measurable are written as an **empty cell**, never as `0`.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -14,12 +14,12 @@ use std::time::{Duration, SystemTime};
 use crate::models::TimestampMs;
 
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// 90 Tage. (24 Monate wären bei 500-ms-Aufzeichnung ≈ 20 GB, siehe README G2.)
+/// 90 days. (24 months would be ≈ 20 GB at 500 ms recording, see README G2.)
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(90 * 24 * 3600);
-/// Gesamtgrenze aller CSV-Dateien im Log-Verzeichnis.
+/// Total cap for all CSV files in the log directory.
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Ein Feld nach RFC 4180 escapen.
+/// Escape a field according to RFC 4180.
 pub fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
@@ -28,7 +28,7 @@ pub fn csv_field(s: &str) -> String {
     }
 }
 
-/// Optionalwert → Zelle; `None` = leer („nicht messbar“).
+/// Optional value → cell; `None` = empty ("not measurable").
 pub fn opt<T: ToString>(v: Option<T>) -> String {
     v.map(|x| x.to_string()).unwrap_or_default()
 }
@@ -71,14 +71,14 @@ impl CsvSink {
         Ok(OpenTable { file, bytes: line.len() as u64, path })
     }
 
-    /// Zeile anhängen; rotiert automatisch, wenn die Datei zu groß wird.
+    /// Append a row; rotates automatically when the file grows too large.
     pub fn append(&mut self, table: &'static str, header: &str, fields: &[String]) -> io::Result<()> {
         let rotate = self.tables.get(table).is_none_or(|t| t.bytes >= self.max_bytes);
         if rotate {
             let t = self.open_new(table, header)?;
             self.tables.insert(table, t);
         }
-        let t = self.tables.get_mut(table).expect("gerade angelegt");
+        let t = self.tables.get_mut(table).expect("just created");
         let line = format!("{}\n", row(fields));
         t.file.write_all(line.as_bytes())?;
         t.bytes += line.len() as u64;
@@ -97,7 +97,7 @@ impl CsvSink {
         v
     }
 
-    /// Löscht `*.csv` im Log-Verzeichnis, die älter als `max_age` sind.
+    /// Deletes `*.csv` in the log directory that are older than `max_age`.
     pub fn prune(&self, max_age: Duration) -> io::Result<usize> {
         let now = SystemTime::now();
         let mut removed = 0;
@@ -116,8 +116,8 @@ impl CsvSink {
         Ok(removed)
     }
 
-    /// Löscht die ältesten `*.csv`, bis die Summe unter `max_total` liegt.
-    /// Die aktuell geöffneten Dateien bleiben unangetastet.
+    /// Deletes the oldest `*.csv` until the total is below `max_total`.
+    /// Currently open files are left untouched.
     pub fn enforce_total_cap(&self, max_total: u64) -> io::Result<usize> {
         let open: Vec<PathBuf> = self.current_files();
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
@@ -130,7 +130,7 @@ impl CsvSink {
             }
         }
         let mut total: u64 = files.iter().map(|f| f.1).sum();
-        files.sort_by_key(|f| f.0); // älteste zuerst
+        files.sort_by_key(|f| f.0); // oldest first
         let mut removed = 0;
         for (_, len, p) in files {
             if total <= max_total {
@@ -148,7 +148,7 @@ impl CsvSink {
     }
 }
 
-// ───────────── Schemata ─────────────
+// ───────────── Schemas ─────────────
 
 pub const H_CONNECTION: &str =
     "ts_ms,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
@@ -191,8 +191,8 @@ mod tests {
         }
         s.flush();
         let n = fs::read_dir(&dir).unwrap().count();
-        assert!(n > 1, "erwartet mehrere Dateien, war {n}");
-        // jede Datei beginnt mit dem Header
+        assert!(n > 1, "expected several files, got {n}");
+        // every file starts with the header
         for e in fs::read_dir(&dir).unwrap() {
             let txt = fs::read_to_string(e.unwrap().path()).unwrap();
             assert!(txt.starts_with(H_EVENTS));

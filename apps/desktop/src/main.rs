@@ -1,10 +1,10 @@
-//! Desktop-Einstieg (Windows, Linux). Portabel: Logs landen standardmäßig
-//! neben der Programmdatei (`./wifi-wabbit-logs`), keine Installation nötig.
+//! Desktop entry point (Windows, Linux). Portable: logs go next to the executable
+//! by default (`./wifi-wabbit-logs`), no installation needed.
 //!
-//! Aufrufe:
-//!   wifi-wabbit                    # Linux: echtes nl80211-Backend; sonst Simulation
-//!   wifi-wabbit --sim              # Simulation, Desktop-Profil
-//!   wifi-wabbit --android-profile  # Simulation mit Android-Lücken ("nicht messbar")
+//! Invocations:
+//!   wifi-wabbit                    # Linux: real nl80211 backend; otherwise simulation
+//!   wifi-wabbit --sim              # simulation, desktop profile
+//!   wifi-wabbit --android-profile  # simulation with Android gaps ("nicht messbar")
 
 use eframe::egui;
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
@@ -21,13 +21,13 @@ fn log_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| "wifi-wabbit-logs".into())
 }
 
-/// Echtes Backend der Plattform – oder `None`, wo es noch keines gibt.
+/// Real backend of the platform – or `None` where there is none yet.
 fn real_sources() -> Option<Sources> {
     #[cfg(target_os = "linux")]
     {
         Some(wifi_wabbit_backend_linux::sources())
     }
-    // TODO(backend-windows): WLAN-API (wlanapi) + ETW; bis dahin Simulation.
+    // TODO(backend-windows): WLAN API (wlanapi) + ETW; simulation until then.
     #[cfg(not(target_os = "linux"))]
     {
         None
@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("wifi-wabbit")
+            .with_title(concat!("wifi-wabbit ", env!("CARGO_PKG_VERSION")))
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([360.0, 560.0]),
         ..Default::default()

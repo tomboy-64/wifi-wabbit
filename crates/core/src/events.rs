@@ -1,5 +1,5 @@
-//! Einheitliches Ereignisschema. Entworfen gegen die reichhaltigste Quelle
-//! (Linux nl80211); ärmere Plattformen lassen Felder `None`.
+//! Unified event schema. Designed against the richest source
+//! (Linux nl80211); poorer platforms leave fields `None`.
 
 use crate::models::{Bssid, ReasonCode, TimestampMs};
 
@@ -21,7 +21,7 @@ pub enum DiagEvent {
         from: Bssid,
         to: Bssid,
         reason: Option<ReasonCode>,
-        /// Zeit zwischen Verlassen des alten und Abschluss am neuen AP.
+        /// Time between leaving the old AP and completion at the new AP.
         duration_ms: Option<u32>,
     },
     SupplicantState {

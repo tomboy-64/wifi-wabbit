@@ -1,13 +1,13 @@
-//! Aktive HTTP-Prüfung (DNS → TCP → HTTP/1.1), an das Interface gebunden.
+//! Active HTTP check (DNS → TCP → HTTP/1.1), bound to the interface.
 //!
-//! * TCP wird per `SO_BINDTODEVICE` an den gewählten Adapter gebunden
-//!   (ohne Root ab Kernel 5.7, sonst `CAP_NET_RAW`) – sonst könnte die
-//!   Messung über Ethernet/Mobilfunk laufen.
-//! * **DNS läuft über den System-Resolver** (`getaddrinfo`) und lässt sich
-//!   nicht an ein Interface binden; bei abweichender Default-Route kann die
-//!   Namensauflösung also über einen anderen Weg gehen.
-//! * **Nur `http://`.** HTTPS würde einen TLS-Stack (z. B. rustls) bedeuten;
-//!   bis dahin wird `https://` ehrlich als „nicht implementiert“ gemeldet.
+//! * TCP is bound to the selected adapter via `SO_BINDTODEVICE`
+//!   (without root from kernel 5.7, otherwise `CAP_NET_RAW`) – otherwise the
+//!   measurement could run over Ethernet/cellular.
+//! * **DNS runs through the system resolver** (`getaddrinfo`) and cannot be
+//!   bound to an interface; with a differing default route, name
+//!   resolution may therefore take another path.
+//! * **`http://` only.** HTTPS would mean a TLS stack (e.g. rustls);
+//!   until then `https://` is honestly reported as "not implemented".
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -57,7 +57,7 @@ pub fn parse_url(u: &str) -> Option<Url> {
         (auth, default)
     };
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) || path.contains(['\r', '\n', ' ']) {
-        return None; // verhindert Header-Injection über die URL
+        return None; // prevents header injection via the URL
     }
     Some(Url { https, host: host.into(), port, path: path.into() })
 }
@@ -66,7 +66,7 @@ fn ms(t: Instant) -> u32 {
     t.elapsed().as_millis().min(u32::MAX as u128) as u32
 }
 
-/// DNS mit hartem Zeitlimit (getaddrinfo selbst kennt keines).
+/// DNS with a hard time limit (getaddrinfo itself has none).
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
@@ -74,11 +74,12 @@ fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Time
     let (tx, rx) = mpsc::channel();
     let h = host.to_string();
     thread::spawn(move || {
-        let _ = tx.send(h.as_str().to_socket_addrs().map(|i| i.collect::<Vec<_>>()));
+        // (host, port) tuple: a bare `&str` would be parsed as "host:port" and always fail.
+        let _ = tx.send((h.as_str(), port).to_socket_addrs().map(|i| i.collect::<Vec<_>>()));
     });
     match rx.recv_timeout(TIMEOUT) {
         Ok(Ok(mut v)) if !v.is_empty() => {
-            v.sort_by_key(|a| a.is_ipv6()); // IPv4 zuerst: viele WLANs haben keine v6-Route
+            v.sort_by_key(|a| a.is_ipv6()); // IPv4 first: many Wi-Fi networks have no v6 route
             Ok(v)
         }
         Ok(_) => Err(false),
@@ -95,14 +96,14 @@ fn connect(addr: SocketAddr, iface: Option<&str>) -> std::io::Result<TcpStream> 
     Ok(s.into())
 }
 
-/// `iface = None` bindet nicht (nur für Tests gegen Loopback).
+/// `iface = None` does not bind (only for tests against loopback).
 pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
     let t0 = Instant::now();
     let Some(u) = parse_url(url) else {
-        return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = ungültige URL
+        return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = invalid URL
     };
     if u.https {
-        return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS in diesem Build nicht implementiert".into() };
+        return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS not implemented in this build".into() };
     }
     let addrs = match resolve(&u.host, u.port) {
         Ok(a) => a,
@@ -136,7 +137,7 @@ pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
     if s.write_all(req.as_bytes()).is_err() {
         return ProbeOutcome::HttpError { status: 0, rtt_ms: ms(t0) };
     }
-    // Nur die Statuszeile interessiert – nicht den Body laden.
+    // Only the status line matters – do not load the body.
     let mut buf = [0u8; 256];
     let mut n = 0;
     while n < 12 && !buf[..n].contains(&b'\n') {
@@ -159,15 +160,15 @@ pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
 pub fn parse_status(head: &[u8]) -> Option<u16> {
     let line = std::str::from_utf8(head).ok()?;
     let rest = line.strip_prefix("HTTP/1.")?;
-    let code = rest.get(2..5)?; // „1 204“ → ab Index 2
+    let code = rest.get(2..5)?; // "1 204" → from index 2
     if !rest.get(1..2)?.eq(" ") {
         return None;
     }
     code.parse().ok()
 }
 
-/// 2xx/3xx = erreichbar. Ausnahme `…/generate_204`: dort ist alles außer 204
-/// ein Hinweis auf ein Captive Portal bzw. einen abfangenden Proxy.
+/// 2xx/3xx = reachable. Exception `…/generate_204`: there anything other than 204
+/// indicates a captive portal or an intercepting proxy.
 pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
     let ok = if path.ends_with("generate_204") { status == 204 } else { (200..400).contains(&status) };
     if ok { ProbeOutcome::Ok { rtt_ms } } else { ProbeOutcome::HttpError { status, rtt_ms } }
@@ -217,7 +218,7 @@ mod tests {
             if let Ok((mut c, _)) = l.accept() {
                 let mut b = [0u8; 512];
                 let n = c.read(&mut b).unwrap_or(0);
-                // Anfrage muss korrekt aufgebaut sein
+                // the request must be built correctly
                 assert!(std::str::from_utf8(&b[..n]).unwrap().starts_with("GET /generate_204 HTTP/1.1\r\nHost: 127.0.0.1:"));
                 let _ = c.write_all(reply);
             }
@@ -229,15 +230,47 @@ mod tests {
     fn ende_zu_ende_gegen_lokalen_server() {
         let p = serve_once(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         assert!(run(None, &format!("http://127.0.0.1:{p}/generate_204")).is_ok());
-        let p = serve_once(b"HTTP/1.1 200 OK\r\n\r\nLogin bitte");
+        let p = serve_once(b"HTTP/1.1 200 OK\r\n\r\nPlease log in");
         assert!(matches!(
             run(None, &format!("http://127.0.0.1:{p}/generate_204")),
             ProbeOutcome::HttpError { status: 200, .. }
         ));
-        // Mit SO_BINDTODEVICE auf "lo" (Root bzw. Kernel ≥ 5.7)
+        // With SO_BINDTODEVICE on "lo" (root or kernel ≥ 5.7)
         let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
         let o = run(Some("lo"), &format!("http://127.0.0.1:{p}/generate_204"));
         assert!(o.is_ok(), "{o:?}");
+    }
+
+    #[test]
+    fn hostname_aufloesung() {
+        // Regression: a bare hostname used to fail every time (no port given to getaddrinfo).
+        let v = resolve("localhost", 8080).expect("localhost must resolve");
+        assert!(v.iter().all(|a| a.port() == 8080));
+        assert!(v.first().is_some_and(|a| a.ip().is_loopback()));
+        // IP literals bypass DNS entirely.
+        assert_eq!(resolve("192.0.2.1", 80).unwrap(), vec![SocketAddr::new("192.0.2.1".parse().unwrap(), 80)]);
+        // Not resolvable: DNS error (false), not timeout. `.invalid` is reserved by RFC 2606.
+        assert_eq!(resolve("nope.invalid", 80), Err(false));
+    }
+
+    #[test]
+    fn ende_zu_ende_mit_hostname() {
+        let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
+        assert!(run(None, &format!("http://localhost:{p}/generate_204")).is_ok());
+    }
+
+    /// Like `serve_once`, but does not pin the Host header to an IP.
+    fn serve_once_host(reply: &'static [u8]) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut b = [0u8; 512];
+                let _ = c.read(&mut b);
+                let _ = c.write_all(reply);
+            }
+        });
+        port
     }
 
     #[test]
@@ -245,7 +278,7 @@ mod tests {
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
-        }; // Listener wird hier geschlossen
+        }; // listener is closed here
         assert!(matches!(run(None, &format!("http://127.0.0.1:{port}/")), ProbeOutcome::TcpRefused { .. }));
     }
 

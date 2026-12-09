@@ -8,7 +8,7 @@ members = [
     "apps/desktop",
     "apps/android",
 ]
-# apps/android lässt sich nur mit NDK-Target bauen (siehe README).
+# apps/android can only be built with an NDK target (see README).
 default-members = [
     "crates/core",
     "crates/backend-sim",
@@ -18,7 +18,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -33,7 +33,7 @@ libc = "0.2"
 wifi-wabbit-ui = { path = "crates/ui" }
 
 [profile.release]
-opt-level = "s"      # NetHawk ist ~1 MB groß; klein halten ist ein Designziel
+opt-level = "s"      # NetHawk is ~1 MB; staying small is a design goal
 lto = true
 codegen-units = 1
 strip = true

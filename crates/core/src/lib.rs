@@ -1,4 +1,4 @@
-//! `wifi-wabbit-core` – plattformneutraler Kern (keine UI-, keine OS-Abhängigkeiten).
+//! `wifi-wabbit-core` – platform-neutral core (no UI, no OS dependencies).
 
 pub mod correlator;
 pub mod events;

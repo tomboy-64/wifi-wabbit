@@ -1,5 +1,5 @@
-//! Interface-Infos aus `/sys` und `/proc` sowie `getifaddrs`.
-//! Die Text-Parser sind reine Funktionen (testbar mit Beispieltexten).
+//! Interface info from `/sys` and `/proc` as well as `getifaddrs`.
+//! The text parsers are pure functions (testable with sample texts).
 
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -7,7 +7,7 @@ use std::path::Path;
 
 use wifi_wabbit_core::models::AdapterKind;
 
-/// Schutz vor Pfadtricks: Interface-Namen landen in `/sys/class/net/<name>/…`.
+/// Protection against path tricks: interface names end up in `/sys/class/net/<name>/…`.
 pub fn valid_iface(name: &str) -> bool {
     !name.is_empty()
         && name.len() < 16 // IFNAMSIZ
@@ -31,7 +31,7 @@ pub fn mac(iface: &str) -> Option<String> {
     sys(iface, "address").map(|s| s.to_lowercase())
 }
 
-/// Kumulativer Zähler aus `/sys/class/net/<if>/statistics/<name>`.
+/// Cumulative counter from `/sys/class/net/<if>/statistics/<name>`.
 pub fn stat(iface: &str, name: &str) -> Option<u64> {
     sys(iface, &format!("statistics/{name}"))?.parse().ok()
 }
@@ -44,7 +44,7 @@ pub fn driver(iface: &str) -> Option<String> {
     p.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
-/// USB-Stick? Der aufgelöste `device`-Pfad enthält dann `/usb<N>/`.
+/// USB stick? The resolved `device` path then contains `/usb<N>/`.
 pub fn kind_from_device_path(p: &str) -> AdapterKind {
     if p.contains("/usb") { AdapterKind::UsbExternal } else { AdapterKind::Internal }
 }
@@ -61,8 +61,8 @@ pub fn adapter_kind(iface: &str) -> AdapterKind {
 
 // ───────────────────────── Text-Parser ─────────────────────────
 
-/// `/proc/net/route`: Default-Gateways (Ziel 0.0.0.0, Flag RTF_GATEWAY) des Interface.
-/// Die Hex-Adressen stehen in Host-Byte-Order.
+/// `/proc/net/route`: default gateways (destination 0.0.0.0, flag RTF_GATEWAY) of the interface.
+/// The hex addresses are in host byte order.
 pub fn parse_proc_route(text: &str, iface: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
     for l in text.lines().skip(1) {
@@ -102,7 +102,7 @@ pub fn parse_if_inet6(text: &str, iface: &str) -> Vec<Ipv6Addr> {
         .collect()
 }
 
-/// `nameserver`-Zeilen (Zonen-Suffix `%if` wird abgeschnitten).
+/// `nameserver` lines (zone suffix `%if` is cut off).
 pub fn parse_resolv(text: &str) -> Vec<IpAddr> {
     text.lines()
         .filter_map(|l| {
@@ -121,10 +121,10 @@ pub fn ipv6_addrs(iface: &str) -> Vec<Ipv6Addr> {
     std::fs::read_to_string("/proc/net/if_inet6").map(|t| parse_if_inet6(&t, iface)).unwrap_or_default()
 }
 
-/// Systemweite DNS-Server. Zeigt `/etc/resolv.conf` nur auf einen lokalen
-/// Stub (systemd-resolved: 127.0.0.53), werden – falls vorhanden – die
-/// echten Upstream-Server aus `/run/systemd/resolve/resolv.conf` genommen.
-/// Pro-Interface-DNS (resolved/NetworkManager) ist damit **nicht** abgedeckt.
+/// System-wide DNS servers. If `/etc/resolv.conf` points only to a local
+/// stub (systemd-resolved: 127.0.0.53), the real upstream servers from
+/// `/run/systemd/resolve/resolv.conf` are used instead – if present.
+/// Per-interface DNS (resolved/NetworkManager) is therefore **not** covered.
 pub fn dns_servers() -> Vec<IpAddr> {
     let main = std::fs::read_to_string("/etc/resolv.conf").map(|t| parse_resolv(&t)).unwrap_or_default();
     if !main.is_empty() && main.iter().all(|ip| ip.is_loopback())
@@ -138,12 +138,12 @@ pub fn dns_servers() -> Vec<IpAddr> {
     main
 }
 
-/// IPv4-Adresse und Netzmaske des Interface via `getifaddrs`.
+/// IPv4 address and netmask of the interface via `getifaddrs`.
 pub fn ipv4_of(iface: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs füllt eine verkettete Liste, die wir nur lesen und
-    // danach mit freeifaddrs freigeben; Zeiger werden vor Dereferenzierung
-    // auf null geprüft, `sa_family` bestimmt den Cast auf sockaddr_in.
+    // SAFETY: getifaddrs fills a linked list that we only read and
+    // then free with freeifaddrs; pointers are checked for null before
+    // dereferencing, `sa_family` determines the cast to sockaddr_in.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
             return None;
@@ -193,7 +193,7 @@ mod tests {
                  wlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
                  wlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n\
                  eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
-        // Nur auf Little-Endian-Hosts entspricht 0100A8C0 der Adresse 192.168.0.1
+        // Only on little-endian hosts does 0100A8C0 correspond to the address 192.168.0.1
         if cfg!(target_endian = "little") {
             assert_eq!(parse_proc_route(t, "wlan0"), vec![IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1))]);
             assert_eq!(parse_proc_route(t, "eth0"), vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
@@ -211,12 +211,12 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].to_string(), "fe80::211:22ff:fe33:4455");
         assert_eq!(v[1].to_string(), "2001:db8::42");
-        assert_eq!(parse_if_inet6("zu kurz 1 2 3 4 wlan0", "wlan0").len(), 0);
+        assert_eq!(parse_if_inet6("too short 1 2 3 4 wlan0", "wlan0").len(), 0);
     }
 
     #[test]
     fn resolv_conf() {
-        let t = "# Kommentar\nnameserver 192.168.0.53  # intern\nnameserver fe80::1%wlan0\nsearch corp.example\nnameserver kaputt\n";
+        let t = "# comment\nnameserver 192.168.0.53  # internal\nnameserver fe80::1%wlan0\nsearch corp.example\nnameserver broken\n";
         let v = parse_resolv(t);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].to_string(), "192.168.0.53");
@@ -234,9 +234,9 @@ mod tests {
     #[test]
     fn loopback_aus_dem_echten_system() {
         assert_eq!(ipv4_of("lo"), Some((Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0))));
-        assert_eq!(ipv4_of("gibt-es-nicht"), None);
+        assert_eq!(ipv4_of("no-such-iface"), None);
         assert!(stat("lo", "rx_bytes").is_some());
         assert_eq!(ifindex("lo"), Some(1));
-        assert_eq!(adapter_kind("gibt-es-nicht"), AdapterKind::Unknown);
+        assert_eq!(adapter_kind("no-such-iface"), AdapterKind::Unknown);
     }
 }

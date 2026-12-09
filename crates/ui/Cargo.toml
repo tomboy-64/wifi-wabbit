@@ -8,9 +8,9 @@ publish.workspace = true
 
 [dependencies]
 wifi-wabbit-core.workspace = true
-# glow statt wgpu: deutlich kleiner (NetHawk-Ziel ≈ 1 MB) und auf Android breit kompatibel.
+# glow instead of wgpu: much smaller (NetHawk target ≈ 1 MB) and widely compatible on Android.
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
 
-# Fensteranbindung nur auf Linux-Desktop (X11 + Wayland); Windows/Android brauchen nichts extra.
+# Windowing only on the Linux desktop (X11 + Wayland); Windows/Android need nothing extra.
 [target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }

@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Linux-Backend: nl80211 (Generic Netlink), sysfs, /proc"
+description = "Linux backend: nl80211 (Generic Netlink), sysfs, /proc"
 
 [dependencies]
 wifi-wabbit-core.workspace = true
 
-# Nur unter Linux relevant; auf anderen Zielen ist die Crate leer.
+# Only relevant on Linux; on other targets the crate is empty.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 socket2 = { version = "0.5", features = ["all"] }

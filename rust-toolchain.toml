@@ -1,6 +1,6 @@
-# Für rustup (RustRover, Terminal). Holt beim ersten Aufruf in diesem Ordner
-# automatisch die Android-Targets nach – sonst nichts, was außerhalb des
-# Projekts wirkt. Nicht-rustup-Installationen ignorieren die Datei.
+# For rustup (RustRover, terminal). On first use in this folder it fetches
+# the Android targets automatically – nothing else that acts outside the
+# project. Non-rustup installations ignore this file.
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy", "rust-src"]

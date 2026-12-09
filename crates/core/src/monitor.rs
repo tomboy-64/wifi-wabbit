@@ -1,6 +1,6 @@
-//! Aggregations-Schicht: ein Worker-Thread, der Quellen abfragt, Ereignisse
-//! korreliert, Probes anstößt und optional CSV schreibt. Die UI liest nur
-//! den geteilten `UiState` und schreibt nur `Settings`.
+//! Aggregation layer: a worker thread that queries sources, correlates events,
+//! triggers probes and optionally writes CSV. The UI only reads the shared
+//! `UiState` and only writes `Settings`.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use crate::models::*;
 use crate::sink::*;
 use crate::traits::*;
 
-const RSSI_HISTORY: usize = 240; // 2 min bei 500 ms
+const RSSI_HISTORY: usize = 240; // 2 min at 500 ms
 const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
 const SCAN_EVERY: Duration = Duration::from_secs(2);
@@ -27,10 +27,10 @@ pub struct Settings {
     pub adapter_id: Option<String>,
     pub poll_ms: u64,
     pub recording: bool,
-    /// Aktive Prüfung nach jedem AP-Wechsel (NetHawk: „Post-Roaming-HTTP-Check“).
+    /// Active check after every AP change (NetHawk: "post-roaming HTTP check").
     pub probe_enabled: bool,
     pub probe_url: String,
-    /// Einmalige Prüfung auslösen (UI setzt, Worker löscht).
+    /// Trigger a one-off check (UI sets, worker clears).
     pub probe_now: bool,
 }
 
@@ -49,13 +49,13 @@ impl Default for Settings {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeState {
-    /// Aktive Prüfung war aus.
+    /// Active check was off.
     Off,
     Pending,
     Done(ProbeOutcome),
 }
 
-/// Ein Eintrag der Roaming-Timeline: „Client war an diesem AP“.
+/// One entry of the roaming timeline: "client was at this AP".
 #[derive(Clone, Debug)]
 pub struct Visit {
     pub bssid: Bssid,
@@ -107,7 +107,7 @@ pub struct UiState {
     pub scan_err: Option<String>,
     pub stats: LinkStats,
     pub stats_err: Option<String>,
-    /// (rx, tx) in Bit/s – aus Byte-Zählern, kein eigener Traffic (C1).
+    /// (rx, tx) in bit/s – from byte counters, no traffic of our own (C1).
     pub throughput_bps: Option<(f64, f64)>,
     pub perf: PerformanceSample,
     pub rssi_history: VecDeque<i16>,
@@ -154,7 +154,7 @@ impl Monitor {
         thread::Builder::new()
             .name("wabbit-monitor".into())
             .spawn(move || w.run())
-            .expect("Monitor-Thread konnte nicht gestartet werden");
+            .expect("could not start monitor thread");
 
         Monitor { settings, state, stop }
     }
@@ -167,7 +167,7 @@ impl Drop for Monitor {
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner()) // Vergiftung ignorieren: UI darf nie abstürzen
+    m.lock().unwrap_or_else(|e| e.into_inner()) // ignore poisoning: the UI must never crash
 }
 
 fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
@@ -212,7 +212,7 @@ impl Worker {
     fn run(mut self) {
         match self.src.adapters.list() {
             Ok(list) => {
-                self.log(LogLevel::Info, format!("{} Adapter gefunden", list.len()));
+                self.log(LogLevel::Info, format!("{} adapter(s) found", list.len()));
                 let mut s = lock(&self.settings);
                 if s.adapter_id.is_none() {
                     s.adapter_id = list.first().map(|a| a.id.clone());
@@ -220,7 +220,7 @@ impl Worker {
                 drop(s);
                 lock(&self.state).adapters = list;
             }
-            Err(e) => self.log(LogLevel::Error, format!("Adapterliste: {e}")),
+            Err(e) => self.log(LogLevel::Error, format!("Adapter list: {e}")),
         }
 
         while !self.stop.load(Ordering::Relaxed) {
@@ -246,12 +246,12 @@ impl Worker {
                     let _ = s.enforce_total_cap(DEFAULT_MAX_TOTAL_BYTES);
                     *guard = Some(s);
                     drop(guard);
-                    self.log(LogLevel::Info, format!("Aufzeichnung gestartet -> {}", self.log_dir.display()));
+                    self.log(LogLevel::Info, format!("Recording started -> {}", self.log_dir.display()));
                 }
                 Err(e) => {
                     drop(guard);
                     lock(&self.settings).recording = false;
-                    self.log(LogLevel::Error, format!("Aufzeichnung nicht möglich: {e}"));
+                    self.log(LogLevel::Error, format!("Cannot record: {e}"));
                     lock(&self.state).csv_error = Some(e.to_string());
                 }
             },
@@ -261,7 +261,7 @@ impl Worker {
                 }
                 *guard = None;
                 drop(guard);
-                self.log(LogLevel::Info, "Aufzeichnung beendet");
+                self.log(LogLevel::Info, "Recording stopped");
             }
             (true, true) => {
                 if let Some(s) = guard.as_mut() {
@@ -278,13 +278,13 @@ impl Worker {
     fn tick(&mut self, iface: &str, cfg: &Settings) {
         let now = now_ms();
 
-        // Adapterwechsel -> alles zurücksetzen, Ereignisquelle neu abonnieren
+        // Adapter change -> reset everything, re-subscribe to the event source
         if self.subscribed.as_deref() != Some(iface) {
             self.rx = None;
             if let Some(ev) = &self.src.events {
                 match ev.subscribe(iface) {
                     Ok(rx) => self.rx = Some(rx),
-                    Err(e) => self.log(LogLevel::Warn, format!("Ereignisquelle: {e} – Polling-Fallback aktiv")),
+                    Err(e) => self.log(LogLevel::Warn, format!("Event source: {e} – polling fallback active")),
                 }
             }
             self.subscribed = Some(iface.to_string());
@@ -298,10 +298,10 @@ impl Worker {
             st.anomalies.clear();
             st.probes.clear();
             drop(st);
-            self.log(LogLevel::Info, format!("Adapter gewählt: {iface}"));
+            self.log(LogLevel::Info, format!("Adapter selected: {iface}"));
         }
 
-        // 1) Verbindung
+        // 1) Connection
         let conn = match self.src.connection.current(iface) {
             Ok(c) => {
                 lock(&self.state).connection_err = None;
@@ -314,14 +314,14 @@ impl Worker {
         };
         let rssi = conn.as_ref().map(|c| c.rssi_dbm);
 
-        // 2) Zähler (Option -> „nicht messbar“)
+        // 2) Counters (Option -> "not measurable")
         let (stats, stats_err) = match self.src.link_stats.read(iface) {
             Ok(s) => (s, None),
             Err(e) => (LinkStats::default(), Some(e.to_string())),
         };
         self.correlator.on_sample(now, rssi, stats);
 
-        // 3) Durchsatz aus Byte-Zählern (C1) – nur Differenzbildung
+        // 3) Throughput from byte counters (C1) – differencing only
         let throughput = match (stats.rx_bytes, stats.tx_bytes, self.last_bytes) {
             (Some(rx), Some(tx), Some((t0, rx0, tx0))) => {
                 let dt = t0.elapsed().as_secs_f64();
@@ -364,7 +364,7 @@ impl Worker {
             }
         }
 
-        // 4) Passive Scan-Ergebnisse (gecacht) und Netzwerk-Steckbrief
+        // 4) Passive scan results (cached) and network profile
         if self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
             self.last_scan = Some(Instant::now());
             match self.src.scanner.cached_results(iface) {
@@ -383,7 +383,7 @@ impl Worker {
             }
         }
 
-        // 5) Ereignisse (push) bzw. Polling-Fallback
+        // 5) Events (push) or polling fallback
         let mut events = Vec::new();
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
@@ -394,7 +394,7 @@ impl Worker {
             if let Some(from) = last
                 && from != c.bssid
             {
-                // Fallback: Roam nur aus BSSID-Wechsel rekonstruiert, ohne Dauer/Reason
+                // Fallback: roam reconstructed from the BSSID change only, without duration/reason
                 events.push(DiagEvent::Roam { ts: now, from, to: c.bssid, reason: None, duration_ms: None });
             }
         }
@@ -402,7 +402,7 @@ impl Worker {
             self.handle_event(ev, iface, cfg, conn.as_ref());
         }
 
-        // 6) Manuelle Prüfung
+        // 6) Manual check
         if cfg.probe_now {
             lock(&self.settings).probe_now = false;
             if let Some(c) = &conn {
@@ -410,7 +410,7 @@ impl Worker {
             }
         }
 
-        // 7) Aufzeichnung der periodischen Tabellen
+        // 7) Recording of the periodic tables
         if cfg.recording {
             if let Some(c) = &conn {
                 self.rec(
@@ -463,13 +463,13 @@ impl Worker {
             DiagEvent::Disconnect { reason, .. } => (
                 LogLevel::Warn,
                 format!(
-                    "Verbindung getrennt{}",
-                    reason.map(|r| format!(": {}", r.describe())).unwrap_or_else(|| " (Reason-Code nicht verfügbar)".into())
+                    "Disconnected{}",
+                    reason.map(|r| format!(": {}", r.describe())).unwrap_or_else(|| " (reason code not available)".into())
                 ),
             ),
-            DiagEvent::Connect { bssid, ssid, .. } => (LogLevel::Info, format!("Verbunden mit {ssid} ({})", bssid.short())),
-            DiagEvent::BeaconLoss { .. } => (LogLevel::Warn, "Beacon-Loss".into()),
-            DiagEvent::DnsFailure { detail, .. } => (LogLevel::Warn, format!("DNS-Fehler: {detail}")),
+            DiagEvent::Connect { bssid, ssid, .. } => (LogLevel::Info, format!("Connected to {ssid} ({})", bssid.short())),
+            DiagEvent::BeaconLoss { .. } => (LogLevel::Warn, "Beacon loss".into()),
+            DiagEvent::DnsFailure { detail, .. } => (LogLevel::Warn, format!("DNS failure: {detail}")),
             DiagEvent::Dhcp { detail, .. } => (LogLevel::Info, format!("DHCP: {detail}")),
             DiagEvent::SupplicantState { state, .. } => (LogLevel::Info, format!("Supplicant: {state}")),
             DiagEvent::LinkState { up, .. } => (if *up { LogLevel::Info } else { LogLevel::Warn }, format!("Link {}", if *up { "up" } else { "down" })),
@@ -560,14 +560,14 @@ impl Worker {
                     v.probe = ProbeState::Done(outcome.clone());
                 }
                 let level = if outcome.is_ok() { LogLevel::Info } else { LogLevel::Error };
-                let who = if trigger == ProbeTrigger::PostRoam { "nach Roam" } else { "manuell" };
+                let who = if trigger == ProbeTrigger::PostRoam { "after roam" } else { "manual" };
                 push_capped(
                     &mut st.log,
-                    LogLine { ts: now_ms(), level, text: format!("Online-Check ({who}) {}: {}", bssid.short(), outcome.label()) },
+                    LogLine { ts: now_ms(), level, text: format!("Online check ({who}) {}: {}", bssid.short(), outcome.label()) },
                     MAX_LOG,
                 );
             }
-            // Eigene Achse, eigene Datei – nie in die passiven Tabellen.
+            // Separate axis, separate file – never into the passive tables.
             if let Some(s) = lock(&sink).as_mut() {
                 let _ = s.append(
                     "active_probes",

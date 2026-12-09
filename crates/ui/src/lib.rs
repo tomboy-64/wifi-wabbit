@@ -1,5 +1,5 @@
-//! `wifi-wabbit-ui` – die **eine** UI für Windows, Linux und Android.
-//! Plattformspezifisch sind nur Einstiegspunkt (`apps/*`) und Backends.
+//! `wifi-wabbit-ui` – the **one** UI for Windows, Linux and Android.
+//! Only the entry point (`apps/*`) and the backends are platform-specific.
 
 mod app;
 mod panels;

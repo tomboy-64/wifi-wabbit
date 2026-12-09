@@ -1,110 +1,115 @@
-# wifi-wabbit — Anforderungen & Architektur
+# wifi-wabbit — Requirements & Architecture
 
-`wifi-wabbit` ist ein plattformübergreifendes Diagnosewerkzeug für WLAN-Verbindungen (Windows, Linux, Android), das **passive Performance- und Fehlmessung von aktiver Erreichbarkeitsprüfung konzeptionell trennt**. Ziel ist es, Roaming-Vorgänge, Verbindungsabbrüche und Performance-Einbrüche nicht nur zu protokollieren, sondern mit Zählerkontext und Baseline-Vergleich ursächlich einzuordnen.
+> 🇩🇪 Deutsche Fassung: [README-de.md](README-de.md)
 
-Technische Grundlage ist ein plattformneutraler Rust-Kern (`wifi-wabbit-core`), der ereignisgetriebene Quellen (OS-Event-Logs, Netlink, Android-Callbacks), Kernel-/Treiber-Zähler und passive Flow-Metriken aggregiert und über einen Correlator zu diagnostizierbaren Befunden verdichtet. **Die gesamte UI ist ein einziges egui-Crate (`wifi-wabbit-ui`)**, das auf Windows, Linux und Android unverändert läuft; die Plattformen unterscheiden sich nur im Einstiegspunkt und im Backend. Aktive Messungen (HTTP-Online-Check, optional ICMP) sind als eigene Achse ausgewiesen und fließen **nicht** in die passiven Logs ein. Ein separater, plattformabhängig unterschiedlich belastbarer Pfad erkennt die Infrastruktur-Unterstützung für 802.11k/v/r aus Beacon-Information-Elements und, wo das nicht möglich ist, über Verhaltens-Inferenz.
+`wifi-wabbit` is a cross-platform diagnostic tool for Wi-Fi connections (Windows, Linux, Android) that **conceptually separates passive performance and fault measurement from active reachability checking**. The goal is not only to log roaming events, disconnects and performance drops, but to classify their causes using counter context and baseline comparison.
 
-**Inspiration:** „NetHawk“ von Jürgen Ladengast (<https://service-doku.de/de/projects/net-hawk/>) — ein portables Windows-Werkzeug (VB.NET/WPF, ca. 1 MB) für Echtzeit-Überwachung, Roaming-Diagnose und Post-Roaming-Konnektivitätsprüfung. `wifi-wabbit` übernimmt dessen **Funktionsumfang und Bedienkonzept** (sieben Funktionsbereiche, siehe 1.6), wurde aber ausschließlich auf Basis der öffentlichen Beschreibung neu entworfen; es wird kein Code übernommen.
+The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) that aggregates event-driven sources (OS event logs, Netlink, Android callbacks), kernel/driver counters and passive flow metrics, and condenses them into diagnosable findings through a correlator. **The entire UI is a single egui crate (`wifi-wabbit-ui`)** that runs unchanged on Windows, Linux and Android; the platforms differ only in their entry point and backend. Active measurements (HTTP online check, optionally ICMP) are presented as a separate axis and **do not** flow into the passive logs. A separate path, whose reliability differs per platform, detects infrastructure support for 802.11k/v/r from beacon Information Elements and, where that is impossible, via behavioral inference.
+
+**Inspiration:** "NetHawk" by Jürgen Ladengast (<https://service-doku.de/de/projects/net-hawk/>) — a portable Windows tool (VB.NET/WPF, about 1 MB) for real-time monitoring, roaming diagnosis and post-roaming connectivity checks. `wifi-wabbit` adopts its **scope and operating concept** (seven functional areas, see 1.6) but was designed from scratch based solely on the public description; no code is taken over.
+
+**Language note:** This document, all code comments and the user interface (labels, log messages, finding texts) are in English. A German version of this document: [README-de.md](README-de.md).
 
 ---
 
-## 0. Status (Stand dieser Fassung)
+## 0. Status (version 0.3.0)
 
-| Baustein | Stand |
+| Component | Status |
 |---|---|
-| `core`: Modelle, Traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implementiert**, 18 Unit-Tests grün |
-| `backend-sim`: Simulations-Backend mit Desktop- und Android-Profil | **implementiert** (UI-Entwicklung, Demo, Lückendarstellung) |
-| `ui`: egui-Oberfläche (breites Dashboard + schmale Tabs) | **implementiert**, unter Xvfb visuell geprüft |
-| `apps/desktop`: Windows/Linux-Einstieg | **implementiert**; Linux gebaut und gestartet, Windows-Target nur typgeprüft |
-| `apps/android`: NativeActivity-Einstieg | **typgeprüft** (`cargo check --target aarch64-linux-android`); APK-Build per `scripts/build-apk.sh` vorbereitet, aber **nicht ausgeführt** (kein SDK/NDK in der Entwicklungsumgebung); Gerätetest **offen**. Die App zeigt derzeit nur die **Simulation** (Android-Profil) |
-| Entwicklungsumgebung RustRover (Manjaro): Run-Konfigurationen, `rust-toolchain.toml`, APK-Skript | **vorbereitet**, in RustRover selbst **nicht geöffnet/geprüft**. Kein CI (GitHub Actions o. Ä.) vorhanden |
-| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, HTTP-Probe | **implementiert, 40 Tests grün – aber ohne WLAN-Hardware entwickelt.** Getestet: Byte-Parser und Ereignis-Automat auf synthetischen Nachrichten, Socket-Plumbing gegen den Kernel-Controller `nlctrl`, Probe gegen lokalen Server. **Nicht getestet:** echte nl80211-Treiber (Abschnitt 2/A1, „Erste Hardware-Prüfung“) |
-| Echte Backends `windows`, `android` (JNI) | **offen** — dort läuft bisher nur die Simulation |
-| Echter `ActiveProbe` | Linux: **implementiert** (nur `http://`, `SO_BINDTODEVICE`); HTTPS, Windows, Android **offen** |
+| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 18 unit tests green |
+| `backend-sim`: simulation backend with Desktop and Android profiles | **implemented** (UI development, demo, gap presentation) |
+| `ui`: egui interface (wide dashboard + narrow tabs) | **implemented**, visually checked under Xvfb |
+| `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started, Windows target type-checked only |
+| `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. The app currently shows the **simulation** only (Android profile) |
+| Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. No CI (GitHub Actions or similar) exists |
+| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, HTTP probe | **implemented, 51 tests green — but developed without Wi-Fi hardware.** Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution), DHCP lease parsers on sample texts. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhclient installations (A3) |
+| Real backends `windows`, `android` (JNI) | **open** — only the simulation runs there so far |
+| Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver); HTTPS, Windows, Android **open** |
+| UI language | **English only** (strings are hard-coded); a translation layer for further languages is **open** |
 
-Alle Aussagen in Abschnitt 2 zu Betriebssystem-APIs sind **Anforderungen/Recherchestand**, keine verifizierte Implementierung. Wo etwas nicht gegen die Primärdokumentation geprüft werden konnte, steht „(prüfen)“.
+All statements in section 2 about operating-system APIs are **requirements/research status**, not verified implementation. Where something could not be checked against primary documentation, it says "(verify)".
 
 ---
 
-## 1. Grundsätzliche Code-Architektur
+## 1. Fundamental Code Architecture
 
-### 1.1 Leitprinzip
+### 1.1 Guiding principle
 
-Muster **„Rust-Kern, eine UI, dünne Plattform-Adapter“**. Die Messlogik lebt in `wifi-wabbit-core`, die Darstellung in `wifi-wabbit-ui`. Beide kennen keine Betriebssystem-APIs. Plattformspezifisch sind ausschließlich:
+Pattern **"Rust core, one UI, thin platform adapters"**. The measurement logic lives in `wifi-wabbit-core`, the presentation in `wifi-wabbit-ui`. Neither knows any operating-system APIs. Platform-specific are only:
 
-- die Backend-Implementierungen der Traits (`backends/linux`, `backends/windows`, `backends/android`),
-- der Einstiegspunkt (`apps/desktop/main.rs`, `apps/android/lib.rs`).
+- the backend implementations of the traits (`backends/linux`, `backends/windows`, `backends/android`),
+- the entry point (`apps/desktop/main.rs`, `apps/android/lib.rs`).
 
-Der Kern ist **ereignisgetrieben und zählerbasiert**, nicht polling-getrieben. Polling bleibt als Fallback (z. B. BSSID-Wechsel-Erkennung ohne Ereignisquelle) und für den UI-Refresh erhalten, ist aber nicht primäre Messquelle.
+The core is **event-driven and counter-based**, not polling-driven. Polling remains as a fallback (e.g. BSSID change detection without an event source) and for UI refresh, but is not the primary measurement source.
 
-**Änderung gegenüber der Vorversion (Flutter → egui auf Android):** Die Vorversion sah für Android eine Flutter-UI über `flutter_rust_bridge` vor. Das bedeutet eine zweite UI-Codebasis (Dart), eine Bridge-Schicht und doppelt gepflegte Tabs. Mit egui über `android-activity` (NativeActivity) entfällt das; der Preis ist:
+**Change compared to the previous version (Flutter → egui on Android):** The previous version planned a Flutter UI on Android via `flutter_rust_bridge`. That means a second UI codebase (Dart), a bridge layer and duplicated tabs. With egui on `android-activity` (NativeActivity) this goes away; the price is:
 
-- Android-Plattformdaten kommen über **JNI-Lesezugriffe auf öffentliche APIs** (`WifiManager`, `ConnectivityManager`, `TrafficStats`, `ScanResult`) statt über fertige Flutter-Plugins. „JNI“ ist hier kein Umgehen von Policies, solange nur dokumentierte APIs aufgerufen werden (keine Reflection auf `@hide`-APIs).
-- Die Soft-Keyboard-/IME-Eingabe in egui auf Android ist eingeschränkt. Betrifft nur das URL-Feld des Online-Checks; Fallback: Vorgabe-URLs zur Auswahl (offen).
-- Look & Feel ist nicht Material 3; Barrierefreiheit (TalkBack) ist schwächer als bei Flutter (prüfen).
+- Android platform data comes via **JNI read access to public APIs** (`WifiManager`, `ConnectivityManager`, `TrafficStats`, `ScanResult`) instead of ready-made Flutter plugins. "JNI" is not a way around policies here, as long as only documented APIs are called (no reflection on `@hide` APIs).
+- Soft-keyboard/IME input in egui on Android is limited. This affects only the URL field of the online check; fallback: selectable preset URLs (open).
+- The look and feel is not Material 3; accessibility (TalkBack) is weaker than with Flutter (verify).
 
-### 1.2 Schichtenmodell
+### 1.2 Layer model
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│  UI-Schicht  (wifi-wabbit-ui, egui/eframe)                          │
-│    breit ≥ 980 px: Dashboard + Seitenpanel     schmal: 5 Tabs        │
-│    identischer Code auf Windows, Linux, Android                     │
+│  UI layer  (wifi-wabbit-ui, egui/eframe)                            │
+│    wide ≥ 980 px: dashboard + side panel       narrow: 5 tabs       │
+│    identical code on Windows, Linux, Android                        │
 └──────────────────────────────┬──────────────────────────────────────┘
-                               │  liest UiState, schreibt Settings
+                               │  reads UiState, writes Settings
 ┌──────────────────────────────┴──────────────────────────────────────┐
-│  Aggregations-Schicht (in `core`)                                   │
-│    Monitor     — Worker-Thread: Quellen abfragen, Ereignisse holen  │
-│    Correlator  — Fensterbildung um Events, Baseline, Anomalien      │
-│    Sink        — CSV-Persistenz mit Rotation/Retention              │
+│  Aggregation layer (in `core`)                                      │
+│    Monitor     — worker thread: query sources, fetch events         │
+│    Correlator  — windows around events, baseline, anomalies        │
+│    Sink        — CSV persistence with rotation/retention            │
 └──────────────────────────────┬──────────────────────────────────────┘
-                               │  Trait-Aufrufe (synchron)
+                               │  trait calls (synchronous)
 ┌──────────────────────────────┴──────────────────────────────────────┐
-│  Messquellen (Traits in `core`, Impl. in `backend-*`)               │
-│    AdapterSource      — WLAN-Adapter auflisten                      │
-│    ConnectionMonitor  — aktueller Zustand + Netzwerk-Steckbrief     │
-│    WifiScanner        — gecachte Scan-Ergebnisse (passiv)           │
-│    EventSource        — ereignisgetrieben (OS-Log, Netlink, Callback)│
-│    LinkStatsSource    — Kernel-/Treiber-Zähler                      │
-│    PerformanceSource  — RTT, Retransmits, DNS aus echten Flows      │
-│    ActiveProbe        — bewusst aktiver HTTP-Check (getrennt!)      │
+│  Measurement sources (traits in `core`, impl. in `backend-*`)       │
+│    AdapterSource      — list Wi-Fi adapters                         │
+│    ConnectionMonitor  — current state + network profile             │
+│    WifiScanner        — cached scan results (passive)               │
+│    EventSource        — event-driven (OS log, Netlink, callback)    │
+│    LinkStatsSource    — kernel/driver counters                      │
+│    PerformanceSource  — RTT, retransmits, DNS from real flows       │
+│    ActiveProbe        — deliberately active HTTP check (separate!)  │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-Die frühere Zeile „Adapter-Schicht (Desktop: direkte Aufrufe / Android: FRB + Plugins)“ entfällt: Es gibt keine Bridge mehr, der Kern wird auf allen Plattformen direkt aufgerufen.
+The former line "Adapter layer (Desktop: direct calls / Android: FRB + plugins)" is dropped: there is no bridge anymore, the core is called directly on all platforms.
 
-### 1.3 Workspace-Struktur
+### 1.3 Workspace structure
 
 ```
 wifi-wabbit/
-├── Cargo.toml                  # Workspace
+├── Cargo.toml                  # workspace
 ├── crates/
-│   ├── core/                   # plattformneutral, keine UI-/OS-Deps (nur chrono)
+│   ├── core/                   # platform-neutral, no UI/OS deps (only chrono)
 │   │   └── src/ lib.rs models.rs traits.rs events.rs
 │   │            ie_parser.rs correlator.rs sink.rs monitor.rs
-│   ├── backend-sim/            # Simulation (Profile: Desktop | AndroidLike)
-│   ├── backend-linux/          # nl80211 (eigener Netlink-Teil über libc), /sys, /proc, HTTP-Probe
+│   ├── backend-sim/            # simulation (profiles: Desktop | AndroidLike)
+│   ├── backend-linux/          # nl80211 (own Netlink layer over libc), /sys, /proc, HTTP probe
 │   │   └── src/ netlink.rs nl80211.rs sysnet.rs probe.rs lib.rs
-│   │                           # (offen: wpa_supplicant-Control-Socket)
-│   ├── backend-windows/        # (offen) WLAN-API, EvtSubscribe, IP Helper
-│   ├── backend-android/        # (offen) JNI -> öffentliche Android-APIs
+│   │                           # (open: wpa_supplicant control socket)
+│   ├── backend-windows/        # (open) WLAN API, EvtSubscribe, IP Helper
+│   ├── backend-android/        # (open) JNI -> public Android APIs
 │   └── ui/                     # egui: theme.rs panels.rs app.rs
 └── apps/
-    ├── desktop/                # Binary `wifi-wabbit` (Windows + Linux)
+    ├── desktop/                # binary `wifi-wabbit` (Windows + Linux)
     └── android/                # cdylib `wifi_wabbit_android` (NativeActivity)
 ```
 
-Die `backend-*`-Crates werden per `cfg(target_os)` im jeweiligen App-Crate gewählt; `core` und `ui` bleiben frei von `cfg(target_os)`.
+The `backend-*` crates are selected via `cfg(target_os)` in the respective app crate; `core` and `ui` stay free of `cfg(target_os)`.
 
-### 1.4 Trait-Vertrag (Auszug)
+### 1.4 Trait contract (excerpt)
 
-**Bewusst synchron** (Threads + `std::sync::mpsc`), nicht `async`/`tokio`. Gründe: kein Runtime-Zwang im Kern, einfache Einbindung auf Android, und egui liest ohnehin einen geteilten Zustand. (Die Vorversion verwendete `async_trait` + `tokio`; das ist ersetzt.)
+**Deliberately synchronous** (threads + `std::sync::mpsc`), not `async`/`tokio`. Reasons: no runtime requirement in the core, easy integration on Android, and egui reads shared state anyway. (The previous version used `async_trait` + `tokio`; that is replaced.)
 
 ```rust
 pub type BResult<T> = Result<T, BackendError>;
 
 pub enum BackendError {
-    Unsupported(&'static str),     // reguläres Ergebnis: „nicht messbar“
+    Unsupported(&'static str),     // regular result: "not measurable"
     PermissionDenied(String),
     Io(String),
 }
@@ -113,227 +118,231 @@ pub trait EventSource: Send + Sync {
     fn subscribe(&self, iface: &str) -> BResult<std::sync::mpsc::Receiver<DiagEvent>>;
 }
 pub trait LinkStatsSource: Send + Sync {
-    fn read(&self, iface: &str) -> BResult<LinkStats>;          // Felder sind Option<u64>
+    fn read(&self, iface: &str) -> BResult<LinkStats>;          // fields are Option<u64>
 }
 pub trait PerformanceSource: Send + Sync {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample>;
 }
 pub trait WifiScanner: Send + Sync {
-    fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>>;   // inkl. NetworkCapabilities
+    fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>>;   // incl. NetworkCapabilities
 }
 pub trait ActiveProbe: Send + Sync {
-    fn probe(&self, iface: &str, url: &str) -> ProbeOutcome;          // blockierend, läuft in eigenem Thread
+    fn probe(&self, iface: &str, url: &str) -> ProbeOutcome;          // blocking, runs in its own thread
 }
 ```
 
-`DiagEvent` vereinheitlicht Connect, Disconnect, Roam, Supplicant-State, DHCP, DNS, Beacon-Loss und Link-State. Der UI-Zustand (`UiState`) wird aus `DiagEvent` **und** aus Polling-Snapshots gespeist.
+`DiagEvent` unifies connect, disconnect, roam, supplicant state, DHCP, DNS, beacon loss and link state. The UI state (`UiState`) is fed from `DiagEvent`s **and** from polling snapshots.
 
-### 1.5 Datenfluss
+### 1.5 Data flow
 
 ```
-OS-Quellen ──► EventSource / LinkStats / Performance ──► Correlator
+OS sources ──► EventSource / LinkStats / Performance ──► Correlator
                                                            │
                                                  ┌─────────┴──────────┐
                                                  ▼                    ▼
-                                           UiState (UI)         Sink (CSV, passiv)
+                                           UiState (UI)         Sink (CSV, passive)
                                                  ▲
-ActiveProbe (eigener Thread, an Adapter gebunden) ┘──► UI-Karte „Online-Check“
-                    └──► active_probes_*.csv  (eigene Datei, nie in passiven Tabellen)
+ActiveProbe (own thread, bound to adapter) ──────┘──► UI card "Online check"
+                    └──► active_probes_*.csv  (separate file, never in passive tables)
 ```
 
-Der Correlator hält ein gleitendes Fenster (Default 10 s **vor** dem Ereignis) und reichert es mit Zähler-Deltas und dem letzten RSSI an. Erst dadurch wird aus „BSSID hat gewechselt“ ein Befund („Wechsel nach 4 Retries und 2 rx_errors, kein Beacon-Loss davor“). Hinweis: Die Vorversion sprach von „±10 s“; ein Fenster **nach** dem Roam ist nicht möglich, ohne den Befund zu verzögern. Nachlaufwerte (z. B. erster Probe-Ausgang) werden deshalb über `probe_id` referenziert statt im Fenster gesucht.
+The correlator keeps a sliding window (default 10 s **before** the event) and enriches it with counter deltas and the last RSSI. Only this turns "the BSSID changed" into a finding ("switch after 4 retries and 2 rx_errors, no beacon loss before"). Note: the previous version said "±10 s"; a window **after** the roam is not possible without delaying the finding. Trailing values (e.g. the first probe result) are therefore referenced via `probe_id` instead of being searched in the window.
 
-### 1.6 Das „Nicht messbar“-Prinzip (verbindlich)
+### 1.6 The "not measurable" principle (binding)
 
-Was eine Plattform nicht liefert, ist `None` (Zähler) bzw. `Feature::NotMeasurable` (Fähigkeiten) — **niemals `0` oder `false`**.
+What a platform does not deliver is `None` (counters) or `Feature::NotMeasurable` (capabilities) — **never `0` or `false`**.
 
-- **UI:** zeigt „nicht messbar“ (kursiv, grau). Capability-Chips unterscheiden `k` (unterstützt), `k−` (nicht angeboten), `~k` (Inferenz, keine Messung), `k?` (nicht messbar).
-- **CSV:** leere Zelle, kein Feld, das eine nicht vorhandene Messung suggeriert.
-- **Correlator:** fehlende Zähler bleiben `None`; der Befundtext sagt „ohne verfügbare Zählerdaten“.
+- **UI:** shows "not measurable" (italic, grey). Capability chips distinguish `k` (supported), `k−` (not offered), `~k` (inference, not a measurement), `k?` (not measurable).
+- **CSV:** empty cell, no field that suggests a measurement that does not exist.
+- **Correlator:** missing counters stay `None`; the finding text says "ohne verfügbare Zählerdaten" ("without available counter data").
 
-Zuordnung der sieben NetHawk-Funktionsbereiche:
+Mapping of the seven NetHawk functional areas:
 
-| # | NetHawk-Bereich | wifi-wabbit | Panel |
+| # | NetHawk area | wifi-wabbit | Panel |
 |---|---|---|---|
-| 1 | Echtzeit-Roaming-Timeline (fehlgeschlagener Check ⇒ AP rot) | Timeline mit Probe-Status je AP | `timeline` |
-| 2 | Adapter-Auswahl und -Isolierung | Kopfzeile, Anforderung A0 | `header` |
-| 3 | Aktuelle Verbindung (500 ms) | Verbindungskarte, RSSI-Verlauf, Zähler | `connection` |
-| 4 | Access Points der verbundenen SSID | AP-Tabelle mit k/v/r-Chips | `own_ssid_aps` |
-| 5 | Weitere erkannte WLAN-Netzwerke | Fremdnetz-Tabelle, versteckte SSIDs | `other_networks` |
-| 6 | Aufzeichnung & Log-Analyse (CSV, ReasonCode) | Sink + Log-Panel | `log`, `recording_info` |
-| 7 | Ausklappbarer Netzwerk-/Online-Check-Panel | Seitenpanel (breit) bzw. Tabs | `network_details`, `active_probe` |
+| 1 | Real-time roaming timeline (failed check ⇒ AP red) | timeline with probe status per AP | `timeline` |
+| 2 | Adapter selection and isolation | header, requirement A0 | `header` |
+| 3 | Current connection (500 ms) | connection card, RSSI history, counters | `connection` |
+| 4 | Access points of the connected SSID | AP table with k/v/r chips | `own_ssid_aps` |
+| 5 | Other detected Wi-Fi networks | foreign-network table, hidden SSIDs | `other_networks` |
+| 6 | Recording & log analysis (CSV, reason code) | sink + log panel | `log`, `recording_info` |
+| 7 | Collapsible network/online-check panel | side panel (wide) or tabs | `network_details`, `active_probe` |
 
-Zusätzlich gegenüber NetHawk: Befundtexte (`findings`), Anomalien, Capability-Anzeige, Linux/Android.
+In addition to NetHawk: finding texts (`findings`), anomalies, capability display, Linux/Android.
 
-**Responsives Layout:** ab 980 px Breite Dashboard mit rechtem Seitenpanel und unterem Log; darunter fünf Tabs `Live · Roaming · Scan · Aktiv · Log`. Der Tab „Aktiv“ ist farblich (orange) von den passiven (blauen) getrennt.
-
----
-
-## 2. Anforderungen
-
-Jede Anforderung: **Was**, **Warum**, **Wie je Plattform** (nur wo abweichend).
-
-### A — Passive Beobachtung
-
-#### A0 · Adapterwahl und strikte Isolierung *(neu)*
-
-**Was:** Der zu überwachende WLAN-Adapter ist wählbar (intern oder USB). Sämtliche Messungen **und** der Online-Check sind strikt an diesen Adapter gebunden.
-
-**Warum:** Ohne Bindung kann ein HTTP-Check über Ethernet oder Mobilfunk laufen und „online“ melden, obwohl der Roaming-Ziel-AP kein Gateway hat — das Kernszenario („Black-Hole-AP“).
-
-**Windows:** Interface-GUID aus `WlanEnumInterfaces`; Probe über `IP_UNICAST_IF` (Quelladresse allein erzwingt wegen des Weak-Host-Modells typischerweise nicht den Interface-Pfad).
-
-**Linux:** Interface-Name; Probe mit `SO_BINDTODEVICE` (alternativ `reqwest::ClientBuilder::interface`, falls `reqwest` verwendet wird).
-
-**Android:** i. d. R. ein WLAN-Adapter (`wlan0`). Probe über `Network.bindSocket()` auf das WLAN-`Network` (per JNI), sonst kann der Verkehr über Mobilfunk laufen.
-
-#### A1 · Ereignisgetriebene Verbindungsbeobachtung
-
-**Was:** Roams, Disconnects, Supplicant-Zustandswechsel, Beacon-Loss, DHCP-Events und DNS-Fehler werden als Ereignisse mit Zeitstempel und Kontext erfasst — nicht durch Polling rekonstruiert.
-
-**Warum:** 500-ms-Polling verliert Zwischen-Roams und Sub-Sekunden-Aussetzer; genau diese sind diagnostisch relevant.
-
-**Windows:** `EvtSubscribe` auf `Microsoft-Windows-WLAN-AutoConfig/Operational` (Verbindung/Trennung typischerweise 8001–8003, Assoziations-/Sicherheitsphasen im Bereich 11xxx; exakte IDs versionsabhängig, daher nach Kategorie filtern, nicht hart codieren). ReasonCode steht im Event. Zusätzlich `Microsoft-Windows-Dhcp-Client/Operational` und `Microsoft-Windows-DNS-Client/Operational` (Kanal ggf. erst aktivieren, siehe C3). Leseberechtigung auf Operational-Kanäle prüfen (Administratoren bzw. „Ereignisprotokollleser“). Die `radiochron`-Crate existiert (Wi-Fi-Diagnose), ist aber keine Ereignis-API — als Referenz, nicht als Abhängigkeit.
-
-**Linux:** Netlink `nl80211` (umgesetzt mit eigenem, kleinem Generic-Netlink-Teil über `libc`; kein `neli`) mit Multicast-Gruppe `mlme`. **Korrektur:** Welche Events kommen, hängt vom Treibertyp ab. Bei den meisten Laptops (SoftMAC, z. B. `iwlwifi` + `wpa_supplicant`) laufen Auth/Assoziation im Userspace; der Kernel meldet `NL80211_CMD_AUTHENTICATE`/`ASSOCIATE`/`DEAUTHENTICATE`/`DISASSOCIATE`. `NL80211_CMD_CONNECT`/`ROAM` sendet nur der Kernel bei Treibern mit interner SME (FullMAC). `NL80211_CMD_DEL_STATION` betrifft AP-/Mesh-Betrieb und ist für einen Client **nicht** relevant (Vorversion falsch). Beacon-Loss kommt über CQM: `NL80211_CMD_NOTIFY_CQM` mit verschachteltem `NL80211_ATTR_CQM`, darin das Flag `NL80211_ATTR_CQM_BEACON_LOSS_EVENT` — **Korrektur** der Zwischenfassung, die `NL80211_CQM_BEACON_LOSS_EVENT` nannte (diesen Namen gibt es nicht; der Enum-Wert `NL80211_CQM_RSSI_BEACON_LOSS_EVENT` ist im Header als „reserved, never sent“ markiert). Ob ein Treiber das Ereignis sendet, hängt von seiner CQM-Unterstützung ab. Ergänzend `wpa_supplicant`-Control-Socket (`/run/wpa_supplicant/<iface>`, `ATTACH`; Events `CTRL-EVENT-DISCONNECTED … reason=… locally_generated=…`, `CTRL-EVENT-CONNECTED`) für Reason-Code und Auth-Details; Zugriff erfordert Gruppe/Rechte, Fallback auf reine nl80211-Events. DHCP via D-Bus (`org.freedesktop.NetworkManager`) oder Lease-Files (NetworkManager bzw. `systemd-networkd`).
-
-**Umgesetzt (`backend-linux`):** `AUTHENTICATE`/`ASSOCIATE`/`CONNECT`/`ROAM`/`DISCONNECT`/`DEAUTHENTICATE`/`DISASSOCIATE`/`PORT_AUTHORIZED`/`NOTIFY_CQM` aus der Gruppe `mlme`, gefiltert auf das gewählte Interface. Reason-Code bei Deauth/Disassoc aus dem Frame (Bytes 24–25, Little-Endian); „vom AP gesendet“ ⇔ Sender-MAC = BSSID. Ein Wechsel auf einen anderen AP gilt als **Roam**, wenn der Client noch assoziiert war oder das Verlassen höchstens 5 s zurückliegt (dann mit dem Grund des Verlassens), sonst als frische Verbindung.
-
-**Roam-Dauer bleibt unter Linux vorerst leer (`None`) — Absicht.** Die Kernel-Ereignisse enden mit der Assoziation; der 4-Way-Handshake läuft danach über Control-Port-Frames und ist nur bei Treibern mit Handshake-Offload als `PORT_AUTHORIZED` sichtbar. Eine so gemessene „Dauer“ wäre nur die Assoziationsphase und würde die FT-Heuristik (E, <100 ms) falsch auslösen. Stattdessen erscheint die Assoziationsphase als Textereignis („Assoziationsphase 30 ms (ohne 4-Way-Handshake)“). Eine handshake-inklusive Dauer liefert erst der `wpa_supplicant`-Control-Socket (`CTRL-EVENT-CONNECTED`) — Roadmap.
-
-**Scan/Verbindung:** `GET_SCAN` (Dump des Kernel-Caches; löst keinen Scan aus), IEs aus `INFORMATION_ELEMENTS` (zuletzt empfangener Frame, Beacon *oder* Probe-Response), Rückfall `BEACON_IES`. Einträge ohne dBm-Wert (nur 0–100-Skala) werden ausgelassen statt umgerechnet. Signal der Verbindung: letzter Frame → gleitender Mittelwert → Scan-Eintrag. Retries/Beacon-Loss: Stationszähler, **kumulativ seit Assoziation** (fallen beim Roam auf 0). DNS: `/etc/resolv.conf`; zeigt es nur auf den lokalen Stub (127.0.0.53), werden die Upstream-Server aus `/run/systemd/resolve/resolv.conf` genommen — Pro-Interface-DNS ist damit nicht abgedeckt. DHCP-Lease, Proxy, WPAD: „nicht messbar“.
-
-**Erste Hardware-Prüfung (empfohlen, noch nicht erfolgt):** Parallel zum Tool `sudo iw event -t` laufen lassen und die Ereignisfolge beim Roamen vergleichen; `iw dev <if> scan dump` und `iw dev <if> station dump` gegen Scan-Tab bzw. Signal/Rate/Retries prüfen. Offen ist insbesondere, ob das Abonnieren von `mlme` ohne Root geht (sonst `PermissionDenied` ⇒ Polling-Fallback, Roam ohne Grund) und welche der beiden Ereignisfamilien (SoftMAC/FullMAC) das jeweilige Gerät liefert.
-
-**Android:** `ConnectivityManager.NetworkCallback` **plus** `WifiManager`-Broadcasts (`SUPPLICANT_STATE_CHANGED_ACTION`, `NETWORK_STATE_CHANGED_ACTION`). Diese müssen **zur Laufzeit** registriert werden (ab API 26 sind Manifest-Registrierungen für implizite Broadcasts unzulässig). `connectivity_plus` o. Ä. liefern keine ReasonCodes; eigene JNI-Anbindung ist erforderlich. Deprecation-Status der einzelnen Broadcast-Konstanten je Ziel-API prüfen.
-
-#### A2 · Passiver Wi-Fi-Scan
-
-**Was:** Regelmäßige Auswertung der **vom Betriebssystem bereits gesammelten** Scan-Ergebnisse, ohne selbst Scans auszulösen.
-
-**Warum:** Grundlage für Kanalauslastung, Nachbarschaftsanalyse, Capability-Erkennung — und ein aktiver Scan würde genau das Roaming-Verhalten verfälschen, das untersucht werden soll (Kernaussage von NetHawk).
-
-**Präzisierung:** „Passiv“ heißt hier *wir lösen nichts aus*. Die gelesenen Daten stammen aus den ohnehin laufenden OS-Scans, die ihrerseits aktive Probe-Requests enthalten können. Außerdem ist der Cache **veraltet**: Das Alter je Eintrag ist anzuzeigen (Linux `NL80211_BSS_SEEN_MS_AGO`, Windows `WLAN_BSS_ENTRY`-Zeitstempel) und zu alte Einträge auszublenden *(neu)*.
-
-**Windows:** `WlanGetNetworkBssList` — liefert `WLAN_BSS_ENTRY` inkl. roher IE-Payload (`ulIeOffset`/`ulIeSize`). `WlanScan` wird **nicht** aufgerufen.
-
-**Linux:** `NL80211_CMD_GET_SCAN` (Dump des Caches, bevorzugt) via Netlink; `iw dev <iface> scan dump` als Fallback (Ausgabe parsen). Ein `TRIGGER_SCAN` (benötigt `CAP_NET_ADMIN`) wird nie gesendet.
-
-**Android:** `WifiManager.getScanResults()` liefert die zuletzt vom System gesammelten Ergebnisse. `startScan()` ist gedrosselt (Foreground: 4 Scans / 2 min) und aktiv; es ist daher nur über eine ausdrücklich beschriftete, standardmäßig **aus** stehende Schaltfläche „Scan anstoßen (aktiv)“ erreichbar. Kein Umgehen der Limits.
-
-#### A3 · Verbindungs- und Netzwerk-Details
-
-**Was:** SSID, BSSID, IPv4/v6, Gateway, DNS, MAC, Subnetz, DHCP-Server und Lease-Zeiten, Proxy/WPAD, Kanal, Band, WLAN-Standard (bis Wi-Fi 7, Wi-Fi 8 vorgesehen), Rx/Tx-**Link**raten als aktueller Snapshot.
-
-**Warum:** Basis-Kontext für jedes Ereignis. Link-Raten (PHY) sind nicht Durchsatz (siehe C1) und werden getrennt beschriftet.
-
-**Windows:** `WlanQueryInterface` (`wlan_intf_opcode_current_connection`), `GetAdaptersAddresses`; Proxy/WPAD aus der WinHTTP-/WinINET-Konfiguration.
-
-**Linux:** `netdev`-Crate (Adapterdaten), `/etc/resolv.conf` bzw. `resolvectl`; Signal/Rate aus `NL80211_CMD_GET_STATION`/`iw dev <iface> link`.
-
-**Android:** `WifiInfo` für RSSI, Frequenz, Link-Rx/Tx-Rate und PHY-Standard (versionsabhängig); IP/Gateway/Subnetz/DNS aus `LinkProperties`. **Ohne Standortberechtigung (und ohne aktivierte Standortdienste) liefert Android Platzhalter** (`<unknown ssid>`, `02:00:00:00:00:00`); die UI muss das als „Berechtigung fehlt“ ausweisen statt als Wert.
+**Responsive layout:** from 980 px width, a dashboard with a right side panel and a bottom log; below that, five tabs `Live · Roaming · Scan · Active · Log`. The "Active" tab is colored (orange) apart from the passive (blue) ones.
 
 ---
 
-### B — Fehlmessung (Fehlerzähler & Ursachen)
+## 2. Requirements
 
-#### B1 · Link-Layer-Fehlerzähler
+Each requirement: **What**, **Why**, **How per platform** (only where it differs).
 
-**Was:** `rx_errors`, `tx_errors`, `rx_dropped`, `tx_dropped`, `retries`, `beacon_loss` als kumulative Zähler, mit Delta-Bildung pro Poll-Intervall.
+### A — Passive observation
 
-**Warum:** Ohne diese Zähler ist „Fehlmessung“ nur „Link war weg“ — die Ursache bleibt unsichtbar.
+#### A0 · Adapter selection and strict isolation *(new)*
 
-**Hinweis (neu):** Die Funk-Zähler (`retries`, `beacon_loss`) sind **je Assoziation** und werden beim Roam bzw. Reconnect zurückgesetzt. Delta-Bildung muss Zähler-Resets tolerieren (im Code: `saturating_sub` ⇒ 0 statt Unterlauf; ein Reset darf nicht als „0 Retries“ gewertet werden, wenn die Quelle wechselt — offen).
+**What:** The Wi-Fi adapter to monitor is selectable (internal or USB). All measurements **and** the online check are strictly bound to this adapter.
 
-**Windows:** `GetIfTable2` (`MIB_IF_ROW2.InErrors/OutErrors/InDiscards/OutDiscards`). Retries nur über WLAN-Event-Log ableitbar.
+**Why:** Without binding, an HTTP check can run over Ethernet or cellular and report "online" although the roaming target AP has no gateway — the core scenario ("black-hole AP").
 
-**Linux:** `/sys/class/net/<iface>/statistics/{rx_errors,tx_errors,rx_dropped,tx_dropped}`. **Korrektur:** Retries und Beacon-Verluste kommen zuverlässig aus nl80211-Stationsinfo (`NL80211_CMD_GET_STATION`: `tx retries`, `tx failed`, `beacon loss`; auf der Kommandozeile `iw dev <iface> station dump`). `/proc/net/wireless` (Felder `retry`, `missed beacon`) ist ein Wireless-Extensions-Relikt und wird von vielen nl80211-Treibern nicht befüllt — nur als Fallback.
+**Windows:** Interface GUID from `WlanEnumInterfaces`; probe via `IP_UNICAST_IF` (a source address alone typically does not force the interface path because of the weak-host model).
 
-**Android:** **Eingeschränkt.** `TrafficStats.getUidRxBytes/getUidTxBytes` liefern App-Durchsatz, `getTotalRxBytes/getTotalTxBytes` geräteweite Summen über alle Interfaces; Interface-Fehler gibt es nicht. `WifiInfo` exponiert keine Fehlerzähler. `NetworkStatsManager` (mit `PACKAGE_USAGE_STATS`) erlaubt aggregierte Byte-Zählung, aber keine Fehlerraten. Als dokumentierte Lücke führen.
+**Linux:** Interface name; probe with `SO_BINDTODEVICE` (alternatively `reqwest::ClientBuilder::interface`, if `reqwest` is used).
 
-#### B2 · Disconnect- und Roam-Ursachen
+**Android:** Usually a single Wi-Fi adapter (`wlan0`). Probe via `Network.bindSocket()` onto the Wi-Fi `Network` (through JNI); otherwise traffic may go over cellular.
 
-**Was:** ReasonCode und Source-BSSID bei jedem Disconnect/Roam, soweit verfügbar.
+#### A1 · Event-driven connection observation
 
-**Warum:** „Roam“ ist keine Ursache; „Roam wegen schwachem Signal, ausgelöst durch AP-BTM“ ist eine.
+**What:** Roams, disconnects, supplicant state changes, beacon loss, DHCP events and DNS failures are captured as events with timestamp and context — not reconstructed by polling.
 
-**Wichtig (neu):** Reason-Codes aus **verschiedenen Zahlenräumen sind nicht vergleichbar.** Windows `WLAN_REASON_CODE` ist ein Microsoft-Enum; der IEEE-802.11-Reason-Code (z. B. 15 = 4-Way-Handshake-Timeout) ist etwas anderes. Das Modell trägt deshalb `ReasonDomain { Ieee80211, WindowsWlan, AndroidSupplicant }`; CSV: `reason_domain` + `reason_value`.
+**Why:** 500 ms polling loses intermediate roams and sub-second dropouts; exactly these are diagnostically relevant.
 
-**Windows:** ReasonCode direkt im WLAN-AutoConfig-Event.
+**Windows:** `EvtSubscribe` on `Microsoft-Windows-WLAN-AutoConfig/Operational` (connection/disconnection typically 8001–8003, association/security phases in the 11xxx range; exact IDs are version-dependent, so filter by category instead of hard-coding). The reason code is part of the event. Additionally `Microsoft-Windows-Dhcp-Client/Operational` and `Microsoft-Windows-DNS-Client/Operational` (the channel may first have to be enabled, see C3). Check read permission on the Operational channels (administrators or "Event Log Readers"). The `radiochron` crate exists (Wi-Fi diagnostics) but is not an event API — a reference, not a dependency.
 
-**Linux:** `NL80211_ATTR_REASON_CODE` (DEAUTHENTICATE/DISASSOCIATE/DISCONNECT) und `wpa_supplicant`-Event `CTRL-EVENT-DISCONNECTED reason=`; `locally_generated` unterscheidet „Client hat getrennt“ von „AP hat getrennt“.
+**Linux:** Netlink `nl80211` (implemented with a small Generic Netlink layer of our own over `libc`; no `neli`) with multicast group `mlme`. **Correction:** Which events arrive depends on the driver type. On most laptops (SoftMAC, e.g. `iwlwifi` + `wpa_supplicant`) authentication/association run in userspace; the kernel reports `NL80211_CMD_AUTHENTICATE`/`ASSOCIATE`/`DEAUTHENTICATE`/`DISASSOCIATE`. `NL80211_CMD_CONNECT`/`ROAM` is sent by the kernel only for drivers with an internal SME (FullMAC). `NL80211_CMD_DEL_STATION` concerns AP/mesh operation and is **not** relevant for a client (previous version wrong). Beacon loss comes via CQM: `NL80211_CMD_NOTIFY_CQM` with a nested `NL80211_ATTR_CQM` containing the flag `NL80211_ATTR_CQM_BEACON_LOSS_EVENT` — **correction** of the interim version, which named `NL80211_CQM_BEACON_LOSS_EVENT` (that name does not exist; the enum value `NL80211_CQM_RSSI_BEACON_LOSS_EVENT` is marked "reserved, never sent" in the header). Whether a driver sends the event depends on its CQM support. Additionally the `wpa_supplicant` control socket (`/run/wpa_supplicant/<iface>`, `ATTACH`; events `CTRL-EVENT-DISCONNECTED … reason=… locally_generated=…`, `CTRL-EVENT-CONNECTED`) for reason code and auth details; access requires group membership/permissions, with fallback to plain nl80211 events. DHCP via D-Bus (`org.freedesktop.NetworkManager`) or lease files (NetworkManager or `systemd-networkd`).
 
-**Android:** **Weitgehend nicht verfügbar.** **Korrektur:** `EXTRA_SUPPLICANT_ERROR` ist in der Doku/den API-Bindings als veraltet markiert; benannt ist nur `ERROR_AUTHENTICATING` — `ERROR_ASSOCIATING` aus der Vorversion ist nicht belegt. Vollständige Disconnect-ReasonCodes sind über öffentliche APIs nicht verfügbar; `NetworkCallback.onLost` gibt keinen ReasonCode mit. Dokumentierte Lücke; der `SupplicantState`-Wechsel (DISCONNECTED → AUTHENTICATING) wird dennoch als Ereignis erfasst.
+**Implemented (`backend-linux`):** `AUTHENTICATE`/`ASSOCIATE`/`CONNECT`/`ROAM`/`DISCONNECT`/`DEAUTHENTICATE`/`DISASSOCIATE`/`PORT_AUTHORIZED`/`NOTIFY_CQM` from group `mlme`, filtered to the selected interface. The reason code for deauth/disassoc is read from the frame (bytes 24–25, little-endian); "sent by the AP" ⇔ sender MAC = BSSID. A switch to another AP counts as a **roam** if the client was still associated or left at most 5 s earlier (then carrying the reason for leaving), otherwise as a fresh connection.
 
-#### B3 · Korrelation um Ereignisse
+**Roam duration stays empty (`None`) on Linux for now — on purpose.** The kernel events end with the association; the 4-way handshake follows over control-port frames and is visible as `PORT_AUTHORIZED` only on drivers with handshake offload. A "duration" measured this way would be only the association phase and would wrongly trigger the FT heuristic (E, <100 ms). Instead the association phase appears as a text event ("Assoziationsphase 30 ms (ohne 4-Way-Handshake)" = "association phase 30 ms (without 4-way handshake)"). A duration including the handshake is only provided by the `wpa_supplicant` control socket (`CTRL-EVENT-CONNECTED`) — roadmap.
 
-**Was:** Für jedes Roaming-`DiagEvent` ein Fenster (Default 10 s vor dem Ereignis) mit Delta der Zähler und letztem RSSI.
+**Scan/connection:** `GET_SCAN` (dump of the kernel cache; does not trigger a scan), IEs from `INFORMATION_ELEMENTS` (most recently received frame, beacon *or* probe response), fallback `BEACON_IES`. Entries without a dBm value (0–100 scale only) are omitted instead of converted. Connection signal: last frame → moving average → scan entry. Retries/beacon loss: station counters, **cumulative since association** (they drop to 0 on roam). DNS: `/etc/resolv.conf`; if it points only to the local stub (127.0.0.53), the upstream servers from `/run/systemd/resolve/resolv.conf` are used — per-interface DNS is therefore not covered. DHCP lease and WPAD: see A3; proxy: "not measurable".
 
-**Warum:** Einzelzähler sind wertlos; erst die Korrelation zeigt Ursachenmuster.
+**First hardware check (recommended, not yet done):** Run `sudo iw event -t` alongside the tool and compare the event sequence while roaming; check `iw dev <if> scan dump` and `iw dev <if> station dump` against the Scan tab and signal/rate/retries. Particularly open: whether subscribing to `mlme` works without root (otherwise `PermissionDenied` ⇒ polling fallback, roam without reason) and which of the two event families (SoftMAC/FullMAC) the respective device delivers.
 
-**Alle Plattformen:** `Correlator` in `core`, plattformneutral, mit synthetischen Ereignissen getestet.
+**Android:** `ConnectivityManager.NetworkCallback` **plus** `WifiManager` broadcasts (`SUPPLICANT_STATE_CHANGED_ACTION`, `NETWORK_STATE_CHANGED_ACTION`). These must be registered **at runtime** (since API 26, manifest registrations for implicit broadcasts are not allowed). `connectivity_plus` and the like deliver no reason codes; our own JNI binding is required. Check the deprecation status of the individual broadcast constants per target API.
 
-#### B4 · Anomalie- und Baseline-Erkennung
+#### A2 · Passive Wi-Fi scan
 
-**Was:** Gleitender Median über das Baseline-Fenster (Default 5 min); Abweichung über konfigurierbarer Schwelle erzeugt eine Anomalie.
+**What:** Regular evaluation of the scan results **already collected by the operating system**, without triggering scans ourselves.
 
-**Umgesetzt:** Roam-Dauer > 3 × Median (mindestens 300 ms) und RSSI-Einbruch ≥ 15 dB gegenüber Median. **Offen:** RTT, Loss, Retries-Rate (setzt echte Quellen voraus).
+**Why:** Basis for channel utilization, neighborhood analysis, capability detection — and an active scan would distort exactly the roaming behavior under investigation (core statement of NetHawk).
 
-**Warum:** „Fehler“ ist ohne Referenz nicht definierbar.
+**Clarification:** "Passive" here means *we trigger nothing*. The data read comes from the OS scans that run anyway, which in turn may contain active probe requests. Moreover the cache is **stale**: the age per entry must be shown (Linux `NL80211_BSS_SEEN_MS_AGO`, Windows `WLAN_BSS_ENTRY` timestamp) and entries that are too old hidden *(new)*.
+
+**Windows:** `WlanGetNetworkBssList` — returns `WLAN_BSS_ENTRY` including the raw IE payload (`ulIeOffset`/`ulIeSize`). `WlanScan` is **not** called.
+
+**Linux:** `NL80211_CMD_GET_SCAN` (dump of the cache, preferred) via Netlink; `iw dev <iface> scan dump` as fallback (parse the output). A `TRIGGER_SCAN` (requires `CAP_NET_ADMIN`) is never sent.
+
+**Android:** `WifiManager.getScanResults()` returns the results most recently collected by the system. `startScan()` is throttled (foreground: 4 scans / 2 min) and active; it is therefore reachable only through an explicitly labeled button "Scan anstoßen (aktiv)" ("trigger scan (active)"), **off** by default. The limits are not circumvented.
+
+#### A3 · Connection and network details
+
+**What:** SSID, BSSID, IPv4/v6, gateway, DNS, MAC, subnet, DHCP server and lease times, proxy/WPAD, channel, band, Wi-Fi standard (up to Wi-Fi 7, Wi-Fi 8 provided for), Rx/Tx **link** rates as a current snapshot.
+
+**Why:** Basic context for every event. Link rates (PHY) are not throughput (see C1) and are labeled separately.
+
+**Windows:** `WlanQueryInterface` (`wlan_intf_opcode_current_connection`), `GetAdaptersAddresses`; proxy/WPAD from the WinHTTP/WinINET configuration.
+
+**Linux:** `netdev` crate (adapter data), `/etc/resolv.conf` or `resolvectl`; signal/rate from `NL80211_CMD_GET_STATION`/`iw dev <iface> link`.
+
+**Linux — DHCP lease (implemented, `crates/backend-linux/src/dhcp.rs`):** The kernel has no API for it; the lease lives in the DHCP client. Sources in this order, first match wins: (1) systemd-networkd `/run/systemd/netif/leases/<ifindex>`, (2) NetworkManager via `nmcli -t device show <if>` (`DHCP4.OPTION[…]`; also delivers DHCP option 252 = WPAD), (3) ISC `dhclient` lease files. A lease is used only if its address equals the address currently configured on the interface (protection against stale files). If nothing matches (static configuration, `dhcpcd`, `udhcpc`, unreadable files), *DHCP*, *DHCP server* and the lease times stay "not measurable" — "static" is never claimed. networkd's file carries no timestamps: "obtained" is the file's modification time and "expires" is that plus `LIFETIME`; if that lies in the past while the address is still configured, the lease has been renewed and the expiry is shown as "not measurable" rather than as a wrong time. The result is cached for 20 s because the lookup may start `nmcli` (2 s timeout). The lease formats are private to their clients, so the parsers are tolerant. **Not verified against real NetworkManager/networkd installations.**
+
+**Proxy and WPAD (three-valued):** `NetworkDetails.proxy`/`wpad` are `Option<Option<String>>` — outer `None` = not measurable, `Some(None)` = measured, none configured, `Some(Some(url))` = configured. On Linux, proxy is always "not measurable"; WPAD is shown only if DHCP option 252 was seen — "none" is never claimed because DNS-based discovery (`wpad.<domain>`) is not checked. In the UI, hovering over the "WPAD" label explains the protocol (tooltip).
+
+**Android:** `WifiInfo` for RSSI, frequency, link Rx/Tx rate and PHY standard (version-dependent); IP/gateway/subnet/DNS from `LinkProperties`. **Without location permission (and without enabled location services) Android returns placeholders** (`<unknown ssid>`, `02:00:00:00:00:00`); the UI must show this as "permission missing" instead of as a value.
 
 ---
 
-### C — Passive Performance-Messung
+### B — Fault measurement (error counters & causes)
 
-#### C1 · Durchsatz aus kumulativen Byte-Zählern
+#### B1 · Link-layer error counters
 
-**Was:** `rx_bytes`/`tx_bytes` zu zwei Zeitpunkten → Bit/s. Nur Differenzbildung, kein eigener Traffic.
+**What:** `rx_errors`, `tx_errors`, `rx_dropped`, `tx_dropped`, `retries`, `beacon_loss` as cumulative counters, with delta calculation per poll interval.
 
-**Warum:** Tatsächlich erlebter Durchsatz statt Link-Layer-Rate.
+**Why:** Without these counters, a "fault" is only "the link was gone" — the cause stays invisible.
+
+**Note (new):** The radio counters (`retries`, `beacon_loss`) are **per association** and are reset on roam or reconnect. Delta calculation must tolerate counter resets (in code: `saturating_sub` ⇒ 0 instead of underflow; a reset must not be counted as "0 retries" when the source changes — open).
+
+**Windows:** `GetIfTable2` (`MIB_IF_ROW2.InErrors/OutErrors/InDiscards/OutDiscards`). Retries can only be derived from the WLAN event log.
+
+**Linux:** `/sys/class/net/<iface>/statistics/{rx_errors,tx_errors,rx_dropped,tx_dropped}`. **Correction:** Retries and beacon losses come reliably from nl80211 station info (`NL80211_CMD_GET_STATION`: `tx retries`, `tx failed`, `beacon loss`; on the command line `iw dev <iface> station dump`). `/proc/net/wireless` (fields `retry`, `missed beacon`) is a Wireless Extensions relic and is not populated by many nl80211 drivers — fallback only.
+
+**Android:** **Limited.** `TrafficStats.getUidRxBytes/getUidTxBytes` return app throughput, `getTotalRxBytes/getTotalTxBytes` device-wide sums over all interfaces; there are no interface errors. `WifiInfo` exposes no error counters. `NetworkStatsManager` (with `PACKAGE_USAGE_STATS`) allows aggregated byte counting but no error rates. List as a documented gap.
+
+#### B2 · Disconnect and roam causes
+
+**What:** Reason code and source BSSID for every disconnect/roam, where available.
+
+**Why:** "Roam" is not a cause; "roam due to weak signal, triggered by AP BTM" is one.
+
+**Important (new):** Reason codes from **different number spaces are not comparable.** Windows `WLAN_REASON_CODE` is a Microsoft enum; the IEEE 802.11 reason code (e.g. 15 = 4-way handshake timeout) is something else. The model therefore carries `ReasonDomain { Ieee80211, WindowsWlan, AndroidSupplicant }`; CSV: `reason_domain` + `reason_value`.
+
+**Windows:** Reason code directly in the WLAN-AutoConfig event.
+
+**Linux:** `NL80211_ATTR_REASON_CODE` (DEAUTHENTICATE/DISASSOCIATE/DISCONNECT) and `wpa_supplicant` event `CTRL-EVENT-DISCONNECTED reason=`; `locally_generated` distinguishes "client disconnected" from "AP disconnected".
+
+**Android:** **Largely unavailable.** **Correction:** `EXTRA_SUPPLICANT_ERROR` is marked deprecated in the documentation/API bindings; only `ERROR_AUTHENTICATING` is named — `ERROR_ASSOCIATING` from the previous version is not documented. Complete disconnect reason codes are not available through public APIs; `NetworkCallback.onLost` carries no reason code. Documented gap; the `SupplicantState` change (DISCONNECTED → AUTHENTICATING) is still captured as an event.
+
+#### B3 · Correlation around events
+
+**What:** For every roaming `DiagEvent`, a window (default 10 s before the event) with the counter delta and the last RSSI.
+
+**Why:** Individual counters are worthless; only correlation reveals cause patterns.
+
+**All platforms:** `Correlator` in `core`, platform-neutral, tested with synthetic events.
+
+#### B4 · Anomaly and baseline detection
+
+**What:** Moving median over the baseline window (default 5 min); a deviation above a configurable threshold produces an anomaly.
+
+**Implemented:** Roam duration > 3 × median (at least 300 ms) and RSSI drop ≥ 15 dB relative to the median. **Open:** RTT, loss, retry rate (requires real sources).
+
+**Why:** "Fault" cannot be defined without a reference.
+
+---
+
+### C — Passive performance measurement
+
+#### C1 · Throughput from cumulative byte counters
+
+**What:** `rx_bytes`/`tx_bytes` at two points in time → bit/s. Differencing only, no traffic of our own.
+
+**Why:** Throughput actually experienced instead of the link-layer rate.
 
 **Windows:** `GetIfTable2` (`InOctets`, `OutOctets`). **Linux:** `/sys/class/net/<iface>/statistics/{rx_bytes,tx_bytes}`.
 
-**Android:** `TrafficStats` — app- bzw. geräteweit, nicht interface-bezogen; als Näherung kennzeichnen (nur aussagekräftig, wenn Mobilfunk inaktiv ist).
+**Android:** `TrafficStats` — app-wide or device-wide, not per interface; label as an approximation (meaningful only when cellular is inactive).
 
-#### C2 · TCP-RTT und Retransmits aus echten Flows
+#### C2 · TCP RTT and retransmits from real flows
 
-**Was:** RTT (Median) und Retransmit-Rate aus aktiven TCP-Verbindungen.
+**What:** RTT (median) and retransmit rate from active TCP connections.
 
-**Warum:** Einzige echte Latenz-Metrik, ohne selbst Traffic zu erzeugen.
+**Why:** The only real latency metric that generates no traffic of its own.
 
-**Interpretationshinweis (neu):** Die RTT einer Verbindung enthält den Weg bis zum **Gegenüber** (oft im Internet), nicht nur die WLAN-Strecke. Für eine WLAN-Aussage Flows zum Gateway/ins LAN bevorzugen und den Median über viele Flows bilden.
+**Interpretation note (new):** The RTT of a connection includes the path to the **peer** (often on the internet), not only the Wi-Fi hop. For a Wi-Fi statement, prefer flows to the gateway/on the LAN and take the median over many flows.
 
-**Windows:** `GetPerTcpConnectionEStats` mit `TcpConnectionEstatsPath` (`SmoothedRtt` in `TCP_ESTATS_PATH_ROD_v0`). **Korrektur:** Das Aktivieren der Statistik je Verbindung (`SetPerTcpConnectionEStats`) erfordert Administratorrechte. Retransmits global: `GetTcpStatisticsEx2` → Feld `dwRetransSegs` (Vorversion: `dwRetransmittedSegments`, existiert nicht).
+**Windows:** `GetPerTcpConnectionEStats` with `TcpConnectionEstatsPath` (`SmoothedRtt` in `TCP_ESTATS_PATH_ROD_v0`). **Correction:** Enabling the statistic per connection (`SetPerTcpConnectionEStats`) requires administrator rights. Global retransmits: `GetTcpStatisticsEx2` → field `dwRetransSegs` (previous version: `dwRetransmittedSegments`, which does not exist).
 
-**Linux:** `netlink sock_diag` mit `tcp_info` (bevorzugt) oder `ss -tin` (`rtt`, `retrans`).
+**Linux:** `netlink sock_diag` with `tcp_info` (preferred) or `ss -tin` (`rtt`, `retrans`).
 
-**Android:** **Nicht öffentlich verfügbar.** Dokumentierte Lücke. Ersatz: Online-Check liefert RTT (D1), aber als **aktive** Metrik getrennt ausweisen.
+**Android:** **Not publicly available.** Documented gap. Substitute: the online check provides RTT (D1), but must be presented separately as an **active** metric.
 
-#### C3 · DNS-Latenz aus tatsächlichen Resolver-Aufrufen
+#### C3 · DNS latency from actual resolver calls
 
-**Was:** Median/Max der DNS-Auflösungszeit aus echten Anfragen.
+**What:** Median/max of DNS resolution time from real queries.
 
-**Warum:** DNS ist häufigste Ursache für „WLAN fühlt sich langsam an“.
+**Why:** DNS is the most common cause of "Wi-Fi feels slow".
 
-**Windows:** `Microsoft-Windows-DNS-Client/Operational` — Events 3006 (Query gestartet) und 3008 (Query abgeschlossen). **Korrektur:** Die Events enthalten keine fertige Latenz; sie ist aus der Zeitstempel-Differenz zusammengehöriger Events zu berechnen. Der Kanal ist standardmäßig deaktiviert und muss aktiviert werden (Administratorrecht) (prüfen).
+**Windows:** `Microsoft-Windows-DNS-Client/Operational` — events 3006 (query started) and 3008 (query completed). **Correction:** The events contain no ready-made latency; it must be computed from the timestamp difference of related events. The channel is disabled by default and must be enabled (administrator right) (verify).
 
-**Linux:** **Korrektur (prüfen):** `systemd-resolved` liefert über D-Bus/`resolvectl statistics` nach bisherigem Kenntnisstand Zähler (Transaktionen, Cache), **keine Latenzen**. Eine echte passive Messung bräuchte Paketmitschnitt auf Port 53 (`CAP_NET_RAW`); andernfalls „nicht messbar“ und DNS-Zeit nur über den aktiven Check (D1).
+**Linux:** **Correction (verify):** As far as currently known, `systemd-resolved` provides counters (transactions, cache) via D-Bus/`resolvectl statistics`, **no latencies**. A real passive measurement would need packet capture on port 53 (`CAP_NET_RAW`); otherwise "not measurable", with DNS time only via the active check (D1).
 
-**Android:** Nicht direkt; `ConnectivityManager`-Callbacks zeigen DNS-Ausfälle, aber keine Latenz. Als Lücke dokumentieren.
+**Android:** Not directly; `ConnectivityManager` callbacks show DNS failures but no latency. Document as a gap.
 
 ---
 
-### D — Aktive Prüfung (bewusst getrennt)
+### D — Active check (deliberately separate)
 
-#### D1 · HTTP-Online-Check
+#### D1 · HTTP online check
 
-**Was:** HTTP-Request gegen konfigurierbare URL (Default: `http://connectivitycheck.gstatic.com/generate_204`), strikt an den gewählten Adapter gebunden (A0).
+**What:** HTTP request against a configurable URL (default: `http://connectivitycheck.gstatic.com/generate_204`), strictly bound to the selected adapter (A0).
 
-**Auslöser (präzisiert):** (1) **automatisch nach jedem AP-Wechsel** — das ist das NetHawk-Kernverhalten und der Default; (2) manuell („Jetzt prüfen“); (3) optional periodisch (Default 5 s, nicht 500 ms). Die Vorversion kannte nur den periodischen Modus. Nach einem Roam ist mit Verzögerung durch DHCP/ARP im neuen Subnetz zu rechnen; ein einzelner Fehlschlag direkt nach dem Wechsel ist daher mit kurzer Wiederholung (z. B. bis 3 Versuche in 5 s) zu bestätigen, bevor der AP rot markiert wird (offen).
+**Triggers (clarified):** (1) **automatically after every AP change** — this is the core NetHawk behavior and the default; (2) manually ("Check now"); (3) optionally periodic (default 5 s, not 500 ms). The previous version knew only the periodic mode. After a roam, delays from DHCP/ARP in the new subnet are to be expected; a single failure right after the switch should therefore be confirmed with a short retry (e.g. up to 3 attempts within 5 s) before the AP is marked red (open).
 
-**Warum:** Beantwortet „komme ich gerade raus?“ und entlarvt „Black-Hole-APs“ (gutes Signal, aber kein VLAN/Gateway). Ist per Definition **nicht passiv** — deshalb eigene Achse.
+**Why:** Answers "can I get out right now?" and exposes "black-hole APs" (good signal but no VLAN/gateway). It is **not passive** by definition — hence a separate axis.
 
-**Ausgabe:** `ProbeOutcome`-Enum statt `bool`:
+**Output:** `ProbeOutcome` enum instead of `bool`:
 
 ```rust
 pub enum ProbeOutcome {
@@ -346,216 +355,218 @@ pub enum ProbeOutcome {
 }
 ```
 
-**Implementierung:** blockierender HTTP-Client im eigenen Thread (kein `tokio` im Kern). Eine Bindung an das Interface erfordert Zugriff auf den Socket (`socket2`/plattformspezifisch); ein High-Level-Client allein genügt nicht überall (A0). Die Wahl des Clients ist offen.
+**Implementation:** blocking HTTP client in its own thread (no `tokio` in the core). Binding to the interface requires access to the socket (`socket2`/platform-specific); a high-level client alone is not sufficient everywhere (A0). The choice of client is open.
 
-**UI-Anforderung:** Eigene Karte/Tab „Online-Check“ mit orangem Rahmen und Badge „AKTIV · erzeugt Traffic“, klar getrennt von der passiven Timeline. **Kein Eintrag im passiven CSV-Log;** `roaming_*.csv` verweist nur über `probe_id` auf `active_probes_*.csv`.
+**UI requirement:** Own card/tab "Online check" with an orange frame and the badge "ACTIVE · generates traffic", clearly separated from the passive timeline. **No entry in the passive CSV log;** `roaming_*.csv` refers to `active_probes_*.csv` only via `probe_id`.
 
-#### D2 · ICMP-Ping (optional, Erweiterung)
+#### D2 · ICMP ping (optional, extension)
 
-**Was:** Optional Ping zu konfigurierbarem Ziel. **Warum:** RTT ohne HTTP-Overhead; nützlich bei DNS-Verdacht.
+**What:** Optional ping to a configurable target. **Why:** RTT without HTTP overhead; useful when DNS is suspected.
 
-**Windows:** `IcmpSendEcho2`. **Linux:** ICMP-Datagram-Socket (ohne Root, wenn `net.ipv4.ping_group_range` es erlaubt), Raw-Socket oder `ping`-Subprozess. **Android:** Nur via `ping`-Subprozess (`Runtime.exec`); ICMP-Raw-Sockets benötigen Root.
+**Windows:** `IcmpSendEcho2`. **Linux:** ICMP datagram socket (without root, if `net.ipv4.ping_group_range` allows it), raw socket or `ping` subprocess. **Android:** Only via `ping` subprocess (`Runtime.exec`); ICMP raw sockets require root.
 
 ---
 
-### E — 802.11 k/v/r-Erkennung
+### E — 802.11 k/v/r detection
 
-#### E1 · Infrastruktur-Capabilities aus Beacon-IEs
+#### E1 · Infrastructure capabilities from beacon IEs
 
-**Was:** Pro BSSID: `supports_80211k`, `supports_80211v`, `supports_80211r` (mit Over-Air/Over-DS), abgeleitet aus Information Elements.
+**What:** Per BSSID: `supports_80211k`, `supports_80211v`, `supports_80211r` (with over-the-air/over-DS), derived from Information Elements.
 
-**Warum:** Passive, präzise Erkennung ohne eigene Assoziation; Grundlage für Roam-Qualitätsbewertung.
+**Why:** Passive, precise detection without associating ourselves; basis for roam quality assessment.
 
-**IE-Zuordnung (korrigiert):**
+**IE mapping (corrected):**
 
-| Feature | IE | Tag | Prüfung |
+| Feature | IE | Tag | Check |
 |---|---|---|---|
-| 802.11k | RM Enabled Capabilities | 70 | Oktett 0: Bit 1 = Neighbor Report, Bit 4/5 = Beacon Passive/Active |
-| 802.11v | Extended Capabilities | 127 | **Bit 19 = BSS Transition**, Bit 17 = WNM-Sleep-Mode |
-| 802.11r | Mobility Domain | 54 | Präsenz + FT-Policy (Bit 0 = FT over DS) **und** ein FT-AKM in der RSN-IE (Tag 48) |
-| 802.11r | MD IE in (Re)Assoc | — | **Nicht passiv** — nur aus Association-Frame |
+| 802.11k | RM Enabled Capabilities | 70 | Octet 0: bit 1 = Neighbor Report, bit 4/5 = Beacon Passive/Active |
+| 802.11v | Extended Capabilities | 127 | **Bit 19 = BSS Transition**, bit 17 = WNM-Sleep Mode |
+| 802.11r | Mobility Domain | 54 | Presence + FT policy (bit 0 = FT over DS) **and** an FT AKM in the RSN IE (tag 48) |
+| 802.11r | MD IE in (Re)Assoc | — | **Not passive** — only from the association frame |
 
-Korrekturen gegenüber der Vorversion: (1) **Bit 22 ist nicht WNM-Sleep** (das ist Bit 17; Bit 22 = Multiple BSSID). Wer Bit 22 als 802.11v wertet, meldet falsch positive Ergebnisse. (2) Das Mobility-Domain-IE allein genügt nicht für „802.11r unterstützt“ (u. a. „Adaptive 11r“); der AP muss einen FT-AKM (OUI 00-0F-AC, Typ 3/4/9/13/16/17/19/25) anbieten. (3) Bits jenseits der Elementlänge gelten laut Standard als 0 („nicht angeboten“), nicht als „unbekannt“.
+Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (that is bit 17; bit 22 = Multiple BSSID). Anyone who treats bit 22 as 802.11v reports false positives. (2) The Mobility Domain IE alone is not enough for "802.11r supported" (among others "Adaptive 11r"); the AP must offer an FT AKM (OUI 00-0F-AC, type 3/4/9/13/16/17/19/25). (3) Bits beyond the element length are 0 according to the standard ("not offered"), not "unknown".
 
-**Windows:** `WlanGetNetworkBssList` → `WLAN_BSS_ENTRY.ulIeOffset` / `ulIeSize` liefert rohe IE-Bytes. Parser (`core::ie_parser`) ist plattformneutral.
+**Windows:** `WlanGetNetworkBssList` → `WLAN_BSS_ENTRY.ulIeOffset` / `ulIeSize` provides raw IE bytes. The parser (`core::ie_parser`) is platform-neutral.
 
-**Linux:** `NL80211_CMD_GET_SCAN` liefert `NL80211_BSS_INFORMATION_ELEMENTS` (bzw. `BEACON_IES`) pro BSS. Derselbe Parser. `iw`-Subprozess nur als Fallback.
+**Linux:** `NL80211_CMD_GET_SCAN` provides `NL80211_BSS_INFORMATION_ELEMENTS` (or `BEACON_IES`) per BSS. Same parser. `iw` subprocess only as a fallback.
 
-**Android — Korrektur der Vorversion:** Ab **API 30** stellt `ScanResult.getInformationElements()` die Information Elements des Beacons als öffentliche API bereit (`ScanResult.InformationElement` mit `getId()`, `getIdExt()`, `getBytes()`). Damit ist direkte k/v/r-Auswertung **mit demselben Parser** möglich. Die Aussage „Nicht über öffentliche API verfügbar“ gilt nur noch für **API < 30** und für Geräte/Treiber, die eine **leere IE-Liste** liefern (herstellerabhängig — auf echten Geräten zu verifizieren). Nur in diesen Fällen: `NotMeasurable` und Rückfall auf E2. `ScanResult.capabilities` (Legacy-String), `getWifiStandard()` und `is80211mcResponder()` (Wi-Fi RTT, 802.11mc — **nicht** k/v/r) bleiben ungeeignet. Die Android-IE-Bytes enthalten ggf. nicht alle Elemente (z. B. fehlen je nach Gerät Teile des Beacons) — fehlendes IE ⇒ „nicht angeboten“ gilt hier nur, wenn die Liste nachweislich vollständig ist; im Zweifel `NotMeasurable` (offen, Gerätetest).
+**Android — correction of the previous version:** From **API 30**, `ScanResult.getInformationElements()` provides the beacon's Information Elements as a public API (`ScanResult.InformationElement` with `getId()`, `getIdExt()`, `getBytes()`). Direct k/v/r evaluation **with the same parser** is therefore possible. The statement "not available via public API" now holds only for **API < 30** and for devices/drivers that deliver an **empty IE list** (vendor-dependent — to be verified on real devices). Only in these cases: `NotMeasurable` and fallback to E2. `ScanResult.capabilities` (legacy string), `getWifiStandard()` and `is80211mcResponder()` (Wi-Fi RTT, 802.11mc — **not** k/v/r) remain unsuitable. The Android IE bytes may not contain all elements (e.g. depending on the device, parts of the beacon are missing) — "missing IE ⇒ not offered" applies here only if the list is demonstrably complete; when in doubt `NotMeasurable` (open, device test).
 
-#### E2 · Verhaltensbasierte Inferenz
+#### E2 · Behavioral inference
 
-**Was:** Aus beobachtetem Verhalten auf tatsächliche Nutzung von k/v/r schließen, wo direkte IE-Auswertung nicht möglich ist, und ergänzend dort, wo „unterstützt“ ≠ „wird genutzt“.
+**What:** Infer actual use of k/v/r from observed behavior where direct IE evaluation is impossible, and additionally where "supported" ≠ "used".
 
-**Warum:** Fallback für Android API < 30/leere IE-Liste; auf allen Plattformen ergänzend (Vorversion: „für Android die einzige legale Option“ — überholt durch E1).
+**Why:** Fallback for Android API < 30/empty IE list; supplementary on all platforms (previous version: "the only legal option for Android" — superseded by E1).
 
-**Wichtige Einschränkung:** Neighbor Report Requests (802.11k) und BTM Requests (802.11v) sind Management-Frames, die die öffentlichen OS-APIs **nicht** exponieren. Eine Inferenz auf k-/v-Nutzung ist aus Client-Sicht daher **nicht** belastbar möglich — außer dort, wo Treiber/Supplicant-Logs sie zufällig protokollieren.
+**Important limitation:** Neighbor Report Requests (802.11k) and BTM Requests (802.11v) are management frames that the public OS APIs do **not** expose. Inferring k/v *use* is therefore **not** reliably possible from the client side — except where driver/supplicant logs happen to record it.
 
-**Belastbare Heuristik (802.11r, timing-basiert, plattformübergreifend):** Roam-Dauer (Disconnect-/Roam-Event → neuer Connect) unter 100 ms ⇒ „vermutlich Fast Transition“; ab 200 ms ⇒ „vermutlich voller Handshake“; **100–199 ms bleibt bewusst unentschieden** (so im Code). Auswertung im `Correlator`, immer als **Inferenz** (`~FT`) gekennzeichnet. Grenzen: Event-Zeitstempel haben OS-abhängigen Jitter, und auch PMKSA-/Opportunistic-Key-Caching beschleunigt Roams ohne 802.11r.
+**Reliable heuristic (802.11r, timing-based, cross-platform):** Roam duration (disconnect/roam event → new connect) under 100 ms ⇒ "probably Fast Transition"; from 200 ms ⇒ "probably full handshake"; **100–199 ms deliberately stays undecided** (as in the code). Evaluated in the `Correlator`, always labeled as **inference** (`~FT`). Limits: event timestamps have OS-dependent jitter, and PMKSA/opportunistic key caching also speeds up roams without 802.11r.
 
-**Plattformspezifisch:** 802.11v nur Linux, opportunistisch (`wpa_supplicant`-Debug-Log „Received BSS Transition Management Request“ bei hohem Log-Level); 802.11k: keine belastbare passive Quelle → Lücke.
+**Platform-specific:** 802.11v only on Linux, opportunistic (`wpa_supplicant` debug log "Received BSS Transition Management Request" at high log level); 802.11k: no reliable passive source → gap.
 
-> **Kritischer Punkt des gesamten Projekts.** Die Erkenntnis, dass 802.11k/v-*Nutzung* clientseitig nicht belastbar passiv inferierbar ist, ist die Stelle, an der die meisten WLAN-Diagnose-Tools implizit zu viel versprechen. Klare Kennzeichnung als „nicht messbar“ statt Pseudo-Genauigkeit ist ein Positionierungsmerkmal und gilt für UI-Texte, CSV-Schemata und Dokumentation gleichermaßen (siehe 1.6).
+> **Critical point of the whole project.** The insight that 802.11k/v *use* cannot be reliably inferred passively from the client is where most Wi-Fi diagnostic tools implicitly promise too much. Clear labeling as "not measurable" instead of pseudo-precision is a positioning feature and applies equally to UI texts, CSV schemas and documentation (see 1.6).
 
-#### E3 · Client-Capability (Selbstauskunft)
+#### E3 · Client capability (self-report)
 
-**Was:** Was unterstützt das **eigene** Gerät? **Warum:** Infrastruktur-Support nützt nichts, wenn der Client nicht kann.
+**What:** What does the **own** device support? **Why:** Infrastructure support is useless if the client cannot do it.
 
-**Windows:** `netsh wlan show drivers` → Felder zu 802.11k/v/r parsen. **Achtung:** Die Ausgabe ist lokalisiert (deutsche Feldnamen) — locale-robust parsen oder `WlanGetInterfaceCapability` für PHY-Typen ergänzen; k/v/r selbst liefert diese API nicht.
+**Windows:** `netsh wlan show drivers` → parse fields for 802.11k/v/r. **Caution:** The output is localized (German field names) — parse in a locale-robust way or add `WlanGetInterfaceCapability` for PHY types; this API does not provide k/v/r itself.
 
-**Linux:** `iw phy` → „Supported extended features“ enthält Hinweise auf `RRM`, `BSS_TRANSITION`, `FT`. Zusätzlich wpa_supplicant-Build-Flag `CONFIG_IEEE80211R`. Treiber- und Supplicant-Capability getrennt ausweisen.
+**Linux:** `iw phy` → "Supported extended features" contains hints for `RRM`, `BSS_TRANSITION`, `FT`. Additionally the wpa_supplicant build flag `CONFIG_IEEE80211R`. Report driver and supplicant capability separately.
 
-**Android:** **Nur teilweise.** `WifiInfo.getWifiStandard()` (API 30+) gibt die PHY-Generation; `is80211mcResponder()` betrifft Wi-Fi RTT, **nicht** k/v/r. Keine öffentliche API für Client-k/v/r-Capability. Als Lücke dokumentieren.
-
----
-
-### F — Roaming-Analyse
-
-#### F1 · Roaming-Events mit vollem Kontext
-
-**Was:** `RoamingEvent` enthält: `reason`, `duration_ms`, `retries_before`, `rx_errors_before`, `beacon_loss_before`, `rssi_before`, `inferred_ft`, `probe_id`, `finding` (Befundtext). Jedes Zählerfeld ist `Option`.
-
-**Warum:** Ohne Kontext ist ein Roam nicht bewertbar.
-
-**Alle Plattformen:** `models.rs`/`correlator.rs`. Das Ergebnis der Post-Roam-Probe (Vorfeld `post_roam_probe`) wird nicht im Event gespeichert, sondern über `probe_id` referenziert (D1).
-
-#### F2 · Roam-Qualitätsbewertung
-
-**Was:** Pro Roam: Dauer, Ergebnis des ersten Online-Checks nach dem Roam (Timeline-Farbe: rot bei Fehlschlag), Anomalie falls Dauer über Baseline.
-
-**Warum:** „Roam hat stattgefunden“ ist keine Diagnose; „Roam dauerte 1,8 s und der erste Request scheiterte“ ist eine.
-
-**Alle Plattformen:** `core` + `Correlator`.
+**Android:** **Only partial.** `WifiInfo.getWifiStandard()` (API 30+) gives the PHY generation; `is80211mcResponder()` concerns Wi-Fi RTT, **not** k/v/r. No public API for client k/v/r capability. Document as a gap.
 
 ---
 
-### G — Persistenz
+### F — Roaming analysis
 
-#### G1 · CSV-Log
+#### F1 · Roaming events with full context
 
-**Was:** Separate CSVs für `connection`, `link_stats`, `roaming`, `events`, `anomalies` (passiv) und `active_probes` (aktiv, eigene Achse). Nicht messbare Werte = **leere Zelle**. Dateiname: `<tabelle>_<JJJJMMTT_HHMMSS>_<laufnr>.csv`.
+**What:** `RoamingEvent` contains: `reason`, `duration_ms`, `retries_before`, `rx_errors_before`, `beacon_loss_before`, `rssi_before`, `inferred_ft`, `probe_id`, `finding` (finding text). Every counter field is an `Option`.
 
-**Warum:** Getrennte Schemata erlauben gezielte Auswertung; Vermischung aktiver und passiver Daten wäre irreführend.
+**Why:** Without context a roam cannot be assessed.
 
-**Alle Plattformen:** `core::sink`. Desktop-Default: `wifi-wabbit-logs/` neben der Programmdatei (portabel, ohne Installation; überschreibbar per `WIFI_WABBIT_LOG_DIR`). Android: app-privates Verzeichnis (`internal_data_path`), ohne Zusatzberechtigung.
+**All platforms:** `models.rs`/`correlator.rs`. The result of the post-roam probe (former field `post_roam_probe`) is not stored in the event but referenced via `probe_id` (D1).
 
-#### G2 · Rotation & Retention
+#### F2 · Roam quality assessment
 
-**Was:** Größenbasierte Rotation (Default 10 MB/Datei), altersbasierte Löschung und **Gesamtgrenze**.
+**What:** Per roam: duration, result of the first online check after the roam (timeline color: red on failure), anomaly if the duration is above baseline.
 
-**Änderung:** Vorversion: 24 Monate. Bei 500-ms-Aufzeichnung entstehen grob 25–30 MB/Tag (≈ 20 GB in 24 Monaten) — für Desktop unhandlich, für Smartphones ungeeignet; zudem ist „BSSID + Zeitstempel“ auf Android faktisch eine Standortspur. Neue Defaults: **90 Tage** und **2 GB gesamt** (älteste zuerst; geöffnete Dateien bleiben). Beides konfigurierbar (UI-Einstellung offen).
+**Why:** "A roam happened" is not a diagnosis; "the roam took 1.8 s and the first request failed" is.
 
-**Alle Plattformen:** `core::sink`.
-
----
-
-### H — UI & Compliance
-
-#### H1 · Klare Trennung passiv/aktiv in der UI
-
-**Was:** Passive Timeline und aktiver Online-Check sind visuell und strukturell getrennt. Blau = passiv, Orange = aktiv; **zusätzlich Text-Badge** („PASSIV“, „AKTIV · erzeugt Traffic“), damit die Trennung nicht nur an der Farbe hängt.
-
-**Warum:** Sonst suggeriert das Tool eine Passivität, die es nicht hat.
-
-**Alle Plattformen:** identisch, ein Code (`wifi-wabbit-ui`). Breit: Dashboard + Seitenpanel; schmal: Tabs `Live / Roaming / Scan / Aktiv / Log`.
-
-#### H2 · Capability-Anzeige
-
-**Was:** Pro BSSID k/v/r-Chips mit vier Zuständen (1.6) und Tooltip („direkte IE-Auswertung“ bzw. „INFERENZ“ bzw. „nicht messbar auf dieser Plattform/mit diesen Daten“). Client-Capability (E3) separat.
-
-**Warum:** Macht die Diagnose handlungsleitend, ohne Messung und Vermutung zu vermischen.
-
-#### H3 · Android-Compliance
-
-**Was:** Keine Hidden-API-Nutzung/Reflection, keine Umgehung der Scan-Throttling-Limits, offizielle Permission-Deklaration, JNI nur für lesende Aufrufe öffentlicher APIs.
-
-**Warum:** Play-Policy „Device and Network Abuse“.
-
-**Berechtigungen (überarbeitet):** `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `INTERNET` (Online-Check), `ACCESS_FINE_LOCATION` und `NEARBY_WIFI_DEVICES`. Laut Android-Dokumentation bleibt `ACCESS_FINE_LOCATION` auch ab Android 13 für `getScanResults()`/`startScan()` erforderlich. **Das Flag `usesPermissionFlags="neverForLocation"` ist eine Zusicherung, aus Wi-Fi-Daten nie den Standort abzuleiten** — für ein Werkzeug, das BSSIDs anzeigt und protokolliert, ist das nicht ohne Weiteres zutreffend (Vorversion setzte es pauschal). Vor einem Play-Release klären; bis dahin nicht setzen.
-
-**Offen:** Langzeit-/Rundgang-Aufzeichnung im Hintergrund erfordert auf Android einen Foreground-Service (Hintergrundlimits); Typ und Berechtigungen zu prüfen.
-
-#### H4 · Portabilität und Größe *(neu)*
-
-**Was:** Desktop: eine einzelne ausführbare Datei, ohne Installation, ohne Pflicht-Konfiguration (wie NetHawk, auch vom USB-Stick). Das 1-MB-Ziel von NetHawk wird mit egui **nicht** erreicht; realistisch sind einige MB. Release-Profil: `opt-level="s"`, LTO, `strip`, `panic="abort"`, Renderer `glow` statt `wgpu`. Gemessen (Linux x86_64, Release): **ca. 5,9 MB**.
+**All platforms:** `core` + `Correlator`.
 
 ---
 
-## 3. Bekannte Lücken (explizit)
+### G — Persistence
 
-Diese Punkte sind mit öffentlichen APIs **nicht** (oder nicht belastbar) umsetzbar und werden im UI als „nicht messbar“ ausgewiesen:
+#### G1 · CSV log
 
-| Lücke | Plattform | Grund |
+**What:** Separate CSVs for `connection`, `link_stats`, `roaming`, `events`, `anomalies` (passive) and `active_probes` (active, separate axis). Values that are not measurable = **empty cell**. File name: `<table>_<YYYYMMDD_HHMMSS>_<seq>.csv`.
+
+**Why:** Separate schemas allow targeted analysis; mixing active and passive data would be misleading.
+
+**All platforms:** `core::sink`. Desktop default: `wifi-wabbit-logs/` next to the executable (portable, no installation; overridable via `WIFI_WABBIT_LOG_DIR`). Android: app-private directory (`internal_data_path`), no additional permission.
+
+#### G2 · Rotation & retention
+
+**What:** Size-based rotation (default 10 MB/file), age-based deletion and a **total cap**.
+
+**Change:** Previous version: 24 months. With 500 ms recording, roughly 25–30 MB/day accumulate (≈ 20 GB in 24 months) — unwieldy on desktop, unsuitable for smartphones; moreover "BSSID + timestamp" on Android is effectively a location trail. New defaults: **90 days** and **2 GB total** (oldest first; open files are kept). Both configurable (UI setting open).
+
+**All platforms:** `core::sink`.
+
+---
+
+### H — UI & compliance
+
+#### H1 · Clear passive/active separation in the UI
+
+**What:** The passive timeline and the active online check are separated visually and structurally. Blue = passive, orange = active; **plus a text badge** ("PASSIVE", "ACTIVE · generates traffic"), so the separation does not depend on color alone.
+
+**Why:** Otherwise the tool suggests a passivity it does not have.
+
+**All platforms:** identical, one code base (`wifi-wabbit-ui`). Wide: dashboard + side panel; narrow: tabs `Live / Roaming / Scan / Active / Log`.
+
+#### H2 · Capability display
+
+**What:** Per BSSID, k/v/r chips with four states (1.6) and a tooltip ("direct IE evaluation", "INFERENCE" or "not measurable on this platform/with this data"). Client capability (E3) separately.
+
+**Why:** Makes the diagnosis actionable without mixing measurement and conjecture.
+
+#### H3 · Android compliance
+
+**What:** No hidden-API use/reflection, no circumvention of scan-throttling limits, official permission declaration, JNI only for read calls to public APIs.
+
+**Why:** Play policy "Device and Network Abuse".
+
+**Permissions (revised):** `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `INTERNET` (online check), `ACCESS_FINE_LOCATION` and `NEARBY_WIFI_DEVICES`. According to the Android documentation, `ACCESS_FINE_LOCATION` remains required for `getScanResults()`/`startScan()` even from Android 13. **The flag `usesPermissionFlags="neverForLocation"` is an assurance never to derive location from Wi-Fi data** — for a tool that displays and logs BSSIDs this does not readily hold (the previous version set it across the board). Clarify before a Play release; until then, do not set it.
+
+**Open:** Long-term/walk-around recording in the background requires a foreground service on Android (background limits); type and permissions to be checked.
+
+#### H4 · Portability and size *(new)*
+
+**What:** Desktop: a single executable, no installation, no mandatory configuration (like NetHawk, also runnable from a USB stick). NetHawk's 1 MB goal is **not** reached with egui; a few MB is realistic. Release profile: `opt-level="s"`, LTO, `strip`, `panic="abort"`, renderer `glow` instead of `wgpu`. Measured (Linux x86_64, release): **about 5.9 MB**.
+
+---
+
+## 3. Known gaps (explicit)
+
+These points are **not** (or not reliably) achievable with public APIs and are shown in the UI as "not measurable":
+
+| Gap | Platform | Reason |
 |---|---|---|
-| Interface-Fehlerzähler | Android | `TrafficStats` app-/geräteweit; kein Interface-Zugriff |
-| TCP-RTT / Retransmits | Android | Kein öffentlicher Zugriff auf `tcp_info` |
-| DNS-Latenz | Android, Linux (prüfen) | Android: kein Event/keine Statistik; Linux: `resolved` liefert nach bisherigem Stand keine Latenzen |
-| 802.11k/v/r aus Beacon-IEs | Android **< API 30** oder leere IE-Liste | ab API 30 über `ScanResult.getInformationElements()` möglich (**Korrektur**) |
-| Client-Capability 802.11k/v/r | Android | `WifiInfo` unvollständig; `is80211mcResponder` ≠ k/v/r |
-| Disconnect-ReasonCodes | Android | `onLost` ohne Reason; `EXTRA_SUPPLICANT_ERROR` veraltet, nur `ERROR_AUTHENTICATING` benannt |
-| 802.11k-Nutzungsinferenz | alle | NR-Requests sind clientseitig nicht passiv beobachtbar |
-| 802.11v-Nutzungsinferenz (portabel) | Windows, Android | BTM-Requests nur in Linux-supplicant-Debug-Logs sichtbar |
-| Retries / Beacon-Loss | Windows | nur aus Event-Log ableitbar, keine Zähler |
-| Roam-Dauer (inkl. 4-Way-Handshake) | Linux (bis `wpa_supplicant`-Anbindung) | Kernel-Ereignisse enden vor dem Handshake; Dauer bleibt leer statt irreführend |
-| TCP-RTT / Retransmits | Linux (bis `sock_diag`) | noch nicht implementiert |
-| DHCP-Lease, Proxy, WPAD | Linux | von Netzwerkmanager/Distribution abhängig, noch nicht implementiert |
-| HTTPS-Prüfung | alle | kein TLS-Stack im Build; `https://` wird als „nicht implementiert“ gemeldet |
+| Interface error counters | Android | `TrafficStats` is app-/device-wide; no interface access |
+| TCP RTT / retransmits | Android | No public access to `tcp_info` |
+| DNS latency | Android, Linux (verify) | Android: no event/no statistic; Linux: as far as currently known `resolved` provides no latencies |
+| 802.11k/v/r from beacon IEs | Android **< API 30** or empty IE list | possible from API 30 via `ScanResult.getInformationElements()` (**correction**) |
+| Client capability 802.11k/v/r | Android | `WifiInfo` incomplete; `is80211mcResponder` ≠ k/v/r |
+| Disconnect reason codes | Android | `onLost` without reason; `EXTRA_SUPPLICANT_ERROR` deprecated, only `ERROR_AUTHENTICATING` named |
+| 802.11k use inference | all | NR requests are not passively observable from the client |
+| 802.11v use inference (portable) | Windows, Android | BTM requests visible only in Linux supplicant debug logs |
+| Retries / beacon loss | Windows | derivable only from the event log, no counters |
+| Roam duration (incl. 4-way handshake) | Linux (until `wpa_supplicant` integration) | Kernel events end before the handshake; duration stays empty instead of misleading |
+| TCP RTT / retransmits | Linux (until `sock_diag`) | not yet implemented |
+| DHCP lease, DHCP server, lease times | Linux | only systemd-networkd, NetworkManager (`nmcli`) and ISC dhclient are read; static configuration, `dhcpcd`, `udhcpc` and unreadable files stay "not measurable" |
+| Proxy; WPAD without DHCP option 252 | Linux | proxy not implemented; DNS-based WPAD discovery is not checked |
+| HTTPS check | all | no TLS stack in the build; `https://` is reported as "not implemented" |
 
-Für die Android-Lücken gilt: **verhaltensbasierte Inferenz (E2)** als dokumentierter Ersatz, klar als Inferenz gekennzeichnet — nicht als Messung.
+For the Android gaps: **behavioral inference (E2)** serves as a documented substitute, clearly labeled as inference — not as measurement.
 
 ---
 
 ## 4. Roadmap
 
-Erledigt: 1 (Refactor `core`), 4 (Correlator + Sink), 5 (Desktop-UI), 2 (Linux-Backend, ohne Hardware-Test), Android-Einstieg typgeprüft.
+Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backend, without hardware test), Android entry point type-checked.
 
-1. ~~**Refactor `core`:** Traits, `DiagEvent`, `LinkStats`, `PerformanceSample`, `NetworkCapabilities`, `ProbeOutcome`.~~ ✔
-2. **Linux zuerst (Backend):** ~~`nl80211`-EventSource (SoftMAC- *und* FullMAC-Events, CQM), `/sys`-Stats, `GET_STATION`-Zähler, `GET_SCAN` + `ie_parser`~~ ✔ (ohne Hardware-Test). Offen: Hardware-Prüfung, `wpa_supplicant`-Control-Socket (handshake-inklusive Roam-Dauer), `sock_diag`, DHCP-Lease.
-3. **Windows (Backend):** `EvtSubscribe` (WLAN-AutoConfig), `GetIfTable2`, `WlanGetNetworkBssList` + gemeinsamer IE-Parser, `GetPerTcpConnectionEStats` (Admin).
-4. ~~**Correlator + Sink:** Fensterbildung, Baseline, CSV-Rotation.~~ ✔ (weitere Anomalie-Metriken offen)
-5. ~~**UI:** Dashboard, Tabs, Capability-Chips, Anomalie-Ansicht.~~ ✔ (gegen Simulation)
-6. **Echter `ActiveProbe`:** Linux ✔ (HTTP, Adapterbindung). Offen: TLS, Windows (`IP_UNICAST_IF`), Android (`Network.bindSocket`), Wiederholungslogik (D1).
-7. **Android-Backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`; Laufzeit-Broadcasts; Inferenz-Heuristik; APK-Build und Gerätetest.
-8. **Compliance-Review:** Manifest (H3), Foreground-Service, keine Hidden-APIs.
-
----
-
-## 5. Einstiegshinweise zur Umsetzung
-
-Die Reihenfolge der Roadmap ist nicht beliebig. Drei Einstiegspunkte waren besonders ergiebig:
-
-1. **`core::ie_parser` zuerst** (erledigt, getestet). Der Parser ist plattformneutral und wird von Windows, Linux **und** Android (API 30+) geteilt. Einmal sauber gebaut, ist E1 fast geschenkt — der einzige Unterschied bleibt die Beschaffung der rohen IE-Bytes. Ein Fehler hier pflanzt sich auf alle Plattformen fort (siehe Korrektur Bit 17/22 in E1); der Parser hat deshalb Tests mit Gegenfällen (Bit 22 ≠ 11v, MDE ohne FT-AKM, abgeschnittene IEs).
-
-2. **Linux-`EventSource` als Referenzimplementierung.** Netlink gibt Roam, Disconnect und ReasonCode in einer Qualität, an die Windows und Android nicht heranreichen. Wer das `DiagEvent`-Schema gegen die reichhaltigste Quelle entwirft, hat auf den ärmeren Plattformen nur noch das Mapping-Problem. Dabei beachten: Je nach Treibertyp kommen unterschiedliche nl80211-Events (A1).
-
-3. **`Correlator` früh mit Dummy-Events testen** (erledigt). Das `backend-sim` speist denselben Trait-Vertrag mit einem Roaming-Szenario (inkl. Black-Hole-AP, Ausreißer-Roams, Disconnects) und einem Android-Profil, das Lücken liefert. So lassen sich Fensterbreite, Schwellen und die „nicht messbar“-Darstellung ohne Hardware prüfen; **die Schwellen sind noch nicht an realen Daten kalibriert.**
+1. ~~**Refactor `core`:** traits, `DiagEvent`, `LinkStats`, `PerformanceSample`, `NetworkCapabilities`, `ProbeOutcome`.~~ ✔
+2. **Linux first (backend):** ~~`nl80211` EventSource (SoftMAC *and* FullMAC events, CQM), `/sys` stats, `GET_STATION` counters, `GET_SCAN` + `ie_parser`~~ ✔ (without hardware test). Open: hardware check, `wpa_supplicant` control socket (roam duration including handshake), `sock_diag`. DHCP lease ✔ (systemd-networkd, NetworkManager, dhclient; no test on real installations).
+3. **Windows (backend):** `EvtSubscribe` (WLAN-AutoConfig), `GetIfTable2`, `WlanGetNetworkBssList` + shared IE parser, `GetPerTcpConnectionEStats` (admin).
+4. ~~**Correlator + sink:** windowing, baseline, CSV rotation.~~ ✔ (further anomaly metrics open)
+5. ~~**UI:** dashboard, tabs, capability chips, anomaly view.~~ ✔ (against simulation)
+6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Open: TLS, Windows (`IP_UNICAST_IF`), Android (`Network.bindSocket`), retry logic (D1).
+7. **Android backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`; runtime broadcasts; inference heuristic; APK build and device test.
+8. **Compliance review:** manifest (H3), foreground service, no hidden APIs.
+9. **UI localization:** the UI is English only and its strings are hard-coded; move UI texts, log messages and finding texts to a translation layer to add further languages (e.g. German).
 
 ---
 
-## 6. Bauen, Starten, Prüfen
+## 5. Notes on getting started with the implementation
+
+The order of the roadmap is not arbitrary. Three entry points were particularly productive:
+
+1. **`core::ie_parser` first** (done, tested). The parser is platform-neutral and shared by Windows, Linux **and** Android (API 30+). Once built cleanly, E1 comes almost for free — the only difference remains how the raw IE bytes are obtained. A bug here propagates to all platforms (see the bit 17/22 correction in E1); the parser therefore has tests with counter-cases (bit 22 ≠ 11v, MDE without FT AKM, truncated IEs).
+
+2. **Linux `EventSource` as the reference implementation.** Netlink delivers roam, disconnect and reason code at a quality Windows and Android do not match. Whoever designs the `DiagEvent` schema against the richest source is left with only the mapping problem on the poorer platforms. Note: depending on the driver type, different nl80211 events arrive (A1).
+
+3. **Test the `Correlator` early with dummy events** (done). `backend-sim` feeds the same trait contract with a roaming scenario (including a black-hole AP, outlier roams, disconnects) and an Android profile that delivers gaps. This allows window width, thresholds and the "not measurable" presentation to be checked without hardware; **the thresholds are not yet calibrated on real data.**
+
+---
+
+## 6. Building, running, checking
 
 ```bash
-# Tests: core (IE-Parser, Correlator, Sink) und backend-linux (Netlink, nl80211, Probe)
+# Tests: core (IE parser, correlator, sink) and backend-linux (Netlink, nl80211, probe, DHCP)
 cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux
 
-# Desktop starten: Linux = echtes nl80211-Backend, sonst Simulation
+# Start the desktop app: Linux = real nl80211 backend, otherwise simulation
 cargo run -p wifi-wabbit
-cargo run -p wifi-wabbit -- --sim                # Simulation (Desktop-Profil)
-cargo run -p wifi-wabbit -- --android-profile    # Simulation mit Android-Lücken („nicht messbar“)
+cargo run -p wifi-wabbit -- --sim                # simulation (desktop profile)
+cargo run -p wifi-wabbit -- --android-profile    # simulation with Android gaps ("not measurable")
 
-# Release (klein)
+# Release (small)
 cargo build --release -p wifi-wabbit
 
-# Typprüfung für die anderen Ziele (ohne Linker/NDK)
+# Type check for the other targets (without linker/NDK)
 cargo check -p wifi-wabbit --target x86_64-pc-windows-gnu
 cargo check -p wifi-wabbit-android --target aarch64-linux-android
 ```
 
-Linux-Abhängigkeiten zur Laufzeit: X11 oder Wayland sowie OpenGL (Mesa genügt). Android-APK: Metadaten (`[package.metadata.android]`) liegen in `apps/android/Cargo.toml`; siehe 6.1. Ein APK-Build wurde **nicht** getestet.
+Linux runtime dependencies: X11 or Wayland plus OpenGL (Mesa is enough). Android APK: the metadata (`[package.metadata.android]`) is in `apps/android/Cargo.toml`; see 6.1. An APK build has **not** been tested.
 
-### 6.1 Entwicklung mit RustRover auf Manjaro (inkl. APK)
+### 6.1 Development with RustRover on Manjaro (incl. APK)
 
-**Pakete (offizielle Repos):**
+**Packages (official repositories):**
 
 ```bash
 sudo pacman -S --needed base-devel git rustup jdk17-openjdk android-tools iw \
@@ -564,52 +575,63 @@ rustup default stable
 cargo install cargo-apk2
 ```
 
-* `rustup` – RustRover nutzt die rustup-Toolchain; `rust-toolchain.toml` im Projekt holt die Android-Targets (`aarch64-linux-android`, `x86_64-linux-android`) beim ersten Aufruf automatisch. Das wirkt nur in diesem Projektordner.
-* `jdk17-openjdk` – `sdkmanager` und `keytool` (Signatur). Bei mehreren JDKs wählt das Skript `java-17-openjdk`, wenn `JAVA_HOME` nicht gesetzt ist.
-* `android-tools` – `adb` für `run` auf einem USB-Gerät.
-* `iw` – nur für die Hardware-Prüfung des Linux-Backends (A1).
-* `libxkbcommon … libglvnd` – Laufzeitbibliotheken der egui-Oberfläche; auf einem Manjaro-Desktop meist schon vorhanden.
+* `rustup` – RustRover uses the rustup toolchain; `rust-toolchain.toml` in the project fetches the Android targets (`aarch64-linux-android`, `x86_64-linux-android`) automatically on first use. This only takes effect in this project folder.
+* `jdk17-openjdk` – `sdkmanager` and `keytool` (signing). With several JDKs, the script picks `java-17-openjdk` if `JAVA_HOME` is not set.
+* `android-tools` – `adb` for `run` on a USB device.
+* `iw` – only for the hardware check of the Linux backend (A1).
+* `libxkbcommon … libglvnd` – runtime libraries of the egui interface; usually already present on a Manjaro desktop.
 
-**AUR:** `yay -S android-sdk-cmdline-tools-latest` (liefert `sdkmanager`). RustRover selbst: JetBrains Toolbox oder AUR-Paket `rustrover`.
+**AUR:** `yay -S android-sdk-cmdline-tools-latest` (provides `sdkmanager`). RustRover itself: JetBrains Toolbox or the AUR package `rustrover`.
 
-**Android-SDK einrichten:** `scripts/build-apk.sh setup` installiert nach `~/Android/Sdk` (kein Root nötig): `platform-tools`, `platforms;android-35`, `build-tools;35.0.0`, `ndk;27.3.13750724`. `sdkmanager` fragt die Android-SDK-Lizenzen selbst ab – die Bestätigung bleibt bei Ihnen. Mit `scripts/build-apk.sh doctor` lässt sich jederzeit prüfen, was fehlt.
+**Setting up the Android SDK:** `scripts/build-apk.sh setup` installs into `~/Android/Sdk` (no root needed): `platform-tools`, `platforms;android-35`, `build-tools;35.0.0`, `ndk;27.3.13750724`. `sdkmanager` asks for the Android SDK licenses itself — the confirmation stays with you. `scripts/build-apk.sh doctor` shows at any time what is missing.
 
-**APK bauen:** `scripts/build-apk.sh debug` (Debug-Signatur `~/.android/debug.keystore`, wird bei Bedarf erzeugt) oder `release` (eigener Keystore, Befehl in der Skript-Kopfzeile; **Keystore nie einchecken** – `.gitignore` schließt `*.jks`, `*.keystore`, `*.apk` aus). `run` installiert auf ein per USB-Debugging verbundenes Gerät und startet die App. Die APK liegt unter `target/<profil>/apk/`.
+**Building the APK:** `scripts/build-apk.sh debug` (debug signature `~/.android/debug.keystore`, generated if needed) or `release` (your own keystore, command in the script header; **never commit the keystore** — `.gitignore` excludes `*.jks`, `*.keystore`, `*.apk`). `run` installs onto a device connected via USB debugging and starts the app. The APK is located under `target/<profile>/apk/`.
 
-**Werkzeugwahl:** `cargo-apk` (rust-mobile) ist laut seiner docs.rs-Seite zugunsten von `xbuild` als veraltet markiert (letzte Version 0.10.0, 2023); `cargo-apk2` ist ein weiterentwickelter Fork mit gleichem Metadatenformat (`[package.metadata.android]`). Es ist ein **Drittanbieter-Werkzeug** – vor dem Einsatz in einer Firmenumgebung prüfen. Alternative `xbuild` wurde nicht ausprobiert.
+**Tool choice:** According to its docs.rs page, `cargo-apk` (rust-mobile) is marked deprecated in favor of `xbuild` (last version 0.10.0, 2023); `cargo-apk2` is a further-developed fork with the same metadata format (`[package.metadata.android]`). It is a **third-party tool** — review it before using it in a corporate environment. The alternative `xbuild` has not been tried.
 
-**RustRover:** Ordner `wifi-wabbit` öffnen, Cargo-Workspace importieren. Die gemeinsamen Run-Konfigurationen liegen in `.run/` (Desktop echt/Simulation/Android-Profil, Tests, Clippy, Android doctor/setup/debug/run/release). Die Android-Konfigurationen sind Shell-Script-Konfigurationen und laufen im Terminal-Tab. Aus dem Startmenü gestartet erbt RustRover **nicht** die Variablen aus `~/.bashrc`; das Skript erkennt `ANDROID_HOME`, `JAVA_HOME` und `ANDROID_NDK_ROOT` daher selbst (überschreibbar).
+**RustRover:** Open the `wifi-wabbit` folder, import the Cargo workspace. The shared run configurations are in `.run/` (desktop real/simulation/Android profile, tests, clippy, Android doctor/setup/debug/run/release). The Android configurations are shell-script configurations and run in the terminal tab. When started from the start menu, RustRover does **not** inherit the variables from `~/.bashrc`; the script therefore detects `ANDROID_HOME`, `JAVA_HOME` and `ANDROID_NDK_ROOT` itself (overridable).
 
-**Prüfstand:** Getestet sind nur Skriptlogik (`doctor` gegen leere und nachgebaute SDK-Ordner, NDK-Auswahl) und dass `cargo-apk2` die Android-Metadaten dieses Workspaces liest und ohne SDK mit klarer Meldung abbricht. **Nicht** getestet: `setup`, ein echter APK-Build, Installation auf einem Gerät und das Laden der `.run`-Dateien in RustRover. Die Android-App enthält bisher nur die Simulation (Android-Profil), kein JNI-Backend.
+**Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover. The Android app so far contains only the simulation (Android profile), no JNI backend.
 
-Stand der Prüfung: `cargo test` für `core` (18) und `backend-linux` (40) grün; Desktop-Binary unter Xvfb gestartet und per Screenshot geprüft (breit: Dashboard; schmal 400 px: Tabs, Android-Profil mit „nicht messbar“; Linux-Backend in einer Umgebung ohne cfg80211: Fehlermeldung „nl80211 nicht verfügbar“ im Log). **Kein Lauf mit echter WLAN-Hardware.** `SO_BINDTODEVICE` ohne Root braucht Kernel ≥ 5.7, sonst `CAP_NET_RAW`. Release-Binary Linux x86_64: ca. 5,9 MB.
+Verification status overall: `cargo test` for `core` (18) and `backend-linux` (51) green; desktop binary started under Xvfb and checked by screenshot (wide: dashboard; narrow 400 px: tabs, Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log; wide layout re-checked after the English UI change). **No run with real Wi-Fi hardware.** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
 
 ---
 
-## 7. Zusammenfassung der Korrekturen an der Vorversion
+## 7. Summary of corrections to the previous version
 
-| Stelle | Vorversion | Korrektur |
+| Place | Previous version | Correction |
 |---|---|---|
-| Android-UI | Flutter + `flutter_rust_bridge` | egui über NativeActivity, ein UI-Code für alle Plattformen |
-| Traits | `async_trait` + `tokio` | synchron, Threads + `mpsc` |
-| E1 IE-Tabelle | WNM-Sleep = Bit 22 | WNM-Sleep = Bit 17, Bit 22 = Multiple BSSID |
-| E1 802.11r | MDE genügt | MDE **und** FT-AKM in der RSN-IE |
-| E1 Android | k/v/r nicht über öffentliche API | ab API 30 `ScanResult.getInformationElements()`; Lücke nur API < 30/leere Liste |
-| E2 Android | „einzige legale Option“ | Fallback für API < 30/leere Liste |
-| A1 Linux | `CONNECT`/`DISCONNECT`/`ROAM`/`DEL_STATION` | je nach Treiber `AUTHENTICATE`/`ASSOCIATE`/`DEAUTHENTICATE`/`DISASSOCIATE` (SoftMAC) bzw. `CONNECT`/`ROAM` (FullMAC); `DEL_STATION` irrelevant; Beacon-Loss via CQM: `NOTIFY_CQM` → `ATTR_CQM` → Flag `ATTR_CQM_BEACON_LOSS_EVENT` (Zwischenfassung nannte fälschlich `NL80211_CQM_BEACON_LOSS_EVENT`) |
-| B1 Linux | Retries/Beacon-Miss aus `/proc/net/wireless` | nl80211-Stationsinfo (`tx retries`, `tx failed`, `beacon loss`) |
-| B2 Android | `ERROR_AUTHENTICATING`, `ERROR_ASSOCIATING` | nur `ERROR_AUTHENTICATING` benannt, `EXTRA_SUPPLICANT_ERROR` veraltet |
-| B2 allgemein | Reason-Codes implizit vergleichbar | Zahlenräume getrennt (`ReasonDomain`) |
-| C2 Windows | `dwRetransmittedSegments` | `dwRetransSegs`; EStats-Aktivierung braucht Admin |
-| C3 Windows | Events enthalten Latenz | Latenz = Zeitstempel-Differenz 3006→3008; Kanal standardmäßig aus (prüfen) |
-| C3 Linux | `resolved`-Statistik liefert Latenz | nach bisherigem Stand nur Zähler (prüfen) |
-| D1 | nur periodisch (5 s) | Default: automatisch nach jedem AP-Wechsel (NetHawk), manuell, optional periodisch |
-| B3 | „±10 s“-Fenster | 10 s **vor** dem Ereignis; Nachlauf über `probe_id` |
-| G2 | 24 Monate Retention | 90 Tage + 2 GB Gesamtgrenze |
-| H3 | `neverForLocation` pauschal | nicht setzen, bis geklärt; `ACCESS_FINE_LOCATION` bleibt nötig |
-| A2 | „ohne Probe-Requests“ | „ohne selbst zu scannen“; Daten stammen aus OS-Scans, Alter anzeigen |
-| neu | — | A0 Adapterbindung, H4 Portabilität/Größe, Nicht-messbar-Prinzip (1.6), Statustabelle (0), Abschnitt 6 |
+| Android UI | Flutter + `flutter_rust_bridge` | egui via NativeActivity, one UI code base for all platforms |
+| Traits | `async_trait` + `tokio` | synchronous, threads + `mpsc` |
+| E1 IE table | WNM-Sleep = bit 22 | WNM-Sleep = bit 17, bit 22 = Multiple BSSID |
+| E1 802.11r | MDE suffices | MDE **and** FT AKM in the RSN IE |
+| E1 Android | k/v/r not via public API | from API 30 `ScanResult.getInformationElements()`; gap only for API < 30/empty list |
+| E2 Android | "only legal option" | fallback for API < 30/empty list |
+| A1 Linux | `CONNECT`/`DISCONNECT`/`ROAM`/`DEL_STATION` | depending on driver `AUTHENTICATE`/`ASSOCIATE`/`DEAUTHENTICATE`/`DISASSOCIATE` (SoftMAC) or `CONNECT`/`ROAM` (FullMAC); `DEL_STATION` irrelevant; beacon loss via CQM: `NOTIFY_CQM` → `ATTR_CQM` → flag `ATTR_CQM_BEACON_LOSS_EVENT` (interim version wrongly named `NL80211_CQM_BEACON_LOSS_EVENT`) |
+| B1 Linux | retries/beacon miss from `/proc/net/wireless` | nl80211 station info (`tx retries`, `tx failed`, `beacon loss`) |
+| B2 Android | `ERROR_AUTHENTICATING`, `ERROR_ASSOCIATING` | only `ERROR_AUTHENTICATING` named, `EXTRA_SUPPLICANT_ERROR` deprecated |
+| B2 general | reason codes implicitly comparable | number spaces separated (`ReasonDomain`) |
+| C2 Windows | `dwRetransmittedSegments` | `dwRetransSegs`; enabling EStats needs admin |
+| C3 Windows | events contain latency | latency = timestamp difference 3006→3008; channel off by default (verify) |
+| C3 Linux | `resolved` statistics provide latency | as far as currently known counters only (verify) |
+| D1 | periodic only (5 s) | default: automatically after every AP change (NetHawk), manual, optionally periodic |
+| B3 | "±10 s" window | 10 s **before** the event; trailing values via `probe_id` |
+| G2 | 24 months retention | 90 days + 2 GB total cap |
+| H3 | `neverForLocation` across the board | do not set until clarified; `ACCESS_FINE_LOCATION` remains required |
+| A2 | "without probe requests" | "without scanning ourselves"; data comes from OS scans, show age |
+| new | — | A0 adapter binding, H4 portability/size, "not measurable" principle (1.6), status table (0), section 6 |
 
 ---
 
-*Dieses Dokument ist die verbindliche Grundlage für die Umsetzung. Änderungen an Anforderungen erfolgen hier, nicht im Code.*
+## 8. Changelog
+
+| Version | Changes |
+|---|---|
+| 0.3.0 | **Fix:** the Linux online check resolved no hostname at all (DNS error every time) — regression test added. **New:** DHCP, DHCP server and lease times on Linux (networkd / NetworkManager / dhclient); WPAD tooltip; proxy/WPAD are now three-valued (no more "none" where nothing was measured). **UI, log messages and finding texts are now English.** |
+| 0.2.2 | Documentation and code comments in English; German README kept as `README-de.md` |
+| 0.2.1 | RustRover project (`.run/`, `rust-toolchain.toml`), `scripts/build-apk.sh` for the APK |
+| 0.2.0 | Linux backend: nl80211 (own Generic Netlink layer), sysfs/proc, HTTP probe |
+
+---
+
+*This document is the binding basis for the implementation. Changes to requirements are made here, not in the code.*

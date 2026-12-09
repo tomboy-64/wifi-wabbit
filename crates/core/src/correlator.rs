@@ -1,7 +1,7 @@
-//! Korrelation: aus „BSSID hat gewechselt“ wird ein diagnostizierbarer Befund.
+//! Correlation: turns "the BSSID changed" into a diagnosable finding.
 //!
-//! Rein funktional und ohne Plattform-/UI-Abhängigkeit → lässt sich mit
-//! synthetischen Ereignissen testen, bevor echte Quellen existieren.
+//! Purely functional and free of platform/UI dependencies → can be tested
+//! with synthetic events before real sources exist.
 
 use std::collections::VecDeque;
 
@@ -18,10 +18,10 @@ pub struct RoamingEvent {
     pub rx_errors_before: Option<u64>,
     pub beacon_loss_before: Option<u64>,
     pub rssi_before: Option<i16>,
-    /// **Inferenz**, keine Messung: Roam < 100 ms ⇒ vermutlich Fast Transition,
-    /// ≥ 200 ms ⇒ vermutlich voller Handshake, dazwischen unentschieden.
+    /// **Inference**, not a measurement: roam < 100 ms ⇒ probably Fast Transition,
+    /// ≥ 200 ms ⇒ probably a full handshake, undecided in between.
     pub inferred_ft: Option<bool>,
-    /// Verweis auf die aktive Prüfung (eigene Achse, eigene CSV).
+    /// Reference to the active check (separate axis, separate CSV).
     pub probe_id: Option<u64>,
     pub finding: String,
 }
@@ -36,15 +36,15 @@ pub struct Anomaly {
 }
 
 pub struct CorrelatorConfig {
-    /// Fensterbreite vor dem Ereignis (Default 10 s).
+    /// Window width before the event (default 10 s).
     pub window_ms: i64,
-    /// Baseline-Fenster (Default 5 min).
+    /// Baseline window (default 5 min).
     pub baseline_ms: i64,
-    /// Roam-Dauer-Anomalie: > Faktor × Median.
+    /// Roam duration anomaly: > factor × median.
     pub roam_duration_factor: f64,
-    /// Untergrenze, damit 20 ms vs. 70 ms keine Anomalie ist.
+    /// Lower bound, so that 20 ms vs. 70 ms is not an anomaly.
     pub roam_duration_min_ms: f64,
-    /// RSSI-Einbruch gegenüber Median (dB).
+    /// RSSI drop relative to the median (dB).
     pub rssi_drop_db: f64,
 }
 
@@ -77,7 +77,7 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
 }
 
 fn delta(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    Some(b?.saturating_sub(a?)) // Zähler-Reset ⇒ 0 statt Unterlauf
+    Some(b?.saturating_sub(a?)) // counter reset ⇒ 0 instead of underflow
 }
 
 impl Correlator {
@@ -111,14 +111,14 @@ impl Correlator {
         self.trim(ts);
     }
 
-    /// Median-RSSI über das Baseline-Fenster.
+    /// Median RSSI over the baseline window.
     pub fn rssi_baseline(&self) -> Option<f64> {
         median(self.rssi.iter().map(|(_, r)| *r as f64).collect())
     }
 
-    /// Erzeugt das angereicherte Roaming-Ereignis. Muss **vor** `on_sample`
-    /// des Zeitpunkts nach dem Roam aufgerufen werden, damit die Deltas nur
-    /// die Zeit *vor* dem Wechsel abdecken.
+    /// Creates the enriched roaming event. Must be called **before** `on_sample`
+    /// for the point in time after the roam, so that the deltas cover only
+    /// the time *before* the switch.
     pub fn on_roam(
         &mut self,
         ts: TimestampMs,
@@ -150,12 +150,12 @@ impl Correlator {
         let inferred_ft = duration_ms.and_then(|ms| match ms {
             0..100 => Some(true),
             200.. => Some(false),
-            _ => None, // 100–199 ms: bewusst unentschieden
+            _ => None, // 100–199 ms: deliberately undecided
         });
 
         let finding = Self::finding_text(retries, rx_err, beacon, rssi_before, duration_ms);
 
-        // Anomalien (B4) – vor dem Aufnehmen der aktuellen Dauer prüfen.
+        // Anomalies (B4) – check before recording the current duration.
         let mut anomalies = Vec::new();
         if let Some(ms) = duration_ms {
             let hist: Vec<f64> = self.roam_durations.iter().map(|(_, d)| *d as f64).collect();
@@ -167,7 +167,7 @@ impl Correlator {
                         metric: "roam_duration_ms",
                         value: ms as f64,
                         baseline: med,
-                        text: format!("Roam dauerte {ms} ms (Median {med:.0} ms)"),
+                        text: format!("Roam took {ms} ms (median {med:.0} ms)"),
                     });
                 }
             }
@@ -180,7 +180,7 @@ impl Correlator {
                     metric: "rssi_dbm",
                     value: r as f64,
                     baseline: base,
-                    text: format!("RSSI vor Roam {r} dBm, Median {base:.0} dBm"),
+                    text: format!("RSSI before roam {r} dBm, median {base:.0} dBm"),
                 });
             }
         }
@@ -213,26 +213,26 @@ impl Correlator {
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(r) = retries {
-            parts.push(format!("{r} Retries"));
+            parts.push(format!("{r} retries"));
         }
         if let Some(e) = rx_err {
             parts.push(format!("{e} rx_errors"));
         }
         let mut s = if parts.is_empty() {
-            "Wechsel ohne verfügbare Zählerdaten".to_string()
+            "Roam without counter data available".to_string()
         } else {
-            format!("Wechsel nach {}", parts.join(" und "))
+            format!("Roam preceded by {}", parts.join(" and "))
         };
         match beacon {
-            Some(0) => s.push_str(", kein Beacon-Loss davor"),
-            Some(n) => s.push_str(&format!(", {n}× Beacon-Loss davor")),
+            Some(0) => s.push_str(", no beacon loss before"),
+            Some(n) => s.push_str(&format!(", {n}× beacon loss before")),
             None => {}
         }
         if let Some(r) = rssi {
             s.push_str(&format!(", RSSI {r} dBm"));
         }
         if let Some(d) = dur {
-            s.push_str(&format!(", Dauer {d} ms"));
+            s.push_str(&format!(", duration {d} ms"));
         }
         s
     }
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn deltas_nur_im_fenster() {
         let mut c = Correlator::new(CorrelatorConfig::default());
-        c.on_sample(0, Some(-60), stats(100, 10, 0)); // außerhalb ±10 s
+        c.on_sample(0, Some(-60), stats(100, 10, 0)); // outside ±10 s
         c.on_sample(20_000, Some(-70), stats(110, 10, 0));
         c.on_sample(29_000, Some(-78), stats(114, 12, 0));
         let (ev, _) = c.on_roam(30_000, A, B, None, Some(80));
@@ -265,19 +265,19 @@ mod tests {
         assert_eq!(ev.rx_errors_before, Some(2));
         assert_eq!(ev.beacon_loss_before, Some(0));
         assert_eq!(ev.rssi_before, Some(-78));
-        assert!(ev.finding.contains("4 Retries und 2 rx_errors"));
-        assert!(ev.finding.contains("kein Beacon-Loss"));
+        assert!(ev.finding.contains("4 retries and 2 rx_errors"));
+        assert!(ev.finding.contains("no beacon loss"));
     }
 
     #[test]
     fn fehlende_zaehler_bleiben_none() {
         let mut c = Correlator::new(CorrelatorConfig::default());
-        c.on_sample(1_000, Some(-60), LinkStats::default()); // Android-ähnlich
+        c.on_sample(1_000, Some(-60), LinkStats::default()); // Android-like
         c.on_sample(9_000, Some(-61), LinkStats::default());
         let (ev, _) = c.on_roam(10_000, A, B, None, Some(500));
         assert_eq!(ev.retries_before, None);
         assert_eq!(ev.beacon_loss_before, None);
-        assert!(ev.finding.starts_with("Wechsel ohne verfügbare Zählerdaten"));
+        assert!(ev.finding.starts_with("Roam without counter data available"));
     }
 
     #[test]

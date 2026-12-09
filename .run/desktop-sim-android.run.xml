@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="Desktop (Simulation, Android-Profil)" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+  <configuration default="false" name="Desktop (simulation, Android profile)" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
     <option name="command" value="run -p wifi-wabbit -- --android-profile" />
     <option name="workingDirectory" value="file://$PROJECT_DIR$" />
     <option name="channel" value="DEFAULT" />

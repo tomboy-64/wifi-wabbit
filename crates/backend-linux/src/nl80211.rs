@@ -1,7 +1,7 @@
-//! nl80211-Konstanten, Parser und Ereignis-Decoder (reine Funktionen auf
-//! Bytes – ohne Socket testbar).
+//! nl80211 constants, parsers and event decoder (pure functions on
+//! bytes – testable without a socket).
 //!
-//! Alle Zahlen sind gegen `linux/nl80211.h` (Kernel 6.18) geprüft.
+//! All numbers are verified against `linux/nl80211.h` (kernel 6.18).
 
 use wifi_wabbit_core::events::DiagEvent;
 use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_ssid, parse_standard};
@@ -10,10 +10,10 @@ use wifi_wabbit_core::models::*;
 use crate::netlink::{Attr, attrs, find};
 
 pub const FAMILY: &str = "nl80211";
-/// Multicast-Gruppe für CONNECT/ROAM/DISCONNECT/AUTHENTICATE/ASSOCIATE/CQM.
+/// Multicast group for CONNECT/ROAM/DISCONNECT/AUTHENTICATE/ASSOCIATE/CQM.
 pub const GROUP_MLME: &str = "mlme";
 
-// Kommandos
+// Commands
 pub const CMD_GET_INTERFACE: u8 = 5;
 pub const CMD_GET_STATION: u8 = 17;
 pub const CMD_GET_SCAN: u8 = 32;
@@ -27,7 +27,7 @@ pub const CMD_DISCONNECT: u8 = 48;
 pub const CMD_NOTIFY_CQM: u8 = 64;
 pub const CMD_PORT_AUTHORIZED: u8 = 125;
 
-// Attribute (top level)
+// Attributes (top level)
 pub const ATTR_WIPHY: u16 = 1;
 pub const ATTR_IFINDEX: u16 = 3;
 pub const ATTR_IFNAME: u16 = 4;
@@ -71,7 +71,7 @@ const STA_RX_BITRATE: u16 = 14;
 const STA_BEACON_LOSS: u16 = 18;
 const STA_RX_BYTES64: u16 = 23;
 const STA_TX_BYTES64: u16 = 24;
-// NL80211_STA_INFO_TX_RETRIES etc. sind kumulativ seit Assoziation.
+// NL80211_STA_INFO_TX_RETRIES etc. are cumulative since association.
 
 // NL80211_RATE_INFO_*
 const RATE_BITRATE: u16 = 1;
@@ -85,7 +85,7 @@ pub struct Iface {
     pub name: String,
     pub iftype: u32,
     pub mac: Option<[u8; 6]>,
-    /// SSID laut Kernel (nur wenn verbunden).
+    /// SSID according to the kernel (only when connected).
     pub ssid: Option<String>,
 }
 
@@ -105,8 +105,8 @@ pub fn parse_iface(a: &[u8]) -> Option<Iface> {
 pub struct Bss {
     pub bssid: [u8; 6],
     pub freq_mhz: u32,
-    /// `SIGNAL_MBM` / 100. `None`, wenn der Treiber nur die
-    /// einheitenlose 0–100-Skala liefert (siehe `signal_unspec`).
+    /// `SIGNAL_MBM` / 100. `None` if the driver delivers only the
+    /// unit-less 0–100 scale (see `signal_unspec`).
     pub signal_dbm: Option<i16>,
     pub signal_unspec: Option<u8>,
     pub status: Option<u32>,
@@ -120,10 +120,10 @@ impl Bss {
         self.status == Some(BSS_STATUS_ASSOCIATED)
     }
 
-    /// IEs für den Parser. `INFORMATION_ELEMENTS` stammt vom zuletzt
-    /// empfangenen Frame (Beacon **oder** Probe-Response); `BEACON_IES` nur,
-    /// wenn beides vorliegt und es sich unterscheidet. Capability-IEs (RRM,
-    /// Ext.-Caps, MDE, RSN) sind in beiden enthalten – wir nehmen, was da ist.
+    /// IEs for the parser. `INFORMATION_ELEMENTS` comes from the most recently
+    /// received frame (beacon **or** probe response); `BEACON_IES` only
+    /// if both exist and differ. Capability IEs (RRM,
+    /// Ext. Caps, MDE, RSN) are contained in both – we take what is there.
     pub fn best_ies(&self) -> &[u8] {
         if self.ies.is_empty() { &self.beacon_ies } else { &self.ies }
     }
@@ -132,8 +132,8 @@ impl Bss {
         parse_ssid(self.best_ies())
     }
 
-    /// `None`, wenn keine dBm-Angabe existiert. Eine 0–100-Skala wird **nicht**
-    /// in dBm umgerechnet – das wäre eine erfundene Messung.
+    /// `None` if no dBm value exists. A 0–100 scale is **not**
+    /// converted to dBm – that would be an invented measurement.
     pub fn to_ap_entry(&self) -> Option<ApEntry> {
         let rssi = self.signal_dbm?;
         let band = Band::from_freq_mhz(self.freq_mhz);
@@ -151,7 +151,7 @@ impl Bss {
     }
 }
 
-/// Eine Antwortnachricht von `GET_SCAN` (ein BSS je Nachricht).
+/// One reply message of `GET_SCAN` (one BSS per message).
 pub fn parse_bss(a: &[u8]) -> Option<Bss> {
     let nested = find(a, ATTR_BSS)?;
     let n = nested.data;
@@ -185,7 +185,7 @@ pub struct Station {
 
 fn rate_mbps(a: Attr<'_>) -> Option<f32> {
     let r = a.nested().collect::<Vec<_>>();
-    // BITRATE32 (Einheit 100 kbit/s) ist genauer als das 16-bit-BITRATE.
+    // BITRATE32 (unit 100 kbit/s) is more precise than the 16-bit BITRATE.
     let v = r
         .iter()
         .find(|x| x.ty == RATE_BITRATE32)
@@ -219,7 +219,7 @@ pub fn parse_station(a: &[u8]) -> Option<Station> {
 // ───────────────────────── 802.11-Frames (Little-Endian!) ─────────────────────────
 
 /// Management-Frame: fc(2) dur(2) addr1(6) addr2(6) addr3(6) seq(2) …
-/// Gibt `(addr2 = Sender, addr3 = BSSID)` zurück.
+/// Returns `(addr2 = sender, addr3 = BSSID)`.
 pub fn frame_sa_bssid(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
     if f.len() < 24 {
         return None;
@@ -227,31 +227,31 @@ pub fn frame_sa_bssid(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
     Some((f[10..16].try_into().ok()?, f[16..22].try_into().ok()?))
 }
 
-/// Deauth/Disassoc-Body beginnt mit dem Reason Code (LE) bei Byte 24.
+/// Deauth/disassoc body starts with the reason code (LE) at byte 24.
 pub fn frame_reason(f: &[u8]) -> Option<u16> {
     Some(u16::from_le_bytes(f.get(24..26)?.try_into().ok()?))
 }
 
-/// (Re-)Association-Response: Capability(2) Status(2) AID(2) – Status bei 26.
+/// (Re-)association response: Capability(2) Status(2) AID(2) – status at 26.
 pub fn assoc_resp_status(f: &[u8]) -> Option<u16> {
     Some(u16::from_le_bytes(f.get(26..28)?.try_into().ok()?))
 }
 
 // ───────────────────────── Ereignis-Decoder ─────────────────────────
 
-/// Zeitfenster, in dem ein Wiederverbinden an einem *anderen* AP nach einem
-/// Verlassen als Roam (statt als frische Verbindung) gilt.
+/// Time window in which reconnecting to a *different* AP after leaving
+/// counts as a roam (instead of a fresh connection).
 const ROAM_GAP_MS: i64 = 5_000;
 
-/// Zustandsautomat: nl80211-MLME-Nachrichten ⇒ `DiagEvent`.
+/// State machine: nl80211 MLME messages ⇒ `DiagEvent`.
 ///
-/// **Roam-Dauer bleibt bewusst `None`.** Kernel-Ereignisse enden mit
-/// ASSOCIATE/CONNECT/ROAM; der 4-Way-Handshake läuft danach über die
-/// Control-Port-Frames und taucht (außer bei Handshake-Offload-Treibern,
-/// `PORT_AUTHORIZED`) nicht als Multicast-Ereignis auf. Eine so gemessene
-/// „Dauer“ wäre nur die Assoziationsphase und würde die FT-Heuristik
-/// (<100 ms = FT) des Korrelators in die Irre führen. Die Assoziationsphase
-/// wird stattdessen als `SupplicantState`-Text ausgegeben.
+/// **Roam duration deliberately stays `None`.** Kernel events end with
+/// ASSOCIATE/CONNECT/ROAM; the 4-way handshake follows over the
+/// control-port frames and does not appear as a multicast event (except on
+/// handshake-offload drivers, `PORT_AUTHORIZED`). A "duration" measured this
+/// way would be only the association phase and would mislead the correlator's
+/// FT heuristic (<100 ms = FT). The association phase is instead
+/// emitted as `SupplicantState` text.
 pub struct EventDecoder {
     ifindex: u32,
     assoc: Option<Bssid>,
@@ -270,7 +270,7 @@ impl EventDecoder {
         Self { ifindex, assoc: None, assoc_ts: None, ssid: String::new(), leave: None, auth: None }
     }
 
-    /// Ausgangszustand beim Abonnieren (aktuell assoziierter AP, falls einer).
+    /// Initial state on subscribing (currently associated AP, if any).
     pub fn seed(&mut self, bssid: Bssid, ssid: String) {
         self.assoc = Some(bssid);
         self.ssid = ssid;
@@ -282,7 +282,7 @@ impl EventDecoder {
             self.ssid = s;
         }
         if self.assoc == Some(new) {
-            return; // Re-Assoziation am selben AP: kein Roam
+            return; // re-association at the same AP: no roam
         }
         let recent = self.leave.filter(|(t, _, _)| ts - *t <= ROAM_GAP_MS);
         let from = self.assoc.or(recent.map(|(_, b, _)| b));
@@ -299,7 +299,7 @@ impl EventDecoder {
         if let Some(p) = phase {
             out.push(DiagEvent::SupplicantState {
                 ts,
-                state: format!("Assoziationsphase {p} ms (ohne 4-Way-Handshake)"),
+                state: format!("Association phase {p} ms (without 4-way handshake)"),
             });
         }
         self.assoc = Some(new);
@@ -315,11 +315,11 @@ impl EventDecoder {
         self.assoc_ts = None;
     }
 
-    /// Verarbeitet eine Nachricht der MLME-Gruppe. `ts` = Empfangszeit.
+    /// Processes a message of the MLME group. `ts` = receive time.
     pub fn feed(&mut self, ts: i64, cmd: u8, a: &[u8]) -> Vec<DiagEvent> {
         let mut out = Vec::new();
         if find(a, ATTR_IFINDEX).and_then(|x| x.u32()) != Some(self.ifindex) {
-            return out; // anderes Interface (die Gruppe ist systemweit)
+            return out; // other interface (the group is system-wide)
         }
         let mac = || find(a, ATTR_MAC).and_then(|x| x.mac()).map(Bssid);
         let frame = || find(a, ATTR_FRAME).map(|x| x.data);
@@ -329,7 +329,7 @@ impl EventDecoder {
                 if status != 0 {
                     out.push(DiagEvent::SupplicantState {
                         ts,
-                        state: format!("Verbindungsaufbau abgelehnt (802.11-Status {status})"),
+                        state: format!("Connection attempt rejected (802.11 status {status})"),
                     });
                 } else if let Some(b) = mac() {
                     let ssid = find(a, ATTR_REQ_IE).and_then(|x| parse_ssid(x.data));
@@ -358,7 +358,7 @@ impl EventDecoder {
                         self.auth = None;
                         out.push(DiagEvent::SupplicantState {
                             ts,
-                            state: format!("Assoziierung abgelehnt (802.11-Status {status})"),
+                            state: format!("Association rejected (802.11 status {status})"),
                         });
                     } else {
                         self.on_associated(ts, Bssid(b), None, &mut out);
@@ -380,15 +380,15 @@ impl EventDecoder {
             }
             CMD_PORT_AUTHORIZED => {
                 if mac().is_some() && mac() == self.assoc {
-                    let since = self.assoc_ts.map(|t| format!(" ({} ms nach Assoziation)", (ts - t).max(0)));
+                    let since = self.assoc_ts.map(|t| format!(" ({} ms after association)", (ts - t).max(0)));
                     out.push(DiagEvent::SupplicantState {
                         ts,
-                        state: format!("Port autorisiert{}", since.unwrap_or_default()),
+                        state: format!("Port authorized{}", since.unwrap_or_default()),
                     });
                 }
             }
             CMD_NOTIFY_CQM => {
-                // Verschachtelt: ATTR_CQM { CQM_BEACON_LOSS_EVENT (Flag) }
+                // Nested: ATTR_CQM { CQM_BEACON_LOSS_EVENT (flag) }
                 if let Some(c) = find(a, ATTR_CQM)
                     && attrs(c.data).any(|x| x.ty == CQM_BEACON_LOSS_EVENT)
                 {
@@ -439,17 +439,17 @@ mod tests {
         ies.extend(tlv(45, &[0; 26])); // HT
         ies.extend(tlv(191, &[0; 12])); // VHT
         ies.extend(tlv(70, &[0b10, 0, 0, 0, 0])); // RRM: Neighbor Report
-        ies.extend(tlv(127, &[0, 0, 0b0000_1000])); // Ext Caps: Bit 19 = BSS Transition
+        ies.extend(tlv(127, &[0, 0, 0b0000_1000])); // Ext Caps: bit 19 = BSS Transition
         let b = parse_bss(&bss_msg(AP1, 5500, Some(-6350), Some(1), &ies)).unwrap();
         assert!(b.is_associated());
         let e = b.to_ap_entry().unwrap();
         assert_eq!(e.ssid.as_deref(), Some("Corp"));
-        assert_eq!(e.rssi_dbm, -64); // -63,5 dBm gerundet (weg von 0)
+        assert_eq!(e.rssi_dbm, -64); // -63.5 dBm rounded (away from 0)
         assert_eq!((e.channel, e.band), (100, Band::Ghz5));
         assert_eq!(e.standard, WifiStandard::Wifi5);
         assert_eq!(e.caps.k, Feature::Supported);
         assert_eq!(e.caps.v, Feature::Supported);
-        // 802.11r: weder MDE noch FT-AKM in den IEs ⇒ "nicht angeboten", nicht "nicht messbar"
+        // 802.11r: neither MDE nor FT AKM in the IEs ⇒ "not offered", not "not measurable"
         assert_eq!(e.caps.r, Feature::NotSupported);
     }
 
@@ -495,10 +495,10 @@ mod tests {
         let mut info = Vec::new();
         put_attr(&mut info, STA_SIGNAL, &[(-61i8) as u8]);
         put_attr(&mut info, STA_SIGNAL_AVG, &[(-63i8) as u8]);
-        put_nested(&mut info, STA_TX_BITRATE, &rate(8667)); // 866,7 Mbit/s
+        put_nested(&mut info, STA_TX_BITRATE, &rate(8667)); // 866.7 Mbit/s
         put_nested(&mut info, STA_RX_BITRATE, &rate(1300));
         put_attr(&mut info, STA_RX_BYTES, &7u32.to_ne_bytes()); // 32-bit
-        put_attr(&mut info, STA_RX_BYTES64, &5_000_000_000u64.to_ne_bytes()); // gewinnt
+        put_attr(&mut info, STA_RX_BYTES64, &5_000_000_000u64.to_ne_bytes()); // wins
         put_attr(&mut info, STA_TX_BYTES64, &42u64.to_ne_bytes());
         put_u32(&mut info, STA_TX_RETRIES, 12);
         put_u32(&mut info, STA_BEACON_LOSS, 1);
@@ -596,7 +596,7 @@ mod tests {
             DiagEvent::SupplicantState { state, .. } => assert!(state.contains("30 ms"), "{state}"),
             e => panic!("{e:?}"),
         }
-        // Deauth des *alten* AP nach dem Roam darf nichts auslösen
+        // Deauth of the *old* AP after the roam must trigger nothing
         let da = ev(vec![(ATTR_FRAME, mgmt(AP1, AP1, &3u16.to_le_bytes()))]);
         assert!(d.feed(1_040, CMD_DEAUTHENTICATE, &da).is_empty());
     }
@@ -616,7 +616,7 @@ mod tests {
                 locally_generated: Some(false),
             }]
         );
-        // doppelte DISASSOC für denselben AP wird nicht noch einmal gemeldet
+        // duplicate DISASSOC for the same AP is not reported again
         let dis = ev(vec![(ATTR_FRAME, mgmt(AP1, AP1, &8u16.to_le_bytes()))]);
         assert!(d.feed(5_001, CMD_DISASSOCIATE, &dis).is_empty());
         let out = d.feed(5_400, CMD_ASSOCIATE, &ev(vec![(ATTR_FRAME, assoc_resp(0))]));
@@ -636,7 +636,7 @@ mod tests {
     fn lokales_deauth_wird_als_lokal_markiert() {
         let mut d = EventDecoder::new(IFX);
         d.seed(Bssid(AP1), String::new());
-        // Sender ≠ BSSID ⇒ vom Client gesendet
+        // sender ≠ BSSID ⇒ sent by the client
         let f = mgmt([0x0a; 6], AP1, &3u16.to_le_bytes());
         let out = d.feed(1, CMD_DEAUTHENTICATE, &ev(vec![(ATTR_FRAME, f)]));
         assert!(matches!(out[0], DiagEvent::Disconnect { locally_generated: Some(true), .. }));
@@ -646,7 +646,7 @@ mod tests {
     fn spaeter_neuer_ap_ist_frische_verbindung() {
         let mut d = EventDecoder::new(IFX);
         d.seed(Bssid(AP1), "Corp".into());
-        let dc = ev(vec![(ATTR_REASON_CODE, 3u16.to_ne_bytes().to_vec())]); // lokal: kein BY_AP-Flag
+        let dc = ev(vec![(ATTR_REASON_CODE, 3u16.to_ne_bytes().to_vec())]); // local: no BY_AP flag
         let out = d.feed(0, CMD_DISCONNECT, &dc);
         assert!(matches!(out[0], DiagEvent::Disconnect { locally_generated: Some(true), .. }));
         let mut req = Vec::new();
@@ -672,7 +672,7 @@ mod tests {
                 locally_generated: Some(false)
             }
         );
-        // Disconnect ohne bekannte Verbindung: nichts erfinden
+        // Disconnect without a known connection: invent nothing
         assert!(d.feed(10, CMD_DISCONNECT, &a).is_empty());
     }
 
@@ -698,7 +698,7 @@ mod tests {
         let mut a = ev(vec![]);
         put_nested(&mut a, ATTR_CQM, &cqm);
         assert_eq!(d.feed(3, CMD_NOTIFY_CQM, &a), vec![DiagEvent::BeaconLoss { ts: 3 }]);
-        // RSSI-Schwellen-Event (Attribut 3) ist kein Beacon-Loss
+        // RSSI threshold event (attribute 3) is not a beacon loss
         let mut other = Vec::new();
         put_u32(&mut other, 3, 1);
         let mut b = ev(vec![]);

@@ -1,6 +1,6 @@
-//! Eine App für alle Plattformen. Das Layout ist responsiv:
-//! * breit (Desktop, Tablet quer): NetHawk-artiges Dashboard mit Seitenpanel
-//! * schmal (Handy): Tabs  Live · Roaming · Scan · Aktiv · Log
+//! One app for all platforms. The layout is responsive:
+//! * wide (desktop, tablet landscape): NetHawk-style dashboard with side panel
+//! * narrow (phone): tabs  Live · Roaming · Scan · Active · Log
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ impl Tab {
         (Tab::Live, "Live"),
         (Tab::Roaming, "Roaming"),
         (Tab::Scan, "Scan"),
-        (Tab::Active, "Aktiv"),
+        (Tab::Active, "Active"),
         (Tab::Log, "Log"),
     ];
 }
@@ -63,14 +63,15 @@ impl WabbitApp {
         let cfg = self.with_settings(|s| s.clone());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("wifi-wabbit").strong().size(18.0).color(PASSIVE));
+            ui.label(theme::muted(concat!("v", env!("CARGO_PKG_VERSION"))).small());
 
-            // 2 · Adapter-Auswahl und -Isolierung
+            // 2 · Adapter selection and isolation
             let current = st
                 .adapters
                 .iter()
                 .find(|a| Some(&a.id) == cfg.adapter_id.as_ref())
                 .map(|a| a.name.clone())
-                .unwrap_or_else(|| "Adapter wählen".into());
+                .unwrap_or_else(|| "Select adapter".into());
             egui::ComboBox::from_id_salt("adapter").selected_text(current).width(if wide { 280.0 } else { 160.0 }).show_ui(ui, |ui| {
                 for a in &st.adapters {
                     let mut sel = cfg.adapter_id.clone();
@@ -80,11 +81,11 @@ impl WabbitApp {
                 }
             });
 
-            let rec_label = if cfg.recording { RichText::new("Stopp").color(BAD) } else { RichText::new("Aufzeichnen") };
+            let rec_label = if cfg.recording { RichText::new("Stop").color(BAD) } else { RichText::new("Record") };
             if ui.button(rec_label).clicked() {
                 self.with_settings(|s| s.recording = !s.recording);
             }
-            if wide && ui.button(if self.side_open { "Steckbrief ausblenden" } else { "Steckbrief einblenden" }).clicked() {
+            if wide && ui.button(if self.side_open { "Hide network profile" } else { "Show network profile" }).clicked() {
                 self.side_open = !self.side_open;
             }
             if st.simulated {
@@ -93,7 +94,7 @@ impl WabbitApp {
         });
     }
 
-    // ───────── breites Dashboard ─────────
+    // ───────── wide dashboard ─────────
     fn dashboard(&mut self, ui: &mut egui::Ui, st: &UiState) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             panels::timeline(ui, st);
@@ -119,7 +120,7 @@ impl WabbitApp {
         });
     }
 
-    // ───────── schmale Tab-Ansicht ─────────
+    // ───────── narrow tab view ─────────
     fn tabs(&mut self, ui: &mut egui::Ui, st: &UiState) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
             Tab::Live => {
@@ -143,7 +144,7 @@ impl WabbitApp {
             }
             Tab::Log => {
                 let rec = self.with_settings(|s| s.recording);
-                theme::card(ui, "Log & Aufzeichnung", None, |ui| {
+                theme::card(ui, "Log & recording", None, |ui| {
                     panels::recording_info(ui, st, rec);
                     ui.add_space(4.0);
                     panels::log(ui, st, 420.0);
@@ -170,7 +171,7 @@ impl eframe::App for WabbitApp {
             egui::Panel::bottom("log_panel").resizable(true).default_size(150.0).show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Log & Aufzeichnung").strong());
+                    ui.label(RichText::new("Log & recording").strong());
                     panels::recording_info(ui, &st, rec);
                 });
                 panels::log(ui, &st, f32::INFINITY);
@@ -201,7 +202,7 @@ impl eframe::App for WabbitApp {
             egui::CentralPanel::default().show(ui, |ui| self.tabs(ui, &st));
         }
 
-        // Sicherheitsnetz, falls der Worker langsamer tickt als erwartet.
+        // Safety net in case the worker ticks slower than expected.
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 }

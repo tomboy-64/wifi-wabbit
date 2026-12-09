@@ -1,13 +1,13 @@
-//! 802.11-Information-Element-Parser für k/v/r.
+//! 802.11 Information Element parser for k/v/r.
 //!
-//! Eingabe: rohe IE-Bytes (TLV-Folge) aus einem Beacon/Probe-Response –
+//! Input: raw IE bytes (TLV sequence) from a beacon/probe response –
 //! Windows `WLAN_BSS_ENTRY` (ulIeOffset/ulIeSize), Linux nl80211
 //! (`NL80211_BSS_INFORMATION_ELEMENTS` / `NL80211_BSS_BEACON_IES`),
-//! Android `ScanResult.getInformationElements()` (API 30+, auf einigen
-//! Geräten leer → dann `NotMeasurable`).
+//! Android `ScanResult.getInformationElements()` (API 30+, empty on some
+//! devices → then `NotMeasurable`).
 //!
-//! Das Ergebnis ist eine **Messung** (`Feature::Supported/NotSupported`),
-//! keine Schätzung.
+//! The result is a **measurement** (`Feature::Supported/NotSupported`),
+//! not an estimate.
 
 use crate::models::{Feature, NetworkCapabilities, WifiStandard};
 
@@ -22,12 +22,12 @@ const EXT_HE_CAPS: u8 = 35;
 const EXT_EHT_CAPS: u8 = 108;
 const EID_EXT_CAPS: u8 = 127;
 
-/// OUI 00-0F-AC, Suite-Typen mit Fast Transition (IEEE 802.11-2020, Tab. 9-190):
+/// OUI 00-0F-AC, suite types with Fast Transition (IEEE 802.11-2020, Table 9-190):
 /// 3 FT-802.1X, 4 FT-PSK, 9 FT-SAE, 13 FT-802.1X-SHA384, 16/17 FT-FILS,
 /// 19 FT-PSK-SHA384, 25 FT-SAE-EXT-KEY.
 const FT_AKM_TYPES: [u8; 8] = [3, 4, 9, 13, 16, 17, 19, 25];
 
-/// Iteriert über TLVs; bricht bei abgeschnittenen Elementen sauber ab.
+/// Iterates over TLVs; stops cleanly at truncated elements.
 pub fn iter_ies(mut data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     std::iter::from_fn(move || {
         if data.len() < 2 {
@@ -35,7 +35,7 @@ pub fn iter_ies(mut data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
         }
         let (id, len) = (data[0], data[1] as usize);
         if data.len() < 2 + len {
-            return None; // abgeschnitten → ignorieren
+            return None; // truncated → ignore
         }
         let body = &data[2..2 + len];
         data = &data[2 + len..];
@@ -47,7 +47,7 @@ fn bit(bytes: &[u8], bit_index: usize) -> bool {
     bytes
         .get(bit_index / 8)
         .map(|b| b & (1 << (bit_index % 8)) != 0)
-        .unwrap_or(false) // Bits jenseits der Elementlänge sind laut Standard 0
+        .unwrap_or(false) // bits beyond the element length are 0 according to the standard
 }
 
 fn rsn_has_ft_akm(body: &[u8]) -> Option<bool> {
@@ -66,7 +66,7 @@ fn rsn_has_ft_akm(body: &[u8]) -> Option<bool> {
 }
 
 
-/// SSID aus Tag 0. Leer oder nur Nullbytes = versteckte SSID ⇒ `None`.
+/// SSID from tag 0. Empty or only null bytes = hidden SSID ⇒ `None`.
 pub fn parse_ssid(ies: &[u8]) -> Option<String> {
     let (_, body) = iter_ies(ies).find(|(id, _)| *id == EID_SSID)?;
     if body.iter().all(|b| *b == 0) {
@@ -75,9 +75,9 @@ pub fn parse_ssid(ies: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(body).into_owned())
 }
 
-/// Höchste angekündigte PHY-Generation aus den Capability-IEs:
+/// Highest advertised PHY generation from the capability IEs:
 /// HT (45) ⇒ Wi-Fi 4, VHT (191) ⇒ 5, HE (Ext 35) ⇒ 6, EHT (Ext 108) ⇒ 7.
-/// Wi-Fi 8 ist im Modell vorgesehen, wird hier noch nicht erkannt.
+/// Wi-Fi 8 is provided for in the model but not yet detected here.
 pub fn parse_standard(ies: &[u8]) -> WifiStandard {
     let mut s = WifiStandard::Legacy;
     for (id, body) in iter_ies(ies) {
@@ -98,12 +98,12 @@ pub fn parse_standard(ies: &[u8]) -> WifiStandard {
 
 pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
     if ies.is_empty() {
-        return NetworkCapabilities::default(); // alles NotMeasurable
+        return NetworkCapabilities::default(); // everything NotMeasurable
     }
 
     let mut caps = NetworkCapabilities {
-        // Leere/fehlende IEs sind oben ausgeschlossen: ab hier gilt „nicht
-        // vorhanden = nicht angeboten“.
+        // Empty/missing IEs are excluded above: from here on, "not
+        // present = not offered" applies.
         k: Feature::NotSupported,
         v: Feature::NotSupported,
         r: Feature::NotSupported,
@@ -115,8 +115,8 @@ pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
 
     for (id, body) in iter_ies(ies) {
         match id {
-            // 802.11k – RM Enabled Capabilities, Oktett 0:
-            // Bit 1 Neighbor Report, Bit 4 Beacon Passive, Bit 5 Beacon Active
+            // 802.11k – RM Enabled Capabilities, octet 0:
+            // bit 1 Neighbor Report, bit 4 Beacon Passive, bit 5 Beacon Active
             EID_RM_ENABLED_CAPS if !body.is_empty() => {
                 let nr = bit(body, 1);
                 caps.k_neighbor_report = Some(nr);
@@ -124,8 +124,8 @@ pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
                     caps.k = Feature::Supported;
                 }
             }
-            // 802.11v – Extended Capabilities: Bit 19 BSS Transition,
-            // Bit 17 WNM-Sleep-Mode (Bit 22 wäre „Multiple BSSID“!)
+            // 802.11v – Extended Capabilities: bit 19 BSS Transition,
+            // bit 17 WNM sleep mode (bit 22 would be "Multiple BSSID"!)
             EID_EXT_CAPS => {
                 if bit(body, 19) {
                     caps.v = Feature::Supported;
@@ -144,8 +144,8 @@ pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
     if let Some((mdid, policy)) = mde {
         caps.mdid = Some(mdid);
         caps.r_over_ds = Some(policy & 0x01 != 0);
-        // MDE allein genügt nicht (u. a. „Adaptive 11r“): der AP muss einen
-        // FT-AKM in der RSN anbieten.
+        // MDE alone is not enough (e.g. "Adaptive 11r"): the AP must offer an
+        // FT AKM in the RSN.
         if ft_akm == Some(true) {
             caps.r = Feature::Supported;
         }
@@ -194,14 +194,14 @@ mod tests {
 
     #[test]
     fn v_bss_transition_ist_bit_19_nicht_22() {
-        // Bit 19 = Oktett 2, Bit 3
+        // Bit 19 = octet 2, bit 3
         let c = parse_capabilities(&tlv(EID_EXT_CAPS, &[0, 0, 0b0000_1000]));
         assert_eq!(c.v, Feature::Supported);
         assert_eq!(c.v_wnm_sleep, Some(false));
-        // Bit 22 (Multiple BSSID) darf NICHT als 11v zählen
+        // Bit 22 (Multiple BSSID) must NOT count as 11v
         let c = parse_capabilities(&tlv(EID_EXT_CAPS, &[0, 0, 0b0100_0000]));
         assert_eq!(c.v, Feature::NotSupported);
-        // WNM-Sleep = Bit 17 = Oktett 2, Bit 1
+        // WNM sleep = bit 17 = octet 2, bit 1
         let c = parse_capabilities(&tlv(EID_EXT_CAPS, &[0, 0, 0b0000_0010]));
         assert_eq!(c.v_wnm_sleep, Some(true));
     }
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(c.mdid, Some(0x1234));
         assert_eq!(c.r_over_ds, Some(true));
 
-        // MDE ohne FT-AKM → nicht „Supported“
+        // MDE without FT AKM → not "Supported"
         let mut ies = tlv(EID_MOBILITY_DOMAIN, &[0x34, 0x12, 0x00]);
         ies.extend(rsn(&[2]));
         assert_eq!(parse_capabilities(&ies).r, Feature::NotSupported);
@@ -230,14 +230,14 @@ mod tests {
     #[test]
     fn abgeschnittene_ies_paniken_nicht() {
         let mut ies = tlv(EID_EXT_CAPS, &[0, 0, 0b1000]);
-        ies.extend([EID_RSN, 200, 1, 2, 3]); // Länge zeigt über das Ende
+        ies.extend([EID_RSN, 200, 1, 2, 3]); // length points beyond the end
         let c = parse_capabilities(&ies);
         assert_eq!(c.v, Feature::Supported);
     }
 
     #[test]
     fn ssid_und_versteckt() {
-        assert_eq!(parse_ssid(&tlv(0, b"Corp-WLAN")).as_deref(), Some("Corp-WLAN"));
+        assert_eq!(parse_ssid(&tlv(0, b"Corp-WiFi")).as_deref(), Some("Corp-WiFi"));
         assert_eq!(parse_ssid(&tlv(0, b"")), None);
         assert_eq!(parse_ssid(&tlv(0, &[0, 0, 0])), None);
         assert_eq!(parse_ssid(&tlv(1, b"x")), None);
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(parse_standard(&v), WifiStandard::Wifi6);
         v.extend(tlv(255, &[108, 0, 0]));
         assert_eq!(parse_standard(&v), WifiStandard::Wifi7);
-        // andere Extension-IEs ändern nichts
+        // other extension IEs change nothing
         assert_eq!(parse_standard(&tlv(255, &[36, 0])), WifiStandard::Legacy);
     }
 }

@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="Tests (alle)" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+  <configuration default="false" name="Tests (all)" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
     <option name="command" value="test --workspace --exclude wifi-wabbit-android" />
     <option name="workingDirectory" value="file://$PROJECT_DIR$" />
     <option name="channel" value="DEFAULT" />
