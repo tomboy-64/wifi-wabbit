@@ -1,5 +1,8 @@
-//! Desktop entry point (Windows, Linux). Portable: logs go next to the executable
-//! by default (`./wifi-wabbit-logs`), no installation needed.
+//! Desktop entry point (Windows, Linux).
+//!
+//! Where the logs go: `WIFI_WABBIT_LOG_DIR` if set; on Windows `%LOCALAPPDATA%\wifi-wabbit\logs`
+//! (the installed program may not write next to itself – Program Files), unless a file
+//! `portable.txt` lies next to the program: then, like on Linux, `./wifi-wabbit-logs` beside it.
 //!
 //! Invocations:
 //!   wifi-wabbit                    # Linux: nl80211, Windows: Native Wifi; otherwise simulation
@@ -7,19 +10,59 @@
 //!   wifi-wabbit --android-profile  # simulation with Android gaps ("not measurable")
 //!   wifi-wabbit --size 400x800     # initial window size in points (layout checks, screenshots)
 
+// Release build on Windows: a window program, no console box next to it. (Debug builds keep the
+// console for `cargo run`.) Errors then go to a message box – see `show_fatal`.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::traits::Sources;
 use wifi_wabbit_ui::WabbitApp;
 
-fn log_dir() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var("WIFI_WABBIT_LOG_DIR") {
-        return p.into();
+/// Decides the log folder; kept free of I/O so every platform's rule is tested everywhere.
+/// `local_app_data` is only given on Windows.
+fn choose_log_dir(
+    env_override: Option<std::path::PathBuf>,
+    exe_dir: Option<std::path::PathBuf>,
+    portable: bool,
+    local_app_data: Option<std::path::PathBuf>,
+) -> std::path::PathBuf {
+    if let Some(p) = env_override {
+        return p;
     }
-    std::env::current_exe()
+    if let (false, Some(base)) = (portable, local_app_data) {
+        return base.join("wifi-wabbit").join("logs");
+    }
+    match exe_dir {
+        Some(d) => d.join("wifi-wabbit-logs"),
+        None => "wifi-wabbit-logs".into(),
+    }
+}
+
+fn log_dir() -> std::path::PathBuf {
+    let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|p| p.join("wifi-wabbit-logs")))
-        .unwrap_or_else(|| "wifi-wabbit-logs".into())
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()));
+    let portable = exe_dir
+        .as_ref()
+        .is_some_and(|d| d.join("portable.txt").exists());
+    let local_app_data = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    } else {
+        None
+    };
+    choose_log_dir(
+        std::env::var_os("WIFI_WABBIT_LOG_DIR").map(std::path::PathBuf::from),
+        exe_dir,
+        portable,
+        local_app_data,
+    )
+}
+
+/// A window program has no console: show what went wrong in a message box (Windows only).
+#[cfg(windows)]
+fn show_fatal(text: &str) {
+    wifi_wabbit_backend_windows::msgbox::error("wifi-wabbit", text);
 }
 
 /// Real backend of the platform – or `None` where there is none yet.
@@ -70,6 +113,18 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     let _ = wifi_wabbit_backend_linux::early_init();
 
+    // Release builds abort on a panic and have no console: say why before the process ends.
+    #[cfg(windows)]
+    {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            show_fatal(&format!(
+                "wifi-wabbit stopped because of an internal error:\n\n{info}"
+            ));
+        }));
+    }
+
     let has = |f: &str| std::env::args().any(|a| a == f);
     let sources = if has("--android-profile") {
         SimBackend::new(Profile::AndroidLike).sources()
@@ -95,5 +150,67 @@ fn main() -> eframe::Result {
     if wifi_wabbit_core::lifecycle::restart_requested() {
         relaunch();
     }
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        show_fatal(&format!(
+            "wifi-wabbit could not open its window:\n\n{e}\n\n\
+             A possible reason is a missing OpenGL driver (virtual machine, remote session)."
+        ));
+    }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_log_dir;
+    use std::path::PathBuf;
+
+    fn p(s: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(s))
+    }
+
+    #[test]
+    fn the_environment_variable_wins_everywhere() {
+        let d = choose_log_dir(
+            p("/x/logs"),
+            p("/opt/w"),
+            false,
+            p("/c/Users/u/AppData/Local"),
+        );
+        assert_eq!(d, PathBuf::from("/x/logs"));
+    }
+
+    #[test]
+    fn an_installed_windows_program_logs_below_local_app_data() {
+        let d = choose_log_dir(
+            None,
+            p("/c/Program Files/w"),
+            false,
+            p("/c/Users/u/AppData/Local"),
+        );
+        assert_eq!(
+            d,
+            PathBuf::from("/c/Users/u/AppData/Local/wifi-wabbit/logs")
+        );
+    }
+
+    #[test]
+    fn a_portable_marker_keeps_the_logs_next_to_the_program() {
+        let d = choose_log_dir(None, p("/d/tools/w"), true, p("/c/Users/u/AppData/Local"));
+        assert_eq!(d, PathBuf::from("/d/tools/w/wifi-wabbit-logs"));
+    }
+
+    #[test]
+    fn without_local_app_data_the_logs_stay_next_to_the_program() {
+        let d = choose_log_dir(None, p("/opt/w"), false, None);
+        assert_eq!(d, PathBuf::from("/opt/w/wifi-wabbit-logs"));
+    }
+
+    #[test]
+    fn without_any_location_the_folder_is_relative() {
+        assert_eq!(
+            choose_log_dir(None, None, false, None),
+            PathBuf::from("wifi-wabbit-logs")
+        );
+    }
 }

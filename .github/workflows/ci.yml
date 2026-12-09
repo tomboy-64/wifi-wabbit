@@ -1,16 +1,17 @@
 name: CI
 
 # sanity ─┬─► test-linux     build-linux      Everything below "sanity" starts at the same
-#         ├─► test-windows   build-windows   moment, each job on its own runner. Builds do
-#         └─► test-android   build-android   not wait for the tests (that is the time saving);
-#                    └────────┬────────┘     the release needs all six to be green.
-#                             └─► release    (only for tags v*)
+#         ├─► test-windows   build-windows ──► installer-windows
+#         └─► test-android   build-android   moment, each job on its own runner. Builds do
+#                    └────────┬────────┘     not wait for the tests (that is the time saving);
+#                             └─► release    the release needs all of them to be green
+#                                            (only for tags v*).
 
 on:
-  push:
-    branches: [main, master]
+  push:                       # every branch and every release tag
+    branches: ["**"]
     tags: ["v*"]
-  pull_request:
+  pull_request:               # pull requests from forks (same-repository ones are covered by their push)
   workflow_dispatch:
 
 # A newer push to the same branch/PR cancels the older run; tag runs are never cancelled.
@@ -35,22 +36,27 @@ jobs:
   # ── 1. Preliminary checks: no compilation, so the verdict is there in well under a minute ──
   sanity:
     name: Sanity checks
+    # A pull request from the same repository has been checked by its push already; everything
+    # below needs sanity, so skipping it here skips the whole duplicate run.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       version: ${{ steps.sanity.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
 
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt
 
-      - name: Version, READMEs, crates, stray key files
+      - name: Version vs. tag/READMEs/crates, tag order, script hygiene, stray key files
         id: sanity
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: scripts/sanity.sh "$TAG"
+        run: bash scripts/sanity.sh "$TAG"
 
       - name: Cargo.lock is up to date
         run: cargo update --workspace --locked
@@ -189,6 +195,9 @@ jobs:
           $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
           Copy-Item target/release/wifi-wabbit.exe, README.md, README-de.md "dist/$name"
+          # The zip is the portable variant: this marker keeps the logs next to the program
+          # (the installed program writes to %LOCALAPPDATA%\wifi-wabbit\logs instead).
+          Set-Content -Path "dist/$name/portable.txt" -Value "Marker file: wifi-wabbit keeps its logs in .\wifi-wabbit-logs next to wifi-wabbit.exe while this file exists. Delete it to log to %LOCALAPPDATA%\wifi-wabbit\logs."
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
           Get-ChildItem dist
@@ -196,6 +205,44 @@ jobs:
         with:
           name: release-windows
           path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # The installer is put together on Linux (makensis from the Ubuntu repository) from the zip of
+  # build-windows: no installer tooling has to be installed on the slow Windows runner.
+  installer-windows:
+    name: Installer – Windows
+    needs: [sanity, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.sanity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: zip
+      - name: Build the installer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nsis p7zip-full
+          unzip -q zip/*.zip -d stage
+          mkdir -p dist
+          makensis -V2 -WX -DVERSION="$VERSION" -DSTAGE="$PWD/stage/wifi-wabbit-${VERSION}-windows-x86_64" \
+            -DOUTFILE="$PWD/dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" installer/wifi-wabbit.nsi
+      - name: Look inside
+        run: |
+          7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
+          for f in wifi-wabbit.exe README.md README-de.md Uninstall.exe; do
+            grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
+          done
+          if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-installer
+          path: dist/*.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -275,6 +322,10 @@ jobs:
           [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK, found: ${apks[*]:-none}"; exit 1; }
           build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
           "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "${apks[0]}" | head -n 3
+          # cargo-apk2 takes versionName/versionCode from Cargo.toml: it must be the version of this run
+          badge=$("$ANDROID_HOME/build-tools/$build_tools/aapt2" dump badging "${apks[0]}" | grep -m1 '^package:')
+          echo "$badge"
+          [[ $badge == *"versionName='$VERSION'"* ]] || { echo "the APK does not carry version $VERSION"; exit 1; }
           suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
           mkdir -p dist
           cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
@@ -291,8 +342,9 @@ jobs:
   # ── 4. Gate for branch protection: one name that stands for "everything is green" ──
   all-green:
     name: All green
-    if: always()
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android]
+    # not for the skipped duplicate run of a same-repository pull request (see "sanity")
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, installer-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Check results
@@ -307,7 +359,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android]
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, installer-windows, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

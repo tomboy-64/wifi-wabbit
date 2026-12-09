@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# Checks that need no compiler (CI job "sanity"; works locally as well):
-#   scripts/sanity.sh          workspace version vs. both READMEs and member crates, stray key files
-#   scripts/sanity.sh v0.7.0   additionally: the tag must match the workspace version
+# Checks that need no compiler (CI job "sanity", on every push; works locally as well):
+#   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files
+#   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
 # On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
+#
+# Where the version lives (single source: [workspace.package] in Cargo.toml):
+#   - every crate inherits it                      checked here
+#   - Cargo.lock (own crates)                      CI step "cargo update --workspace --locked"
+#   - README.md / README-de.md heading + changelog checked here
+#   - Android versionName/versionCode              derived by cargo-apk2 (checked on the APK itself in CI)
+#   - Windows installer                            receives it from the build (/DVERSION), no second copy
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,6 +42,38 @@ if [[ -n $tag && $tag != "v$version" ]]; then
   err "tag '$tag' does not match the workspace version $version (expected v$version)"
 fi
 
+# cargo-apk2 packs the version into the Android versionCode as major<<16 | minor<<8 | patch
+IFS=. read -r v_major v_minor v_patch <<< "$version"
+for part in "$v_major" "$v_minor" "$v_patch"; do
+  (( part <= 254 )) || err "version $version: major, minor and patch must be at most 254 (Android versionCode)"
+done
+
+# versions never go backwards: the workspace version may not be lower than the newest release tag
+# (on a tag build the tag being built is left out, and then the version must be higher than all others)
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  latest=""
+  while IFS= read -r t; do
+    [[ $t =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    [[ $t == "$tag" ]] && continue
+    latest=$t   # ascending order: the last one is the newest
+  done < <(git tag -l 'v*' | sort -V)
+  if [[ -n $latest && ${latest#v} != "$version" ]]; then
+    lowest=$(printf '%s\n' "${latest#v}" "$version" | sort -V | head -n 1)
+    if [[ $lowest == "$version" ]]; then
+      err "workspace version $version is lower than the existing release tag $latest"
+    fi
+  fi
+fi
+
+# shell scripts: LF line endings (CRLF breaks the shebang on Linux) and executable in git
+for f in scripts/*.sh; do
+  if grep -q $'\r' "$f"; then err "$f: has CRLF line endings"; fi
+done
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  not_exec=$(git ls-files -s -- 'scripts/*.sh' | awk '$1 != "100755" { print $4 }')
+  [[ -z $not_exec ]] || err "not executable in git (git update-index --chmod=+x): $(echo "$not_exec" | tr '\n' ' ')"
+fi
+
 # no keys / packages in the repository
 if git rev-parse --git-dir >/dev/null 2>&1; then
   stray=$(git ls-files -- '*.jks' '*.keystore' '*.p12' '*.pfx' '*.apk' '*.aab' '.env')
@@ -42,5 +81,5 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 (( fail == 0 )) || exit 1
-printf 'sanity: version %s, docs and crates consistent\n' "$version"
+printf 'sanity: version %s%s, docs, crates and scripts consistent\n' "$version" "${tag:+ (tag $tag)}"
 printf 'version=%s\n' "$version" >> "${GITHUB_OUTPUT:-/dev/null}"

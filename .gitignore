@@ -8,3 +8,4 @@ wifi-wabbit-logs/
 *.aab
 *.keystore
 *.jks
+installer/*.exe

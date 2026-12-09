@@ -27,6 +27,8 @@ pub mod evt;
 #[cfg(windows)]
 pub mod iphlp;
 #[cfg(windows)]
+pub mod msgbox;
+#[cfg(windows)]
 pub mod perf;
 #[cfg(windows)]
 pub mod probe;
