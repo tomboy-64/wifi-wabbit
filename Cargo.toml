@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/backend-sim",
+    "crates/backend-linux",
+    "crates/ui",
+    "apps/desktop",
+    "apps/android",
+]
+# apps/android lässt sich nur mit NDK-Target bauen (siehe README).
+default-members = [
+    "crates/core",
+    "crates/backend-sim",
+    "crates/backend-linux",
+    "crates/ui",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+wifi-wabbit-core = { path = "crates/core" }
+wifi-wabbit-backend-sim = { path = "crates/backend-sim" }
+wifi-wabbit-backend-linux = { path = "crates/backend-linux" }
+libc = "0.2"
+wifi-wabbit-ui = { path = "crates/ui" }
+
+[profile.release]
+opt-level = "s"      # NetHawk ist ~1 MB groß; klein halten ist ein Designziel
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

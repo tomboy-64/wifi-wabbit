@@ -1,0 +1,229 @@
+//! CSV-Persistenz mit Rotation (Größe) und Retention (Alter).
+//!
+//! * Jede Tabelle hat ein eigenes Schema und eigene Dateien.
+//! * Aktive Prüfungen landen **nur** in `active_probes_*.csv`; `roaming_*.csv`
+//!   verweist per `probe_id` darauf.
+//! * Nicht messbare Werte werden als **leere Zelle** geschrieben, nie als `0`.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use crate::models::TimestampMs;
+
+pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// 90 Tage. (24 Monate wären bei 500-ms-Aufzeichnung ≈ 20 GB, siehe README G2.)
+pub const DEFAULT_RETENTION: Duration = Duration::from_secs(90 * 24 * 3600);
+/// Gesamtgrenze aller CSV-Dateien im Log-Verzeichnis.
+pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Ein Feld nach RFC 4180 escapen.
+pub fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Optionalwert → Zelle; `None` = leer („nicht messbar“).
+pub fn opt<T: ToString>(v: Option<T>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_default()
+}
+
+pub fn row(fields: &[String]) -> String {
+    fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",")
+}
+
+struct OpenTable {
+    file: File,
+    bytes: u64,
+    path: PathBuf,
+}
+
+pub struct CsvSink {
+    dir: PathBuf,
+    max_bytes: u64,
+    tables: HashMap<&'static str, OpenTable>,
+    seq: u32,
+}
+
+impl CsvSink {
+    pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir, max_bytes, tables: HashMap::new(), seq: 0 })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn open_new(&mut self, table: &'static str, header: &str) -> io::Result<OpenTable> {
+        self.seq += 1;
+        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let path = self.dir.join(format!("{table}_{stamp}_{:03}.csv", self.seq));
+        let mut file = OpenOptions::new().create_new(true).append(true).open(&path)?;
+        let line = format!("{header}\n");
+        file.write_all(line.as_bytes())?;
+        Ok(OpenTable { file, bytes: line.len() as u64, path })
+    }
+
+    /// Zeile anhängen; rotiert automatisch, wenn die Datei zu groß wird.
+    pub fn append(&mut self, table: &'static str, header: &str, fields: &[String]) -> io::Result<()> {
+        let rotate = self.tables.get(table).is_none_or(|t| t.bytes >= self.max_bytes);
+        if rotate {
+            let t = self.open_new(table, header)?;
+            self.tables.insert(table, t);
+        }
+        let t = self.tables.get_mut(table).expect("gerade angelegt");
+        let line = format!("{}\n", row(fields));
+        t.file.write_all(line.as_bytes())?;
+        t.bytes += line.len() as u64;
+        Ok(())
+    }
+
+    pub fn flush(&mut self) {
+        for t in self.tables.values_mut() {
+            let _ = t.file.flush();
+        }
+    }
+
+    pub fn current_files(&self) -> Vec<PathBuf> {
+        let mut v: Vec<_> = self.tables.values().map(|t| t.path.clone()).collect();
+        v.sort();
+        v
+    }
+
+    /// Löscht `*.csv` im Log-Verzeichnis, die älter als `max_age` sind.
+    pub fn prune(&self, max_age: Duration) -> io::Result<usize> {
+        let now = SystemTime::now();
+        let mut removed = 0;
+        for e in fs::read_dir(&self.dir)? {
+            let p = e?.path();
+            if p.extension().is_some_and(|x| x == "csv")
+                && let Ok(age) = fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .map(|m| now.duration_since(m).unwrap_or_default())
+                && age > max_age
+                && fs::remove_file(&p).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Löscht die ältesten `*.csv`, bis die Summe unter `max_total` liegt.
+    /// Die aktuell geöffneten Dateien bleiben unangetastet.
+    pub fn enforce_total_cap(&self, max_total: u64) -> io::Result<usize> {
+        let open: Vec<PathBuf> = self.current_files();
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        for e in fs::read_dir(&self.dir)? {
+            let p = e?.path();
+            if p.extension().is_some_and(|x| x == "csv")
+                && let Ok(m) = fs::metadata(&p)
+            {
+                files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p));
+            }
+        }
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        files.sort_by_key(|f| f.0); // älteste zuerst
+        let mut removed = 0;
+        for (_, len, p) in files {
+            if total <= max_total {
+                break;
+            }
+            if open.contains(&p) {
+                continue;
+            }
+            if fs::remove_file(&p).is_ok() {
+                total = total.saturating_sub(len);
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+// ───────────── Schemata ─────────────
+
+pub const H_CONNECTION: &str =
+    "ts_ms,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
+pub const H_LINK_STATS: &str =
+    "ts_ms,rx_bytes,tx_bytes,rx_errors,tx_errors,rx_dropped,tx_dropped,retries,beacon_loss";
+pub const H_ROAMING: &str = "ts_ms,from_bssid,to_bssid,reason_domain,reason_value,duration_ms,\
+retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,probe_id,finding";
+pub const H_EVENTS: &str = "ts_ms,kind,detail";
+pub const H_ANOMALIES: &str = "ts_ms,metric,value,baseline,text";
+pub const H_ACTIVE_PROBES: &str = "probe_id,ts_ms,url,outcome,detail";
+
+pub fn ts_cell(ts: TimestampMs) -> String {
+    ts.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("wabbit_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn escaping_und_leere_zellen() {
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("sa\"y"), "\"sa\"\"y\"");
+        assert_eq!(opt::<u64>(None), "");
+        assert_eq!(row(&["1".into(), opt::<u64>(None), "x".into()]), "1,,x");
+    }
+
+    #[test]
+    fn rotiert_bei_groesse() {
+        let dir = tmp("rot");
+        let mut s = CsvSink::new(&dir, 64).unwrap();
+        for i in 0..20 {
+            s.append("events", H_EVENTS, &[i.to_string(), "roam".into(), "x".repeat(20)]).unwrap();
+        }
+        s.flush();
+        let n = fs::read_dir(&dir).unwrap().count();
+        assert!(n > 1, "erwartet mehrere Dateien, war {n}");
+        // jede Datei beginnt mit dem Header
+        for e in fs::read_dir(&dir).unwrap() {
+            let txt = fs::read_to_string(e.unwrap().path()).unwrap();
+            assert!(txt.starts_with(H_EVENTS));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gesamtgrenze_loescht_aelteste_zuerst() {
+        let dir = tmp("cap");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..4 {
+            fs::write(dir.join(format!("old_{i}.csv")), vec![b'x'; 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
+        assert_eq!(s.enforce_total_cap(250).unwrap(), 2); // 400 B -> 200 B
+        assert!(!dir.join("old_0.csv").exists() && !dir.join("old_1.csv").exists());
+        assert!(dir.join("old_3.csv").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retention_loescht_alte_dateien() {
+        let dir = tmp("ret");
+        let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
+        s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()]).unwrap();
+        s.flush();
+        assert_eq!(s.prune(Duration::from_secs(3600)).unwrap(), 0);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(s.prune(Duration::from_millis(1)).unwrap(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

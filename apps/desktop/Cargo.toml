@@ -1,0 +1,22 @@
+[package]
+name = "wifi-wabbit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "WLAN-/Roaming-Diagnose (Desktop: Windows, Linux)"
+
+[[bin]]
+name = "wifi-wabbit"
+path = "src/main.rs"
+
+[dependencies]
+wifi-wabbit-core.workspace = true
+wifi-wabbit-backend-sim.workspace = true
+wifi-wabbit-ui.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+
+# Echte Backends je Plattform (Windows folgt, siehe README Roadmap).
+[target.'cfg(target_os = "linux")'.dependencies]
+wifi-wabbit-backend-linux.workspace = true

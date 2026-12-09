@@ -1,0 +1,515 @@
+//! Simulations-Backend: liefert ein scripted Roaming-Szenario über dieselben
+//! Traits wie die echten Backends. Zweck: UI-Entwicklung, Demo, Tests und
+//! Plattform-Gap-Darstellung („nicht messbar“) ohne Hardware.
+//!
+//! Zwei Profile:
+//! * `Desktop`     – Linux/Windows-ähnlich: alle Zähler, Reason-Codes, k/v/r.
+//! * `AndroidLike` – nur Byte-Zähler (TrafficStats), keine Fehlerzähler,
+//!                   kein RTT/DNS, keine Reason-Codes; k/v/r aus ScanResult-IEs
+//!                   (API 30+), bei manchen APs leer → „nicht messbar“.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wifi_wabbit_core::events::DiagEvent;
+use wifi_wabbit_core::ie_parser::parse_capabilities;
+use wifi_wabbit_core::models::*;
+use wifi_wabbit_core::traits::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Desktop,
+    AndroidLike,
+}
+
+struct SimAp {
+    bssid: Bssid,
+    ssid: Option<&'static str>,
+    channel: u16,
+    freq: u32,
+    standard: WifiStandard,
+    base_rssi: i16,
+    ies: Vec<u8>,
+    /// Gerät liefert für diesen AP keine IEs (Android-Herstellerabhängigkeit).
+    android_ies_empty: bool,
+    /// AP ohne funktionierendes VLAN/Gateway („Black-Hole-AP“).
+    black_hole: bool,
+    ft: bool,
+}
+
+struct World {
+    start: Instant,
+    last: Instant,
+    rng: u64,
+    cur: usize,
+    connected: bool,
+    rssi_penalty: i16,
+    retries: u64,
+    rx_err: u64,
+    tx_err: u64,
+    rx_drop: u64,
+    tx_drop: u64,
+    beacon_loss: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
+
+impl World {
+    fn rnd(&mut self, lo: u64, hi: u64) -> u64 {
+        // xorshift64*
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        let v = self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        lo + v % (hi - lo).max(1)
+    }
+
+    fn advance(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        if !self.connected || dt <= 0.0 {
+            return;
+        }
+        let (rx_rate, tx_rate) = (self.rnd(300_000, 1_500_000), self.rnd(80_000, 400_000));
+        self.rx_bytes += (rx_rate as f64 * dt) as u64;
+        self.tx_bytes += (tx_rate as f64 * dt) as u64;
+        self.retries += self.rnd(0, 3);
+        if self.rnd(0, 40) == 0 {
+            self.rx_err += 1;
+        }
+        if self.rnd(0, 60) == 0 {
+            self.rx_drop += 1;
+        }
+        if self.rnd(0, 90) == 0 {
+            self.tx_drop += 1;
+        }
+    }
+}
+
+#[doc(hidden)]
+pub struct Inner {
+    profile: Profile,
+    aps: Vec<SimAp>,
+    home_count: usize,
+    w: Mutex<World>,
+}
+
+/// Billig klonbarer Handle auf die geteilte Simulation.
+#[derive(Clone)]
+pub struct SimBackend(Arc<Inner>);
+
+impl std::ops::Deref for SimBackend {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+// ───────────── IE-Bausteine (echte Bytes, damit der Parser mitläuft) ─────────────
+
+fn tlv(id: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![id, body.len() as u8];
+    v.extend_from_slice(body);
+    v
+}
+
+fn build_ies(k: bool, v: bool, r: bool) -> Vec<u8> {
+    let mut out = tlv(0, b""); // SSID-IE (Inhalt egal)
+    let mut rsn = vec![1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4];
+    let akms: &[u8] = if r { &[2, 4] } else { &[2] }; // PSK (+ FT-PSK)
+    rsn.extend([akms.len() as u8, 0]);
+    for a in akms {
+        rsn.extend([0x00, 0x0F, 0xAC, *a]);
+    }
+    rsn.extend([0, 0]);
+    out.extend(tlv(48, &rsn));
+    if k {
+        out.extend(tlv(70, &[0b0011_0010, 0, 0, 0, 0])); // NR + Beacon passive/active
+    }
+    out.extend(tlv(127, &[0x04, 0, if v { 0b0000_1000 } else { 0 }])); // Bit 19 BSS Transition
+    if r {
+        out.extend(tlv(54, &[0x42, 0x01, 0x01])); // MDID 0x0142, FT-over-DS
+    }
+    out
+}
+
+fn ap(
+    last: u8,
+    ssid: Option<&'static str>,
+    channel: u16,
+    freq: u32,
+    standard: WifiStandard,
+    base_rssi: i16,
+    kvr: (bool, bool, bool),
+) -> SimAp {
+    SimAp {
+        bssid: Bssid([0x3c, 0xa6, 0x2f, 0x11, 0x22, last]),
+        ssid,
+        channel,
+        freq,
+        standard,
+        base_rssi,
+        ies: build_ies(kvr.0, kvr.1, kvr.2),
+        android_ies_empty: false,
+        black_hole: false,
+        ft: kvr.2,
+    }
+}
+
+impl SimBackend {
+    pub fn new(profile: Profile) -> Self {
+        let corp = Some("Corp-WLAN");
+        let mut aps = vec![
+            ap(0x01, corp, 36, 5180, WifiStandard::Wifi6, -52, (true, true, true)),
+            ap(0x02, corp, 100, 5500, WifiStandard::Wifi6, -61, (true, true, true)),
+            // Fehlkonfiguriert: gute Signalstärke, aber kein Gateway/VLAN, kein 11r
+            ap(0x03, corp, 6, 2437, WifiStandard::Wifi4, -57, (true, true, false)),
+            ap(0x04, corp, 37, 6135, WifiStandard::Wifi7, -66, (true, true, true)),
+        ];
+        aps[2].black_hole = true;
+        let home_count = aps.len();
+
+        let mut n = |last, ssid, ch, f, std, rssi, kvr| aps.push(ap(last, ssid, ch, f, std, rssi, kvr));
+        n(0x10, Some("Corp-Guest"), 36, 5180, WifiStandard::Wifi6, -63, (true, true, false));
+        n(0x11, Some("Nachbar-5G"), 44, 5220, WifiStandard::Wifi5, -71, (true, false, false));
+        n(0x12, Some("Guest-Cafe"), 1, 2412, WifiStandard::Wifi4, -74, (false, true, false));
+        n(0x13, None, 6, 2437, WifiStandard::Wifi4, -79, (false, false, false));
+        n(0x14, Some("IoT-Net"), 11, 2462, WifiStandard::Wifi4, -68, (false, false, false));
+        n(0x15, Some("Lab-6E"), 69, 6295, WifiStandard::Wifi6, -77, (true, true, true));
+        // Android-typisch: manche Geräte liefern für einzelne APs keine IEs
+        aps[home_count + 1].android_ies_empty = true;
+        aps[home_count + 5].android_ies_empty = true;
+
+        SimBackend(Arc::new(Inner {
+            profile,
+            aps,
+            home_count,
+            w: Mutex::new(World {
+                start: Instant::now(),
+                last: Instant::now(),
+                rng: 0x9E37_79B9_7F4A_7C15,
+                cur: 0,
+                connected: true,
+                rssi_penalty: 0,
+                retries: 1200,
+                rx_err: 3,
+                tx_err: 0,
+                rx_drop: 11,
+                tx_drop: 4,
+                beacon_loss: 0,
+                rx_bytes: 4_200_000_000,
+                tx_bytes: 640_000_000,
+            }),
+        }))
+    }
+
+    /// Bündelt alles zu `Sources` – ein Objekt, viele Trait-Rollen.
+    pub fn sources(&self) -> Sources {
+        let me = Arc::new(self.clone());
+        Sources {
+            label: match self.profile {
+                Profile::Desktop => "Simulation (Desktop-Profil)".into(),
+                Profile::AndroidLike => "Simulation (Android-Profil)".into(),
+            },
+            simulated: true,
+            adapters: me.clone(),
+            connection: me.clone(),
+            scanner: me.clone(),
+            events: Some(me.clone()),
+            link_stats: me.clone(),
+            performance: me.clone(),
+            probe: me,
+        }
+    }
+}
+
+impl Inner {
+    fn w(&self) -> MutexGuard<'_, World> {
+        self.w.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn caps_of(&self, a: &SimAp) -> NetworkCapabilities {
+        if self.profile == Profile::AndroidLike && a.android_ies_empty {
+            NetworkCapabilities::default() // → NotMeasurable
+        } else {
+            parse_capabilities(&a.ies)
+        }
+    }
+
+    fn rssi_of(&self, a: &SimAp, w: &World) -> i16 {
+        let t = w.start.elapsed().as_secs_f64();
+        let wobble = (3.0 * (t * 0.7 + a.bssid.0[5] as f64).sin()) as i16;
+        a.base_rssi + wobble - w.rssi_penalty
+    }
+
+    /// Skript: Verschlechterung → Roam (alle ~20 s), jeder 4. Zyklus Disconnect.
+    /// Endet, sobald der Empfänger verworfen wird.
+    fn script(&self, tx: Sender<DiagEvent>) {
+        let mut next = Instant::now() + Duration::from_secs(8);
+        let mut cycle = 0u32;
+        loop {
+            thread::sleep(Duration::from_millis(200));
+            if Instant::now() < next {
+                continue;
+            }
+            cycle += 1;
+            let n = self.home_count;
+
+            // 1) Verschlechterung vor dem Wechsel (Zähler + RSSI), damit der
+            //    Correlator „Zustand davor“ sehen kann.
+            {
+                let mut w = self.w();
+                if !w.connected {
+                    next = Instant::now() + Duration::from_secs(2);
+                    continue;
+                }
+                let (re, rx, bl) = (w.rnd(3, 10), w.rnd(0, 3), w.rnd(0, 4));
+                w.retries += re;
+                w.rx_err += rx;
+                if bl == 0 {
+                    w.beacon_loss += 1;
+                }
+                w.rssi_penalty = 14;
+            }
+            thread::sleep(Duration::from_millis(1100));
+
+            // 2) Disconnect/Reconnect (jeder 4. Zyklus) oder normaler Roam
+            if cycle % 4 == 0 {
+                let (from, code) = {
+                    let mut w = self.w();
+                    w.connected = false;
+                    w.rssi_penalty = 0;
+                    let codes = [15u32, 34, 4, 3];
+                    let c = codes[w.rnd(0, codes.len() as u64) as usize];
+                    (w.cur, c)
+                };
+                let desktop = self.profile == Profile::Desktop;
+                let reason = desktop.then_some(ReasonCode { domain: ReasonDomain::Ieee80211, value: code });
+                if tx
+                    .send(DiagEvent::Disconnect {
+                        ts: now_ms(),
+                        bssid: Some(self.aps[from].bssid),
+                        reason,
+                        locally_generated: desktop.then_some(false),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let wait = self.w().rnd(1500, 2600);
+                thread::sleep(Duration::from_millis(wait));
+                let to = {
+                    let mut w = self.w();
+                    let to = (from + 1 + w.rnd(0, (n - 1) as u64) as usize) % n;
+                    w.cur = to;
+                    w.connected = true;
+                    to
+                };
+                let a = &self.aps[to];
+                if tx
+                    .send(DiagEvent::Connect { ts: now_ms(), bssid: a.bssid, ssid: a.ssid.unwrap_or("").into() })
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                let (from, to, dur) = {
+                    let mut w = self.w();
+                    let from = w.cur;
+                    let to = (from + 1 + w.rnd(0, (n - 1) as u64) as usize) % n;
+                    let fast = self.aps[from].ft && self.aps[to].ft;
+                    let dur = (if w.rnd(0, 8) == 0 {
+                        w.rnd(1400, 2200) // gelegentlicher Ausreißer
+                    } else if fast {
+                        w.rnd(35, 95)
+                    } else {
+                        w.rnd(260, 900)
+                    }) as u32;
+                    w.cur = to;
+                    w.rssi_penalty = 0;
+                    (from, to, dur)
+                };
+                if tx
+                    .send(DiagEvent::Roam {
+                        ts: now_ms(),
+                        from: self.aps[from].bssid,
+                        to: self.aps[to].bssid,
+                        reason: None,
+                        duration_ms: Some(dur),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let jitter = self.w().rnd(0, 8);
+            next = Instant::now() + Duration::from_secs(16 + jitter);
+        }
+    }
+}
+
+impl AdapterSource for SimBackend {
+    fn list(&self) -> BResult<Vec<AdapterInfo>> {
+        let mut v = vec![AdapterInfo {
+            id: "wlan0".into(),
+            name: "Simulierter WLAN-Adapter (intern)".into(),
+            kind: AdapterKind::Internal,
+            mac: "02:00:5e:10:00:01".into(),
+        }];
+        if self.profile == Profile::Desktop {
+            v.push(AdapterInfo {
+                id: "wlan1".into(),
+                name: "Simulierter USB-Diagnoseadapter".into(),
+                kind: AdapterKind::UsbExternal,
+                mac: "02:00:5e:10:00:02".into(),
+            });
+        }
+        Ok(v)
+    }
+}
+
+impl ConnectionMonitor for SimBackend {
+    fn current(&self, _iface: &str) -> BResult<Option<ConnectionInfo>> {
+        let mut w = self.w();
+        w.advance();
+        if !w.connected {
+            return Ok(None);
+        }
+        let a = &self.aps[w.cur];
+        let rssi = self.rssi_of(a, &w);
+        let pct = ((rssi + 100) * 2).clamp(0, 100) as u8;
+        let max = match a.standard {
+            WifiStandard::Wifi7 => 2400.0,
+            WifiStandard::Wifi6 => 1200.0,
+            WifiStandard::Wifi5 => 866.0,
+            _ => 144.0,
+        };
+        Ok(Some(ConnectionInfo {
+            ssid: a.ssid.unwrap_or("").into(),
+            bssid: a.bssid,
+            ipv4: Some(Ipv4Addr::new(10, 20, 4, 87)),
+            rssi_dbm: rssi,
+            signal_pct: pct,
+            channel: a.channel,
+            freq_mhz: a.freq,
+            band: Band::from_freq_mhz(a.freq),
+            standard: a.standard,
+            rx_mbps: Some((max * pct as f32 / 100.0).round()),
+            tx_mbps: Some((max * pct as f32 / 100.0 * 0.85).round()),
+        }))
+    }
+
+    fn details(&self, _iface: &str) -> BResult<NetworkDetails> {
+        let now = now_ms();
+        Ok(NetworkDetails {
+            mac: "02:00:5e:10:00:01".into(),
+            ipv6: vec!["fe80::5e:10ff:fe00:1".parse::<Ipv6Addr>().unwrap()],
+            subnet_mask: Some(Ipv4Addr::new(255, 255, 254, 0)),
+            dhcp_enabled: Some(true),
+            dhcp_server: Some(IpAddr::V4(Ipv4Addr::new(10, 20, 4, 2))),
+            lease_obtained: Some(now - 42 * 60_000),
+            lease_expires: Some(now + 78 * 60_000),
+            gateways: vec![IpAddr::V4(Ipv4Addr::new(10, 20, 4, 1))],
+            dns: vec![
+                IpAddr::V4(Ipv4Addr::new(10, 20, 0, 53)),
+                IpAddr::V4(Ipv4Addr::new(10, 20, 0, 54)),
+            ],
+            proxy: None,
+            wpad: Some("http://wpad.corp.example/wpad.dat".into()),
+        })
+    }
+}
+
+impl WifiScanner for SimBackend {
+    fn cached_results(&self, _iface: &str) -> BResult<Vec<ApEntry>> {
+        let w = self.w();
+        Ok(self
+            .aps
+            .iter()
+            .map(|a| ApEntry {
+                bssid: a.bssid,
+                ssid: a.ssid.map(str::to_string),
+                rssi_dbm: self.rssi_of(a, &w),
+                channel: a.channel,
+                freq_mhz: a.freq,
+                band: Band::from_freq_mhz(a.freq),
+                standard: a.standard,
+                caps: self.caps_of(a),
+            })
+            .collect())
+    }
+}
+
+impl LinkStatsSource for SimBackend {
+    fn read(&self, _iface: &str) -> BResult<LinkStats> {
+        let mut w = self.w();
+        w.advance();
+        Ok(match self.profile {
+            Profile::Desktop => LinkStats {
+                rx_bytes: Some(w.rx_bytes),
+                tx_bytes: Some(w.tx_bytes),
+                rx_errors: Some(w.rx_err),
+                tx_errors: Some(w.tx_err),
+                rx_dropped: Some(w.rx_drop),
+                tx_dropped: Some(w.tx_drop),
+                retries: Some(w.retries),
+                beacon_loss: Some(w.beacon_loss),
+            },
+            // TrafficStats: nur Byte-Zähler, keine Interface-Fehler
+            Profile::AndroidLike => LinkStats {
+                rx_bytes: Some(w.rx_bytes),
+                tx_bytes: Some(w.tx_bytes),
+                ..Default::default()
+            },
+        })
+    }
+}
+
+impl PerformanceSource for SimBackend {
+    fn sample(&self, _iface: &str) -> BResult<PerformanceSample> {
+        if self.profile == Profile::AndroidLike {
+            return Err(BackendError::Unsupported("kein öffentlicher Zugriff auf tcp_info/DNS-Statistik"));
+        }
+        let mut w = self.w();
+        Ok(PerformanceSample {
+            tcp_rtt_ms: Some(w.rnd(80, 260) as f32 / 10.0),
+            tcp_retrans_pct: Some(w.rnd(1, 18) as f32 / 10.0),
+            dns_latency_ms: Some(w.rnd(120, 420) as f32 / 10.0),
+        })
+    }
+}
+
+impl ActiveProbe for SimBackend {
+    fn probe(&self, _iface: &str, _url: &str) -> ProbeOutcome {
+        let (black_hole, r) = {
+            let mut w = self.w();
+            (self.aps[w.cur].black_hole, w.rnd(0, 100))
+        };
+        if black_hole {
+            thread::sleep(Duration::from_millis(1800));
+            return ProbeOutcome::Timeout { after_ms: 3000 };
+        }
+        thread::sleep(Duration::from_millis(120 + r * 3));
+        match r {
+            0..=2 => ProbeOutcome::DnsError { duration_ms: 1200 },
+            3..=4 => ProbeOutcome::HttpError { status: 503, rtt_ms: 80 },
+            _ => ProbeOutcome::Ok { rtt_ms: 14 + r as u32 / 2 },
+        }
+    }
+}
+
+impl EventSource for SimBackend {
+    fn subscribe(&self, _iface: &str) -> BResult<Receiver<DiagEvent>> {
+        let (tx, rx) = channel();
+        let inner = self.0.clone();
+        thread::Builder::new()
+            .name("sim-events".into())
+            .spawn(move || inner.script(tx))
+            .map_err(|e| BackendError::Io(e.to_string()))?;
+        Ok(rx)
+    }
+}

@@ -1,0 +1,257 @@
+//! Aktive HTTP-Prüfung (DNS → TCP → HTTP/1.1), an das Interface gebunden.
+//!
+//! * TCP wird per `SO_BINDTODEVICE` an den gewählten Adapter gebunden
+//!   (ohne Root ab Kernel 5.7, sonst `CAP_NET_RAW`) – sonst könnte die
+//!   Messung über Ethernet/Mobilfunk laufen.
+//! * **DNS läuft über den System-Resolver** (`getaddrinfo`) und lässt sich
+//!   nicht an ein Interface binden; bei abweichender Default-Route kann die
+//!   Namensauflösung also über einen anderen Weg gehen.
+//! * **Nur `http://`.** HTTPS würde einen TLS-Stack (z. B. rustls) bedeuten;
+//!   bis dahin wird `https://` ehrlich als „nicht implementiert“ gemeldet.
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use socket2::{Domain, Protocol, Socket, Type};
+use wifi_wabbit_core::models::ProbeOutcome;
+use wifi_wabbit_core::traits::ActiveProbe;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct HttpProbe;
+
+impl ActiveProbe for HttpProbe {
+    fn probe(&self, iface: &str, url: &str) -> ProbeOutcome {
+        run(Some(iface), url)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Url {
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+pub fn parse_url(u: &str) -> Option<Url> {
+    let (https, rest) = if let Some(r) = u.strip_prefix("http://") {
+        (false, r)
+    } else {
+        (true, u.strip_prefix("https://")?)
+    };
+    let (auth, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let default = if https { 443 } else { 80 };
+    let (host, port) = if let Some(v6) = auth.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']')?;
+        (h, tail.strip_prefix(':').map_or(Some(default), |p| p.parse().ok())?)
+    } else if let Some((h, p)) = auth.rsplit_once(':') {
+        (h, p.parse().ok()?)
+    } else {
+        (auth, default)
+    };
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) || path.contains(['\r', '\n', ' ']) {
+        return None; // verhindert Header-Injection über die URL
+    }
+    Some(Url { https, host: host.into(), port, path: path.into() })
+}
+
+fn ms(t: Instant) -> u32 {
+    t.elapsed().as_millis().min(u32::MAX as u128) as u32
+}
+
+/// DNS mit hartem Zeitlimit (getaddrinfo selbst kennt keines).
+fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let (tx, rx) = mpsc::channel();
+    let h = host.to_string();
+    thread::spawn(move || {
+        let _ = tx.send(h.as_str().to_socket_addrs().map(|i| i.collect::<Vec<_>>()));
+    });
+    match rx.recv_timeout(TIMEOUT) {
+        Ok(Ok(mut v)) if !v.is_empty() => {
+            v.sort_by_key(|a| a.is_ipv6()); // IPv4 zuerst: viele WLANs haben keine v6-Route
+            Ok(v)
+        }
+        Ok(_) => Err(false),
+        Err(_) => Err(true),
+    }
+}
+
+fn connect(addr: SocketAddr, iface: Option<&str>) -> std::io::Result<TcpStream> {
+    let s = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if let Some(i) = iface {
+        s.bind_device(Some(i.as_bytes()))?;
+    }
+    s.connect_timeout(&addr.into(), TIMEOUT)?;
+    Ok(s.into())
+}
+
+/// `iface = None` bindet nicht (nur für Tests gegen Loopback).
+pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
+    let t0 = Instant::now();
+    let Some(u) = parse_url(url) else {
+        return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = ungültige URL
+    };
+    if u.https {
+        return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS in diesem Build nicht implementiert".into() };
+    }
+    let addrs = match resolve(&u.host, u.port) {
+        Ok(a) => a,
+        Err(true) => return ProbeOutcome::Timeout { after_ms: ms(t0) },
+        Err(false) => return ProbeOutcome::DnsError { duration_ms: ms(t0) },
+    };
+    let mut last = None;
+    let mut stream = None;
+    for a in addrs {
+        match connect(a, iface) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let Some(mut s) = stream else {
+        return match last.map(|e| e.kind()) {
+            Some(std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => ProbeOutcome::Timeout { after_ms: ms(t0) },
+            _ => ProbeOutcome::TcpRefused { duration_ms: ms(t0) },
+        };
+    };
+    let _ = s.set_read_timeout(Some(TIMEOUT));
+    let _ = s.set_write_timeout(Some(TIMEOUT));
+    let host_hdr = if u.port == 80 { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
+    let req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: wifi-wabbit\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        u.path
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return ProbeOutcome::HttpError { status: 0, rtt_ms: ms(t0) };
+    }
+    // Nur die Statuszeile interessiert – nicht den Body laden.
+    let mut buf = [0u8; 256];
+    let mut n = 0;
+    while n < 12 && !buf[..n].contains(&b'\n') {
+        match s.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                return ProbeOutcome::Timeout { after_ms: ms(t0) };
+            }
+            Err(_) => return ProbeOutcome::HttpError { status: 0, rtt_ms: ms(t0) },
+        }
+    }
+    let rtt_ms = ms(t0);
+    let Some(status) = parse_status(&buf[..n]) else {
+        return ProbeOutcome::HttpError { status: 0, rtt_ms };
+    };
+    classify(status, &u.path, rtt_ms)
+}
+
+pub fn parse_status(head: &[u8]) -> Option<u16> {
+    let line = std::str::from_utf8(head).ok()?;
+    let rest = line.strip_prefix("HTTP/1.")?;
+    let code = rest.get(2..5)?; // „1 204“ → ab Index 2
+    if !rest.get(1..2)?.eq(" ") {
+        return None;
+    }
+    code.parse().ok()
+}
+
+/// 2xx/3xx = erreichbar. Ausnahme `…/generate_204`: dort ist alles außer 204
+/// ein Hinweis auf ein Captive Portal bzw. einen abfangenden Proxy.
+pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
+    let ok = if path.ends_with("generate_204") { status == 204 } else { (200..400).contains(&status) };
+    if ok { ProbeOutcome::Ok { rtt_ms } } else { ProbeOutcome::HttpError { status, rtt_ms } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn url_parser() {
+        let u = parse_url("http://connectivitycheck.gstatic.com/generate_204").unwrap();
+        assert_eq!((u.https, u.host.as_str(), u.port, u.path.as_str()), (false, "connectivitycheck.gstatic.com", 80, "/generate_204"));
+        let u = parse_url("http://10.0.0.1:8080").unwrap();
+        assert_eq!((u.port, u.path.as_str()), (8080, "/"));
+        let u = parse_url("http://[::1]:81/x").unwrap();
+        assert_eq!((u.host.as_str(), u.port), ("::1", 81));
+        assert!(parse_url("https://example.org/").unwrap().https);
+        for bad in ["ftp://x", "example.org", "http://", "http://h:99999/", "http://a b/", "http://h/p\r\nX: y"] {
+            assert!(parse_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn statuszeile() {
+        assert_eq!(parse_status(b"HTTP/1.1 204 No Content\r\n"), Some(204));
+        assert_eq!(parse_status(b"HTTP/1.0 302 Found\r\n"), Some(302));
+        assert_eq!(parse_status(b"SSH-2.0-OpenSSH\r\n"), None);
+        assert_eq!(parse_status(b"HTTP/1.1 2"), None);
+        assert_eq!(parse_status(b""), None);
+    }
+
+    #[test]
+    fn captive_portal_erkennung() {
+        assert!(classify(204, "/generate_204", 5).is_ok());
+        assert_eq!(classify(200, "/generate_204", 5), ProbeOutcome::HttpError { status: 200, rtt_ms: 5 });
+        assert!(classify(200, "/", 5).is_ok());
+        assert!(classify(302, "/", 5).is_ok());
+        assert_eq!(classify(503, "/", 5), ProbeOutcome::HttpError { status: 503, rtt_ms: 5 });
+    }
+
+    fn serve_once(reply: &'static [u8]) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut b = [0u8; 512];
+                let n = c.read(&mut b).unwrap_or(0);
+                // Anfrage muss korrekt aufgebaut sein
+                assert!(std::str::from_utf8(&b[..n]).unwrap().starts_with("GET /generate_204 HTTP/1.1\r\nHost: 127.0.0.1:"));
+                let _ = c.write_all(reply);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn ende_zu_ende_gegen_lokalen_server() {
+        let p = serve_once(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+        assert!(run(None, &format!("http://127.0.0.1:{p}/generate_204")).is_ok());
+        let p = serve_once(b"HTTP/1.1 200 OK\r\n\r\nLogin bitte");
+        assert!(matches!(
+            run(None, &format!("http://127.0.0.1:{p}/generate_204")),
+            ProbeOutcome::HttpError { status: 200, .. }
+        ));
+        // Mit SO_BINDTODEVICE auf "lo" (Root bzw. Kernel ≥ 5.7)
+        let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let o = run(Some("lo"), &format!("http://127.0.0.1:{p}/generate_204"));
+        assert!(o.is_ok(), "{o:?}");
+    }
+
+    #[test]
+    fn geschlossener_port_ist_tcp_refused() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        }; // Listener wird hier geschlossen
+        assert!(matches!(run(None, &format!("http://127.0.0.1:{port}/")), ProbeOutcome::TcpRefused { .. }));
+    }
+
+    #[test]
+    fn https_und_kaputte_url_sind_ehrlich() {
+        assert!(matches!(run(None, "https://example.org/"), ProbeOutcome::TlsError { .. }));
+        assert!(matches!(run(None, "kaputt"), ProbeOutcome::HttpError { status: 0, .. }));
+    }
+}
