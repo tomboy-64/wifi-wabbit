@@ -3,15 +3,14 @@ name: CI
 # Plain push to a branch:   sanity only (checks that need no compiler - seconds)
 # Pull request, push to the default branch, tag v*, manual run:   all stages, one after the other
 #
-#  1            2 (parallel)        3 (parallel, after ALL of stage 2)    4 (each after its build)
-#  sanity ───►  test-linux          build-linux ────────────────────────► package-deb, package-arch
-#               test-windows        build-windows ──────────────────────► installer-windows
-#               test-android        build-android
-#                                              then all-green, and for tags v* the release
+#  1            2 (parallel)        3 (parallel, after ALL of 2)      4 (parallel, after ALL of 3)       5
+#  sanity ───►  test-linux          build-linux                       installer-windows                  all-green
+#               test-windows        build-windows                     package-deb                        release (tags v*,
+#               test-android        build-android                     package-arch                       after ALL of 4)
 #
 # Each stage starts only when the one before is completely green; inside a stage the jobs run side by side,
 # each on its own runner. So a red check never costs the expensive stages, and the installer and the
-# packages are made from the binaries that passed the tests.
+# packages are only made when every binary was built, and the release only when all of them exist.
 
 on:
   push:                       # every branch and every release tag (what runs is decided in "sanity")
@@ -357,7 +356,7 @@ jobs:
   # build-windows: no installer tooling has to be installed on the slow Windows runner.
   installer-windows:
     name: Installer – Windows
-    needs: [sanity, build-windows]
+    needs: [sanity, build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -381,10 +380,15 @@ jobs:
       - name: Look inside
         run: |
           7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
-          for f in wifi-wabbit.exe README.md README-de.md Uninstall.exe; do
+          for f in wifi-wabbit.exe README.md README-de.md; do
             grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
           done
           if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi
+          # The uninstaller is written at install time: current 7-Zip versions do not list it (older ones did),
+          # so it is checked in the script. makensis -WX above already fails the other way round
+          # (uninstall section without WriteUninstaller).
+          grep -q '^[[:space:]]*WriteUninstaller.*Uninstall\.exe' installer/wifi-wabbit.nsi \
+            || { echo "installer/wifi-wabbit.nsi does not write Uninstall.exe"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-installer
@@ -395,7 +399,7 @@ jobs:
 
   package-deb:
     name: Package – .deb
-    needs: [sanity, build-linux]
+    needs: [sanity, build-linux, build-windows, build-android]
     # Same image as the build: dpkg-shlibdeps takes the dependency versions (libc6 >= 2.34, ...) from the installed libraries.
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -446,7 +450,7 @@ jobs:
 
   package-arch:
     name: Package – Arch
-    needs: [sanity, build-linux]
+    needs: [sanity, build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

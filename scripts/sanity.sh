@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that need no compiler (CI job "sanity", on every push; works locally as well):
 #   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
-#                              consistency of the Linux packaging files
+#                              consistency of the Linux packaging files, format of the Android metadata
 #   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
 # On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
 #
@@ -83,6 +83,20 @@ icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
 [[ -f packaging/linux/$icon.svg ]] || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but packaging/linux/$icon.svg does not exist"
 exec_cmd=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' packaging/linux/wifi-wabbit.desktop)
 [[ $exec_cmd == wifi-wabbit ]] || err "packaging/linux/wifi-wabbit.desktop: Exec must start with wifi-wabbit (found '$exec_cmd')"
+
+# Android: cargo-apk2 reads `[package.metadata.android]` as a plain table and the activity as an array table
+# (there is no default activity). Any other form makes `cargo apk2 build` abort while reading the file,
+# or builds an app that has nothing to launch.
+android=apps/android/Cargo.toml
+grep -q '^\[package\.metadata\.android\]' "$android" \
+  || err "$android: [package.metadata.android] must be a plain table"
+if grep -q '^\[\[package\.metadata\.android\]\]' "$android"; then
+  err "$android: [[package.metadata.android]] is an array - cargo-apk2 cannot read that, use [package.metadata.android]"
+fi
+grep -q '^\[\[package\.metadata\.android\.application\.activity\]\]' "$android" \
+  || err "$android: the activity must be an array table, [[package.metadata.android.application.activity]] (cargo-apk2 has no default activity)"
+grep -q 'android\.intent\.category\.LAUNCHER' "$android" \
+  || err "$android: no LAUNCHER intent filter - the app would have nothing to start"
 
 # shell scripts, git hook and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
 for f in scripts/*.sh .githooks/pre-push packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do

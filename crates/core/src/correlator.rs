@@ -71,7 +71,7 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     if v.is_empty() {
         return None;
     }
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v.sort_by(f64::total_cmp);
     let m = v.len() / 2;
     Some(if v.len().is_multiple_of(2) {
         (v[m - 1] + v[m]) / 2.0

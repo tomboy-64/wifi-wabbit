@@ -12,7 +12,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.8.1)
+## 0. Status (version 0.8.4)
 
 | Component | Status |
 |---|---|
@@ -41,8 +41,8 @@ All statements in section 2 about operating-system APIs are **requirements/resea
 
 Pattern **"Rust core, one UI, thin platform adapters"**. The measurement logic lives in `wifi-wabbit-core`, the presentation in `wifi-wabbit-ui`. Neither knows any operating-system APIs. Platform-specific are only:
 
-- the backend implementations of the traits (`backends/linux`, `backends/windows`, `backends/android`),
-- the entry point (`apps/desktop/main.rs`, `apps/android/lib.rs`).
+- the backend implementations of the traits (`crates/backend-linux`, `crates/backend-windows`, `crates/backend-android`),
+- the entry point (`apps/desktop/src/main.rs`, `apps/android/src/lib.rs`).
 
 The core is **event-driven and counter-based**, not polling-driven. Polling remains as a fallback (e.g. BSSID change detection without an event source) and for UI refresh, but is not the primary measurement source.
 
@@ -667,7 +667,7 @@ cargo run -p wifi-wabbit -- --sim --size 400x800 # initial window size in points
 cargo build --release -p wifi-wabbit
 
 # Windows installer (NSIS 3; runs on Linux and Windows): needs wifi-wabbit.exe, README.md, README-de.md in one folder
-makensis -DVERSION=0.8.1 -DSTAGE=<folder> installer/wifi-wabbit.nsi
+makensis -DVERSION=0.8.2 -DSTAGE=<folder> installer/wifi-wabbit.nsi
 
 # What CI enforces (6.2): formatting, Clippy without warnings, Cargo.lock current, version/README consistency
 cargo fmt --all --check
@@ -706,11 +706,11 @@ cargo install cargo-apk2
 
 **Building the APK:** `scripts/build-apk.sh debug` (debug signature `~/.android/debug.keystore`, generated if needed) or `release` (your own keystore, command in the script header; **never commit the keystore** — `.gitignore` excludes `*.jks`, `*.keystore`, `*.apk`). `run` installs onto a device connected via USB debugging and starts the app. The APK is located under `target/<profile>/apk/`.
 
-**Tool choice:** According to its docs.rs page, `cargo-apk` (rust-mobile) is marked deprecated in favor of `xbuild` (last version 0.10.0, 2023); `cargo-apk2` is a further-developed fork with the same metadata format (`[package.metadata.android]`). It is a **third-party tool** — review it before using it in a corporate environment. The alternative `xbuild` has not been tried.
+**Tool choice:** According to its docs.rs page, `cargo-apk` (rust-mobile) is marked deprecated in favor of `xbuild` (last version 0.10.0, 2023); `cargo-apk2` is a further-developed fork whose metadata (`[package.metadata.android]`) differs in one point that matters: the activity is an array table (`[[package.metadata.android.application.activity]]`) and there is **no default activity**, so the launcher entry (`NativeActivity`, library name, `MAIN`/`LAUNCHER` filter) is declared in `apps/android/Cargo.toml`. It is a **third-party tool** — review it before using it in a corporate environment. The alternative `xbuild` has not been tried.
 
 **RustRover:** Open the `wifi-wabbit` folder, import the Cargo workspace. The shared run configurations are in `.run/` (desktop real/simulation/Android profile, tests, clippy, Android doctor/setup/debug/run/release). The Android configurations are shell-script configurations and run in the terminal tab. When started from the start menu, RustRover does **not** inherit the variables from `~/.bashrc`; the script therefore detects `ANDROID_HOME`, `JAVA_HOME` and `ANDROID_NDK_ROOT` itself (overridable).
 
-**Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover.
+**Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the metadata have been tested: `cargo-apk2` 1.5.0 parses `apps/android/Cargo.toml` (against a mocked-up SDK/NDK, up to the first SDK tool, `aapt2`), and the `AndroidManifest.xml` it generates from it was rendered with the `ndk-build2` library (launcher activity, library name, permissions, SDK levels). Before 0.8.3 the file was not accepted at all (`[[package.metadata.android]]`, activity as a single table). **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover.
 
 ### 6.2 Continuous integration (GitHub Actions)
 
@@ -724,21 +724,20 @@ cargo install cargo-apk2
 The decision is made in `sanity` (step "Which stages run", output `heavy`); every other job starts only when it is `true`. A feature branch therefore costs seconds per push; the big pipeline runs when a pull request is opened or updated and when something lands on the default branch (which also fills the caches). **`sanity` is not split any further:** nothing in it compiles – toolchain install, a shell script, `cargo fmt`, `cargo update --locked`, shellcheck, `desktop-file-validate`, actionlint take well under a minute together. The checks that do need a compiler (Clippy, tests, the library check of the packages) would have to build all dependencies first; they stay in the big jobs, where the build cache helps.
 
 ```
-stage 1     stage 2 (parallel)   stage 3 (parallel, after ALL of stage 2)   stage 4 (parallel, each after its build)
-sanity ──►  test-linux           build-linux ───────────────────────────►  package-deb, package-arch
-            test-windows         build-windows ─────────────────────────►  installer-windows
-            test-android         build-android
-                                           then all-green, and for tags v* the release
+stage 1     stage 2 (parallel)   stage 3 (parallel, after ALL of 2)   stage 4 (parallel, after ALL of 3)   stage 5
+sanity ──►  test-linux           build-linux                        installer-windows                    all-green
+            test-windows         build-windows                      package-deb                          release (tags v*,
+            test-android         build-android                      package-arch                         after ALL of 4)
 ```
 
-Each stage starts only when the one before is completely green; inside a stage the jobs run side by side, each on its own runner. A red check therefore never costs the expensive stages, and installer and packages are made from binaries that passed the tests.
+Each stage starts only when the one before is completely green; inside a stage the jobs run side by side, each on its own runner. A red check therefore never costs the expensive stages; installer and packages are only made when **all three** builds succeeded (the APK included, although the installer itself only needs the Windows zip), and the release only when installer and packages exist as well.
 
 * **sanity** – `scripts/sanity.sh`: the workspace version (`[workspace.package]` in `Cargo.toml`, the one source) must be the one in the status heading and the changelog row of both READMEs; every crate takes it; on a tag build the tag must be exactly `v<version>`; **the version may never be lower than the newest existing release tag** (and a new tag must be newer than all others); major/minor/patch at most 254 (Android packs them into its `versionCode`); shell scripts and the git hook have LF line endings and are executable in git; no keystores/APKs in the repository. **Packaging files:** `pkgver` in `packaging/arch/PKGBUILD` equals the version, its `depends` are exactly the Arch column of `packaging/runtime-libs.tsv`, the table is well formed, the desktop entry's `Icon`/`Exec` match the files, and these files have LF endings. Then `cargo update --workspace --locked` (Cargo.lock is current), `cargo fmt --check`, `shellcheck` (scripts and PKGBUILD), `desktop-file-validate`, `actionlint`. The other places that carry the version have no second copy: Android's `versionName`/`versionCode` come from Cargo (cargo-apk2) and are compared with the version on the finished APK; the Windows installer and the `.deb` get the version from the build.
 * **tests** – per variant Clippy with `-D warnings`, then the tests. *Linux*: core, UI, simulation, Linux backend, desktop app (log-folder rules). *Windows*: core and Windows backend, **natively on `windows-latest`** – the first real compile of the `cfg(windows)` code. *Android*: Clippy for `aarch64-linux-android` (no NDK needed) and the host tests of the Android backend. UI and simulation are platform-neutral and tested once, on Linux.
 * **builds** – release profile, the three variants side by side, **only when all tests are green**: Linux x86_64 `.tar.gz` (built on Ubuntu 22.04 for its older glibc, so it runs on more distributions; right after the build `scripts/runtime-libs.sh check` compares the libraries the binary uses with the package dependency table, see 6.4), Windows x86_64 `.zip` (the portable variant, contains `portable.txt`), Android arm64 `.apk` through `scripts/build-apk.sh release` – the same script as locally; SDK/NDK/build-tools versions are read from it. The files stay available as run artifacts for 14 days.
-* **package-deb**, **package-arch** – one job per package format, both start as soon as `build-linux` is done and take the binary out of its tarball (nothing is compiled twice). Details in 6.4.
-* **installer-windows** – after `build-windows`, on Ubuntu: `makensis` (Ubuntu package `nsis`) puts the installer together from the zip (`installer/wifi-wabbit.nsi`, 6.3), warnings are errors, and the file list of the result is checked. Nothing has to be installed on the slow Windows runner.
-* **release** – only for tags `v*`, and only when all jobs are green: creates the GitHub release with the Linux archive, the `.deb`, the Arch package, the Windows zip **and installer**, the APK and `SHA256SUMS` (a re-run updates it). Procedure: add the status heading and changelog row to both READMEs, commit with a message that starts with the version (`v0.8.1 …`) – the pre-push check (6.5) then brings `Cargo.toml`, `Cargo.lock` and the PKGBUILD to that version –, `git tag v0.8.1 && git push --tags`; `sanity` refuses a tag that does not match or is older than an existing one.
+* **package-deb**, **package-arch** – one job per package format, both start when all three builds are green and take the binary out of the Linux tarball (nothing is compiled twice). Details in 6.4.
+* **installer-windows** – when all three builds are green, on Ubuntu: `makensis` (Ubuntu package `nsis`) puts the installer together from the zip (`installer/wifi-wabbit.nsi`, 6.3), warnings are errors, and the file list of the result is checked. Nothing has to be installed on the slow Windows runner.
+* **release** – only for tags `v*`, and only when every job before it is green, installer and packages included: creates the GitHub release with the Linux archive, the `.deb`, the Arch package, the Windows zip **and installer**, the APK and `SHA256SUMS` (a re-run updates it). Procedure: add the status heading and changelog row to both READMEs, commit with a message that starts with the version (`v0.8.1 …`) – the pre-push check (6.5) then brings `Cargo.toml`, `Cargo.lock` and the PKGBUILD to that version –, `git tag v0.8.1 && git push --tags`; `sanity` refuses a tag that does not match or is older than an existing one.
 * **all-green** – one status name for branch protection. On a plain push everything but `sanity` is *skipped* and that is fine; in a full run a skipped job counts as a failure like a failed one.
 
 **Where the time goes:** the cheap checks fail first, and a red check or test stops the expensive stages (the Windows runner counts double); inside a stage the jobs run side by side on separate runners, so a stage lasts as long as its slowest job – in total sanity + slowest test + slowest build + slowest of installer/packages, i.e. about the Windows chain. The price of the stages: builds no longer overlap with the tests, so a fully green run takes about as long as the slowest test job longer than with everything in parallel; every job has its own `rust-cache` (written only from the default branch, read by other branches, pull requests and tags); a job installs only the Rust targets it needs (`RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml`, which would fetch the Android targets everywhere); test builds carry no debug info; `cargo-apk2` is cached; a newer push cancels the older run of the same branch.
@@ -851,6 +850,9 @@ Verification status overall: `cargo fmt --check` and `cargo clippy -D warnings` 
 
 | Version | Changes |
 |---|---|
+| 0.8.4 | **CI fix:** the installer job's "Look inside" step failed with "missing in the installer: Uninstall.exe" – the runner's 7-Zip 26 does not list the uninstaller (it is written at install time; the older 7-Zip used for the local test did list it). The listing now checks `wifi-wabbit.exe`, `README.md`, `README-de.md` and the absence of `portable.txt`; the uninstaller is checked in `installer/wifi-wabbit.nsi` (`WriteUninstaller`), and `makensis -WX` already fails the other way round. The installer itself was fine. |
+| 0.8.3 | **Project check.** Fixed: `apps/android/Cargo.toml` was not accepted by `cargo apk2` at all (`[[package.metadata.android]]` as an array, activity as a single table) – now a plain table plus `[[…application.activity]]` with `NativeActivity`, library name and `MAIN`/`LAUNCHER` filter (cargo-apk2 has no default activity; your package name `wifiwabbit.app` is kept); `scripts/sanity.sh` guards that format; `median()` in the correlator no longer panics on NaN; two wrong paths in section 1.1 and the cargo-apk2 notes in 6.1 corrected. Re-checked: formatting, Clippy and all 253 host tests, the release binary against the library table, the NSIS script, shellcheck/actionlint. **Not repeatable in this session:** Clippy for the Android/Windows targets (target libraries not installable); the only Rust change is the one-line `median` fix in `core`, which the host build covers. |
+| 0.8.2 | **CI:** the Windows installer and the `.deb`/Arch packages now start only when **all three** builds (Linux, Windows, Android) succeeded – before, each waited only for its own build – and the release only when installer and packages exist as well. |
 | 0.8.1 | **Pre-push check** (`scripts/pre-push-check.sh`, git hook in `.githooks/`, section 6.5): the version in a commit subject `vX.Y.Z …` is carried into `Cargo.toml`, `Cargo.lock` and the Arch `PKGBUILD` (`pkgver`, `depends`; new `scripts/sync-version.sh`), a push is refused when the READMEs lack the heading and changelog row for it, `sanity.sh` and `cargo fmt` run locally, and corrections amend an unpublished HEAD. **CI:** the jobs now run in stages – sanity, then all tests in parallel, then (only after all are green) all builds in parallel, then the Windows installer and the `.deb`/Arch packages; the builds no longer run beside the tests. |
 | 0.8.0 | **Linux packages:** `.deb` (`scripts/build-deb.sh`) with dependency tracking – `dpkg-shlibdeps` for the linked libraries plus a table (`packaging/runtime-libs.tsv`) for the X11/Wayland/OpenGL libraries the program loads itself, a guard that fails when binary and table disagree – and an Arch package (`packaging/arch/PKGBUILD`, `scripts/build-arch.sh`), each as a separate CI job after the Linux build, installed and removed again inside the job, published with the release; menu entry and icon. No AppImage (6.4). **CI:** a plain push to a branch now runs only the `sanity` job (no compiler); the full pipeline runs for pull requests, the default branch, tags and manual runs; `all-green` accepts the skipped jobs of a plain push only. Sanity also checks the packaging files. **Linux program:** installed from a package (below `/usr`) the logs go to `~/.local/share/wifi-wabbit/logs` instead of next to the unwritable executable. |
 | 0.7.1 | **Various build fixes** |
