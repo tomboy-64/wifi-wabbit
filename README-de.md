@@ -10,7 +10,7 @@ Technische Grundlage ist ein plattformneutraler Rust-Kern (`wifi-wabbit-core`), 
 
 ---
 
-## 0. Status (Version 0.8.5)
+## 0. Status (Version 0.8.6)
 
 | Baustein | Stand |
 |---|---|
@@ -864,6 +864,7 @@ Nach einer Änderung am Master: `scripts/make-icons.sh` (braucht `rsvg-convert`,
 
 | Version | Änderungen |
 |---|---|
+| 0.8.6 | **CI-Korrektur (Android):** die APK wird gebaut; der Schritt „Check and name the APK“ scheiterte, weil `cargo-apk2` zwei Dateien in `target/release/apk/` hinterlässt – `wifi-wabbit-unaligned.apk` (Zwischenstand) und `wifi-wabbit.apk` (ausgerichtet und signiert) – und die Prüfung genau eine wollte. Sie ignoriert jetzt `*-unaligned.apk`. **`.gitignore`:** `dist/` (Ausgabeordner von `build-deb.sh`/`build-arch.sh`), `*.p12`, `*.pfx`, `.env` (die Schlüssel, die `sanity.sh` schon ablehnt), Editor- und Systemdateien (`.vscode/`, `*.swp`, `.DS_Store`, `__pycache__/`). |
 | 0.8.5 | **App-Icon** (Hase mit WLAN-Bögen; Abschnitt 6.6): Master-SVG, Generator und erzeugte Dateien in `assets/icon/`, `scripts/make-icons.sh [--check]`. Verwendet für das Fenster-Icon (alle Desktops), die `.deb`-/Arch-Pakete (alle `hicolor`-Größen statt des alten Platzhalter-SVG), den Windows-Installer (Setup-/Deinstallations-Icon, Verknüpfungen, Apps & Features), `wifi-wabbit.exe` (`apps/desktop/build.rs` mit `winresource`; bestmöglich, ein fehlender Ressourcen-Compiler warnt nur) und den Android-Launcher (adaptiv + monochrom, `resources`/`icon` in `apps/android/Cargo.toml`). `scripts/sanity.sh` prüft die Icon-Dateien und die Android-Metadaten-Pfade. **Noch nicht auf einem echten Windows-, Wayland- oder Android-Gerät gesehen.** |
 | 0.8.4 | **CI-Korrektur:** der Schritt „Look inside“ des Installer-Jobs scheiterte mit „missing in the installer: Uninstall.exe“ – das 7-Zip 26 des Runners listet den Uninstaller nicht auf (er entsteht erst bei der Installation; das ältere 7-Zip des lokalen Tests listete ihn). Die Liste prüft jetzt `wifi-wabbit.exe`, `README.md`, `README-de.md` und das Fehlen von `portable.txt`; der Uninstaller wird im Skript `installer/wifi-wabbit.nsi` geprüft (`WriteUninstaller`), und `makensis -WX` schlägt umgekehrt ohnehin an. Der Installer selbst war in Ordnung. |
 | 0.8.3 | **Projektprüfung.** Behoben: `apps/android/Cargo.toml` wurde von `cargo apk2` gar nicht akzeptiert (`[[package.metadata.android]]` als Array, Activity als einzelne Tabelle) – jetzt eine einfache Tabelle plus `[[…application.activity]]` mit `NativeActivity`, Bibliotheksname und `MAIN`/`LAUNCHER`-Filter (cargo-apk2 kennt keine Standard-Activity; dein Paketname `wifiwabbit.app` bleibt); `scripts/sanity.sh` bewacht dieses Format; `median()` im Korrelator stürzt bei NaN nicht mehr ab; zwei falsche Pfade in Abschnitt 1.1 und die cargo-apk2-Hinweise in 6.1 korrigiert. Erneut geprüft: Formatierung, Clippy und alle 253 Host-Tests, die Release-Binärdatei gegen die Bibliothekstabelle, das NSIS-Skript, shellcheck/actionlint. **In dieser Sitzung nicht wiederholbar:** Clippy für die Android-/Windows-Ziele (Ziel-Bibliotheken nicht installierbar); die einzige Rust-Änderung ist die Einzeiler-Korrektur an `median` in `core`, die der Host-Build abdeckt. |

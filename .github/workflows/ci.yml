@@ -335,7 +335,8 @@ jobs:
         env:
           VERSION: ${{ needs.sanity.outputs.version }}
         run: |
-          mapfile -t apks < <(find target -path '*/apk/*.apk')
+          # cargo-apk2 leaves two files: <name>-unaligned.apk (intermediate) and <name>.apk (aligned and signed)
+          mapfile -t apks < <(find target -path '*/apk/*.apk' ! -name '*-unaligned.apk')
           [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK, found: ${apks[*]:-none}"; exit 1; }
           build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
           "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "${apks[0]}" | head -n 3

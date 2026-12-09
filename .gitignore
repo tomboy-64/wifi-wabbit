@@ -13,3 +13,15 @@ installer/*.exe
 *.pkg.tar.*
 packaging/arch/src/
 packaging/arch/pkg/
+dist/
+
+# secrets (scripts/sanity.sh refuses them in the repository)
+*.p12
+*.pfx
+.env
+
+# editors, system files, Python
+.vscode/
+*.swp
+.DS_Store
+__pycache__/
