@@ -16,7 +16,9 @@ use crate::models::*;
 use crate::sink::*;
 use crate::traits::*;
 
-const RSSI_HISTORY: usize = 240; // 2 min at 500 ms
+/// RSSI graph window; samples are timestamped, so the time axis does not depend on the poll interval.
+pub const RSSI_WINDOW_MS: i64 = 120_000;
+const RSSI_MAX_SAMPLES: usize = 2400; // 2 min at the fastest poll (100 ms) is 1200
 const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
 const SCAN_EVERY: Duration = Duration::from_secs(2);
@@ -110,7 +112,8 @@ pub struct UiState {
     /// (rx, tx) in bit/s – from byte counters, no traffic of our own (C1).
     pub throughput_bps: Option<(f64, f64)>,
     pub perf: PerformanceSample,
-    pub rssi_history: VecDeque<i16>,
+    /// (timestamp, dBm) of the last [`RSSI_WINDOW_MS`].
+    pub rssi_history: VecDeque<(TimestampMs, i16)>,
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
@@ -349,7 +352,10 @@ impl Worker {
             st.throughput_bps = throughput;
             st.perf = perf;
             if let Some(r) = rssi {
-                push_capped(&mut st.rssi_history, r, RSSI_HISTORY);
+                push_capped(&mut st.rssi_history, (now, r), RSSI_MAX_SAMPLES);
+                while st.rssi_history.front().is_some_and(|(t, _)| now - *t > RSSI_WINDOW_MS) {
+                    st.rssi_history.pop_front();
+                }
             }
             if st.visits.is_empty()
                 && let Some(c) = &conn

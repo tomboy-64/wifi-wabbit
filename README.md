@@ -12,17 +12,17 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.3.0)
+## 0. Status (version 0.4.0)
 
 | Component | Status |
 |---|---|
 | `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 18 unit tests green |
 | `backend-sim`: simulation backend with Desktop and Android profiles | **implemented** (UI development, demo, gap presentation) |
-| `ui`: egui interface (wide dashboard + narrow tabs) | **implemented**, visually checked under Xvfb |
+| `ui`: egui interface (continuous 1–3 column layout, text zoom, nothing ever hidden), 3 layout tests | **implemented**, visually checked under Xvfb at 320 – 1900 px width, including 130 % zoom and a 360 px-high landscape window |
 | `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started, Windows target type-checked only |
 | `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. The app currently shows the **simulation** only (Android profile) |
 | Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. No CI (GitHub Actions or similar) exists |
-| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, HTTP probe | **implemented, 51 tests green — but developed without Wi-Fi hardware.** Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution), DHCP lease parsers on sample texts. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhclient installations (A3) |
+| `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, HTTP probe | **implemented, 52 tests green — but developed without Wi-Fi hardware.** Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution), DHCP lease parsers on sample texts. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhclient installations (A3) |
 | Real backends `windows`, `android` (JNI) | **open** — only the simulation runs there so far |
 | Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver); HTTPS, Windows, Android **open** |
 | UI language | **English only** (strings are hard-coded); a translation layer for further languages is **open** |
@@ -53,7 +53,7 @@ The core is **event-driven and counter-based**, not polling-driven. Polling rema
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │  UI layer  (wifi-wabbit-ui, egui/eframe)                            │
-│    wide ≥ 980 px: dashboard + side panel       narrow: 5 tabs       │
+│    1–3 columns by window width, one scrolling page, text zoom       │
 │    identical code on Windows, Linux, Android                        │
 └──────────────────────────────┬──────────────────────────────────────┘
                                │  reads UiState, writes Settings
@@ -166,11 +166,11 @@ Mapping of the seven NetHawk functional areas:
 | 4 | Access points of the connected SSID | AP table with k/v/r chips | `own_ssid_aps` |
 | 5 | Other detected Wi-Fi networks | foreign-network table, hidden SSIDs | `other_networks` |
 | 6 | Recording & log analysis (CSV, reason code) | sink + log panel | `log`, `recording_info` |
-| 7 | Collapsible network/online-check panel | side panel (wide) or tabs | `network_details`, `active_probe` |
+| 7 | Collapsible network/online-check panel | card in the page flow | `network_details`, `active_probe` |
 
 In addition to NetHawk: finding texts (`findings`), anomalies, capability display, Linux/Android.
 
-**Responsive layout:** from 980 px width, a dashboard with a right side panel and a bottom log; below that, five tabs `Live · Roaming · Scan · Active · Log`. The "Active" tab is colored (orange) apart from the passive (blue) ones.
+**Responsive layout:** one continuous layout instead of modes — 1, 2 or 3 columns depending on window width (one column per 380 points), every card always present, one scrolling page. At one column a jump bar `Live · Roaming · Scan · Active · Log` scrolls to the section. Details: H5.
 
 ---
 
@@ -239,6 +239,8 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 **Linux — DHCP lease (implemented, `crates/backend-linux/src/dhcp.rs`):** The kernel has no API for it; the lease lives in the DHCP client. Sources in this order, first match wins: (1) systemd-networkd `/run/systemd/netif/leases/<ifindex>`, (2) NetworkManager via `nmcli -t device show <if>` (`DHCP4.OPTION[…]`; also delivers DHCP option 252 = WPAD), (3) ISC `dhclient` lease files. A lease is used only if its address equals the address currently configured on the interface (protection against stale files). If nothing matches (static configuration, `dhcpcd`, `udhcpc`, unreadable files), *DHCP*, *DHCP server* and the lease times stay "not measurable" — "static" is never claimed. networkd's file carries no timestamps: "obtained" is the file's modification time and "expires" is that plus `LIFETIME`; if that lies in the past while the address is still configured, the lease has been renewed and the expiry is shown as "not measurable" rather than as a wrong time. The result is cached for 20 s because the lookup may start `nmcli` (2 s timeout). The lease formats are private to their clients, so the parsers are tolerant. **Not verified against real NetworkManager/networkd installations.**
 
 **Proxy and WPAD (three-valued):** `NetworkDetails.proxy`/`wpad` are `Option<Option<String>>` — outer `None` = not measurable, `Some(None)` = measured, none configured, `Some(Some(url))` = configured. On Linux, proxy is always "not measurable"; WPAD is shown only if DHCP option 252 was seen — "none" is never claimed because DNS-based discovery (`wpad.<domain>`) is not checked. In the UI, hovering over the "WPAD" label explains the protocol (tooltip).
+
+**Address lists ("none" vs. "not measurable"):** IPv4 (all addresses of the interface, not only the first) and IPv6 are shown as separate rows in the connection card and the network profile. An empty list is **measured as empty** and shown as "none" in the warning color for IPv4, gateways and DNS (no IPv4 address is a finding) and in muted gray for IPv6 (often legitimately absent); "not measurable" is reserved for values the platform cannot deliver.
 
 **Android:** `WifiInfo` for RSSI, frequency, link Rx/Tx rate and PHY standard (version-dependent); IP/gateway/subnet/DNS from `LinkProperties`. **Without location permission (and without enabled location services) Android returns placeholders** (`<unknown ssid>`, `02:00:00:00:00:00`); the UI must show this as "permission missing" instead of as a value.
 
@@ -466,7 +468,7 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 
 **Why:** Otherwise the tool suggests a passivity it does not have.
 
-**All platforms:** identical, one code base (`wifi-wabbit-ui`). Wide: dashboard + side panel; narrow: tabs `Live / Roaming / Scan / Active / Log`.
+**All platforms:** identical, one code base (`wifi-wabbit-ui`). The online-check card keeps its orange frame and badge at every column count.
 
 #### H2 · Capability display
 
@@ -487,6 +489,22 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 #### H4 · Portability and size *(new)*
 
 **What:** Desktop: a single executable, no installation, no mandatory configuration (like NetHawk, also runnable from a USB stick). NetHawk's 1 MB goal is **not** reached with egui; a few MB is realistic. Release profile: `opt-level="s"`, LTO, `strip`, `panic="abort"`, renderer `glow` instead of `wgpu`. Measured (Linux x86_64, release): **about 5.9 MB**.
+
+#### H5 · Readability on any screen *(new)*
+
+**What:** Everything stays readable and everything stays reachable — on a 4K monitor as well as on a 320-point phone or a landscape phone. The UI does this with one continuous layout, not with modes:
+
+- **Type scale:** the whole scale is replaced (small 13.5, body 15, monospace 14.5, heading 20 pt; egui's defaults of 9 pt for small text were the cause of unreadable table headers). Nothing in the UI is set below 13.5 pt; table headers and the counters card use the same sizes as the rest.
+- **Columns by width:** 1, 2 or 3 columns, one per 380 points. No card is ever hidden or moved behind a tab; at one column the page is a single scrolling list with a jump bar (`Live · Roaming · Scan · Active · Log`) that scrolls to the section.
+- **Cards adapt to their own width,** not to the window: key/value tables switch to stacked rows (key above value), the AP table becomes a compact list, the counters grid reduces its columns. A narrow column in a wide window is therefore as readable as a phone.
+- **Short windows** (< 480 points high, e.g. a landscape phone): the header scrolls with the page and the log becomes a card instead of a docked panel, so content gets the full height. The docked log appears only in windows ≥ 880 points high with two or more columns.
+- **Text size is the escape hatch:** `A-` / `%` / `A+` in the header (and Ctrl +/-/0 on desktop) zoom everything in 10 % steps; the layout reflows into fewer columns instead of shrinking or clipping. Header items and badges wrap as whole widgets and are never cut off at the window edge.
+
+**RSSI graph:** y-axis in dBm with the quality thresholds at -60 and -70 dBm (green / yellow / red zones), a time axis ("2 min ago … now") backed by real timestamps (120 s window), and the current value as a label at the line's end. The row label has a tooltip explaining RSSI (units, direction of the scale, rule of thumb, what RSSI does not include). The *Signal* row shows dBm, a percentage and a quality word in the same color, plus a bar.
+
+**Why:** A diagnosis tool is used standing next to an access point with a phone as often as at a desk; a layout that drops panels or shrinks text below readability there is useless.
+
+**Tested:** `ui` unit tests (column count follows width; every card appears exactly once in every layout; every jump target exists) and screenshots as listed in 6. Not tested: real touch devices, system font-size settings on Android, high-DPI scaling on Windows.
 
 ---
 
@@ -523,7 +541,7 @@ Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backe
 2. **Linux first (backend):** ~~`nl80211` EventSource (SoftMAC *and* FullMAC events, CQM), `/sys` stats, `GET_STATION` counters, `GET_SCAN` + `ie_parser`~~ ✔ (without hardware test). Open: hardware check, `wpa_supplicant` control socket (roam duration including handshake), `sock_diag`. DHCP lease ✔ (systemd-networkd, NetworkManager, dhclient; no test on real installations).
 3. **Windows (backend):** `EvtSubscribe` (WLAN-AutoConfig), `GetIfTable2`, `WlanGetNetworkBssList` + shared IE parser, `GetPerTcpConnectionEStats` (admin).
 4. ~~**Correlator + sink:** windowing, baseline, CSV rotation.~~ ✔ (further anomaly metrics open)
-5. ~~**UI:** dashboard, tabs, capability chips, anomaly view.~~ ✔ (against simulation)
+5. ~~**UI:** responsive layout, capability chips, anomaly view.~~ ✔ (against simulation)
 6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Open: TLS, Windows (`IP_UNICAST_IF`), Android (`Network.bindSocket`), retry logic (D1).
 7. **Android backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`; runtime broadcasts; inference heuristic; APK build and device test.
 8. **Compliance review:** manifest (H3), foreground service, no hidden APIs.
@@ -553,6 +571,7 @@ cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux
 cargo run -p wifi-wabbit
 cargo run -p wifi-wabbit -- --sim                # simulation (desktop profile)
 cargo run -p wifi-wabbit -- --android-profile    # simulation with Android gaps ("not measurable")
+cargo run -p wifi-wabbit -- --sim --size 400x800 # initial window size in points (layout checks)
 
 # Release (small)
 cargo build --release -p wifi-wabbit
@@ -593,7 +612,7 @@ cargo install cargo-apk2
 
 **Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover. The Android app so far contains only the simulation (Android profile), no JNI backend.
 
-Verification status overall: `cargo test` for `core` (18) and `backend-linux` (51) green; desktop binary started under Xvfb and checked by screenshot (wide: dashboard; narrow 400 px: tabs, Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log; wide layout re-checked after the English UI change). **No run with real Wi-Fi hardware.** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
+Verification status overall: `cargo test` for `core` (18), `backend-linux` (52) and `ui` (3) green; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware.** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
 
 ---
 
@@ -627,6 +646,7 @@ Verification status overall: `cargo test` for `core` (18) and `backend-linux` (5
 
 | Version | Changes |
 |---|---|
+| 0.4.0 | **UI:** larger type scale (table headers and the counters card were too small); one continuous 1–3 column layout instead of wide/tab modes — nothing is hidden on small screens, jump bar at one column, text zoom `A-`/`A+`; RSSI graph with dBm axis, quality zones, time axis and an RSSI tooltip; IPv4 (all addresses) shown next to IPv6, empty lists shown as "none"; badges never clipped. **Desktop:** `--size WxH` option. |
 | 0.3.0 | **Fix:** the Linux online check resolved no hostname at all (DNS error every time) — regression test added. **New:** DHCP, DHCP server and lease times on Linux (networkd / NetworkManager / dhclient); WPAD tooltip; proxy/WPAD are now three-valued (no more "none" where nothing was measured). **UI, log messages and finding texts are now English.** |
 | 0.2.2 | Documentation and code comments in English; German README kept as `README-de.md` |
 | 0.2.1 | RustRover project (`.run/`, `rust-toolchain.toml`), `scripts/build-apk.sh` for the APK |

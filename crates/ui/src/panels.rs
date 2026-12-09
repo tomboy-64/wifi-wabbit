@@ -1,10 +1,15 @@
 //! All cards are pure functions `(&mut Ui, &UiState, …)` and are used identically
-//! by the desktop dashboard **and** by the Android tabs.
+//! on every platform and in every layout.
+//!
+//! Every card adapts to **its own width** (`ui.available_width()`), not to the
+//! window: key/value lists stack, AP tables turn into compact entries, counter
+//! grids lose columns. Nothing relies on horizontal scrolling except the
+//! roaming timeline, which is a time axis by nature.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
+use eframe::egui::{self, Align, FontFamily, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui};
 use wifi_wabbit_core::correlator::RoamingEvent;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
@@ -13,19 +18,38 @@ use crate::theme::*;
 
 pub type SharedSettings = Arc<Mutex<Settings>>;
 
-fn ips(v: &[IpAddr]) -> Option<String> {
-    (!v.is_empty()).then(|| v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "))
+/// Card width from which the AP table is drawn as a table (without / with SSID column).
+const AP_TABLE_MIN: f32 = 540.0;
+const AP_TABLE_MIN_SSID: f32 = 680.0;
+/// Width of one label+value pair in the counter grid.
+const COUNTER_PAIR_W: f32 = 215.0;
+
+fn mono(s: impl Into<String>) -> RichText {
+    RichText::new(s).monospace()
 }
 
 fn time_opt(ts: Option<TimestampMs>) -> Option<String> {
     ts.map(fmt_time)
 }
 
+/// Address list, one per line. Empty = measured and none configured.
+fn addr_list(ui: &mut Ui, v: &[IpAddr], warn_if_none: bool) {
+    if v.is_empty() {
+        ui.label(none(warn_if_none));
+        return;
+    }
+    ui.vertical(|ui| {
+        for a in v {
+            ui.add(egui::Label::new(mono(a.to_string())).wrap());
+        }
+    });
+}
+
 /// Three-valued setting: not measurable / measured, none configured / value.
 fn configured(v: &Option<Option<String>>) -> RichText {
     match v {
         None => na(),
-        Some(None) => muted("none"),
+        Some(None) => none(false),
         Some(Some(s)) => RichText::new(s),
     }
 }
@@ -46,6 +70,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
             ui.label(muted("No connection observed yet …"));
             return;
         }
+        // A time axis: scrolls horizontally, the newest AP stays in view.
         ScrollArea::horizontal().id_salt("timeline").stick_to_right(true).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let last = st.visits.len() - 1;
@@ -63,7 +88,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 ui.label(muted(fmt_time(v.since)).small());
-                                ui.label(RichText::new(v.bssid.to_string()).monospace().strong());
+                                ui.label(mono(v.bssid.to_string()).strong());
                                 ui.horizontal(|ui| {
                                     dot(ui, color);
                                     ui.label(match &v.probe {
@@ -79,7 +104,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
                                         Some(false) => t.push_str(" · ~full handshake"),
                                         None => {}
                                     }
-                                    ui.label(muted(t).small()).on_hover_text("~ = inferred from the roam duration, not a measurement");
+                                    tip_ui(ui.label(muted(t).small()), "~ = inferred from the roam duration, not a measurement");
                                 }
                             });
                         });
@@ -94,127 +119,172 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
 pub fn connection(ui: &mut Ui, st: &UiState) {
     card(ui, "Current connection", Some(Axis::Passive), |ui| {
         let Some(c) = &st.connection else {
-            ui.label(RichText::new(st.connection_err.clone().unwrap_or_else(|| "Not connected".into())).color(WARN));
+            ui.add(egui::Label::new(RichText::new(st.connection_err.clone().unwrap_or_else(|| "Not connected".into())).color(WARN)).wrap());
             return;
         };
-        egui::Grid::new("conn_grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-            kv(ui, "SSID", RichText::new(&c.ssid).strong());
-            kv(ui, "BSSID", RichText::new(c.bssid.to_string()).monospace());
-            kv_opt(ui, "IPv4", c.ipv4.map(|i| i.to_string()));
-            ui.label(muted("Signal"));
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::ProgressBar::new(c.signal_pct as f32 / 100.0)
-                        .desired_width(110.0)
-                        .fill(rssi_color(c.rssi_dbm)),
-                );
-                ui.label(RichText::new(format!("{} dBm · {} %", c.rssi_dbm, c.signal_pct)).color(rssi_color(c.rssi_dbm)));
-            });
-            ui.end_row();
-            kv(ui, "Channel / band", RichText::new(format!("{} · {} ({} MHz)", c.channel, c.band.label(), c.freq_mhz)));
-            kv(ui, "Wi-Fi standard", RichText::new(c.standard.label()));
-            kv_opt(
-                ui,
-                "Rx / Tx",
-                c.rx_mbps.zip(c.tx_mbps).map(|(r, t)| format!("{r:.0} / {t:.0} Mbit/s")),
-            );
-            ui.label(muted("Online check"));
-            match st.visits.last().map(|v| &v.probe) {
-                Some(p @ ProbeState::Done(o)) => ui.label(RichText::new(o.label()).color(probe_color(p))),
-                Some(ProbeState::Pending) => ui.label(RichText::new("checking …").color(WARN)),
-                _ => ui.label(muted("no check since last AP change")),
-            };
-            ui.end_row();
-        });
+        let signal_tip = format!(
+            "{RSSI_TIP}\n\nThe percentage is a convenience scale derived from dBm (OS-specific, e.g. -100 dBm = 0 %, \
+             -50 dBm = 100 % on Linux). Rely on the dBm value."
+        );
+        let probe = st.visits.last().map(|v| &v.probe);
+        kv_table(
+            ui,
+            "conn_grid",
+            vec![
+                Row::text("SSID", RichText::new(&c.ssid).strong()),
+                Row::text("BSSID", mono(c.bssid.to_string())),
+                Row::new("IPv4", |ui| match c.ipv4 {
+                    Some(ip) => {
+                        ui.label(mono(ip.to_string()));
+                    }
+                    None => {
+                        ui.label(none(true));
+                    }
+                }),
+                Row::new("Signal", |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{} dBm · {} % · {}", c.rssi_dbm, c.signal_pct, rssi_quality(c.rssi_dbm)))
+                                .color(rssi_color(c.rssi_dbm)),
+                        )
+                        .wrap(),
+                    );
+                    let bar_w = ui.available_width().min(220.0);
+                    ui.add(egui::ProgressBar::new(c.signal_pct as f32 / 100.0).desired_width(bar_w).desired_height(10.0).fill(rssi_color(c.rssi_dbm)));
+                })
+                .tip(&signal_tip),
+                Row::text("Channel / band", RichText::new(format!("{} · {} ({} MHz)", c.channel, c.band.label(), c.freq_mhz))),
+                Row::text("Wi-Fi standard", RichText::new(c.standard.label())),
+                Row::opt("Rx / Tx", c.rx_mbps.zip(c.tx_mbps).map(|(r, t)| format!("{r:.0} / {t:.0} Mbit/s"))),
+                Row::new("Online check", |ui| {
+                    let t = match probe {
+                        Some(p @ ProbeState::Done(o)) => RichText::new(o.label()).color(probe_color(p)),
+                        Some(ProbeState::Pending) => RichText::new("checking …").color(WARN),
+                        _ => muted("no check since last AP change"),
+                    };
+                    ui.add(egui::Label::new(t).wrap());
+                }),
+            ],
+        );
 
-        ui.add_space(6.0);
-        ui.label(muted("RSSI over the last 2 minutes").small());
-        sparkline(ui, &st.rssi_history, 56.0);
+        ui.add_space(8.0);
+        hint_label(ui, "RSSI (dBm) over the last 2 minutes", Some(RSSI_TIP));
+        rssi_graph(ui, &st.rssi_history, 124.0);
 
-        ui.add_space(6.0);
-        ui.label(muted("Counters & passive performance").small());
-        egui::Grid::new("stat_grid").num_columns(4).spacing([14.0, 3.0]).show(ui, |ui| {
-            let s = &st.stats;
-            let n = |v: Option<u64>| v.map(|x| x.to_string());
-            for (i, (k, v)) in [
-                ("Retries", n(s.retries)),
-                ("Beacon loss", n(s.beacon_loss)),
-                ("rx_errors", n(s.rx_errors)),
-                ("tx_errors", n(s.tx_errors)),
-                ("rx_dropped", n(s.rx_dropped)),
-                ("tx_dropped", n(s.tx_dropped)),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                ui.label(muted(k).small());
-                ui.label(v.map(|x| RichText::new(x).monospace()).unwrap_or_else(na));
-                if i % 2 == 1 {
-                    ui.end_row();
-                }
+        ui.add_space(8.0);
+        ui.label(muted("Counters & passive performance"));
+        ui.add_space(2.0);
+        counters(ui, st);
+    });
+}
+
+fn counters(ui: &mut Ui, st: &UiState) {
+    let s = &st.stats;
+    let num = |v: Option<u64>| v.map(|x| mono(x.to_string())).unwrap_or_else(na);
+    let rate = |v: Option<(f64, f64)>, tx: bool| v.map(|t| mono(format!("{:.2} Mbit/s", (if tx { t.1 } else { t.0 }) / 1e6))).unwrap_or_else(na);
+    let ms = |v: Option<f32>| v.map(|x| mono(format!("{x:.1} ms"))).unwrap_or_else(na);
+    let items: Vec<(&str, RichText)> = vec![
+        ("Retries", num(s.retries)),
+        ("Beacon loss", num(s.beacon_loss)),
+        ("rx_errors", num(s.rx_errors)),
+        ("tx_errors", num(s.tx_errors)),
+        ("rx_dropped", num(s.rx_dropped)),
+        ("tx_dropped", num(s.tx_dropped)),
+        ("Throughput Rx", rate(st.throughput_bps, false)),
+        ("Throughput Tx", rate(st.throughput_bps, true)),
+        ("TCP RTT", ms(st.perf.tcp_rtt_ms)),
+        ("DNS latency", ms(st.perf.dns_latency_ms)),
+    ];
+    // As many label/value pairs per row as fit.
+    let pairs = ((ui.available_width() / COUNTER_PAIR_W).floor() as usize).clamp(1, 3);
+    egui::Grid::new("stat_grid").num_columns(pairs * 2).spacing([16.0, 6.0]).show(ui, |ui| {
+        for (i, (k, v)) in items.into_iter().enumerate() {
+            ui.label(muted(k));
+            ui.label(v);
+            if (i + 1) % pairs == 0 {
+                ui.end_row();
             }
-            let bps = |b: f64| format!("{:.2} Mbit/s", b / 1e6);
-            ui.label(muted("Throughput Rx").small());
-            ui.label(st.throughput_bps.map(|t| RichText::new(bps(t.0)).monospace()).unwrap_or_else(na));
-            ui.label(muted("Throughput Tx").small());
-            ui.label(st.throughput_bps.map(|t| RichText::new(bps(t.1)).monospace()).unwrap_or_else(na));
-            ui.end_row();
-            let ms = |v: Option<f32>| v.map(|x| RichText::new(format!("{x:.1} ms")).monospace()).unwrap_or_else(na);
-            ui.label(muted("TCP-RTT").small());
-            ui.label(ms(st.perf.tcp_rtt_ms));
-            ui.label(muted("DNS latency").small());
-            ui.label(ms(st.perf.dns_latency_ms));
-            ui.end_row();
-        });
+        }
     });
 }
 
 // ───────────────────────── 4/5 · AP tables ─────────────────────────
 
+fn cap_chips(ui: &mut Ui, a: &ApEntry) {
+    let c = &a.caps;
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    cap_chip(ui, "k", c.k, c.k_neighbor_report.map(|b| format!("Neighbor report: {}", yn(b))).as_deref());
+    cap_chip(ui, "v", c.v, c.v_wnm_sleep.map(|b| format!("WNM sleep: {}", yn(b))).as_deref());
+    cap_chip(ui, "r", c.r, c.r_over_ds.map(|b| format!("FT over-DS: {}", yn(b))).as_deref());
+}
+
+fn ap_ssid(a: &ApEntry) -> RichText {
+    match &a.ssid {
+        Some(s) => RichText::new(s),
+        None => muted("(hidden)").italics(),
+    }
+}
+
+/// Wide: a table. Narrow: one compact two-line entry per AP – same information.
 fn ap_table(ui: &mut Ui, id: &str, rows: &[&ApEntry], connected: Option<Bssid>, show_ssid: bool) {
-    ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
-        egui::Grid::new(id).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-            ui.label("");
-            if show_ssid {
-                ui.label(muted("SSID").small());
+    let need = if show_ssid { AP_TABLE_MIN_SSID } else { AP_TABLE_MIN };
+    if ui.available_width() >= need {
+        ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+            egui::Grid::new(id).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
+                ui.label("");
+                let heads: &[&str] = if show_ssid { &["SSID", "BSSID", "Channel", "dBm", "Standard", "k · v · r"] } else { &["BSSID", "Channel", "dBm", "Standard", "k · v · r"] };
+                for h in heads {
+                    ui.label(RichText::new(*h).strong().color(MUTED));
+                }
+                ui.end_row();
+                for a in rows {
+                    if connected == Some(a.bssid) {
+                        dot(ui, PASSIVE);
+                    } else {
+                        ui.label("");
+                    }
+                    if show_ssid {
+                        ui.label(ap_ssid(a));
+                    }
+                    ui.label(mono(a.bssid.to_string()));
+                    ui.label(format!("{} · {}", a.channel, a.band.label()));
+                    ui.label(RichText::new(a.rssi_dbm.to_string()).color(rssi_color(a.rssi_dbm)).strong());
+                    ui.label(a.standard.label());
+                    ui.horizontal(|ui| cap_chips(ui, a));
+                    ui.end_row();
+                }
+            });
+        });
+    } else {
+        for (i, a) in rows.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
             }
-            for h in ["BSSID", "Channel", "dBm", "Standard", "k · v · r"] {
-                ui.label(muted(h).small());
-            }
-            ui.end_row();
-            for a in rows {
+            ui.horizontal(|ui| {
                 if connected == Some(a.bssid) {
                     dot(ui, PASSIVE);
-                } else {
-                    ui.label("");
                 }
-                if show_ssid {
-                    ui.label(match &a.ssid {
-                        Some(s) => RichText::new(s),
-                        None => muted("(hidden)").italics(),
-                    });
-                }
-                ui.label(RichText::new(a.bssid.to_string()).monospace());
-                ui.label(format!("{} · {}", a.channel, a.band.label()));
-                ui.label(RichText::new(a.rssi_dbm.to_string()).color(rssi_color(a.rssi_dbm)));
-                ui.label(a.standard.label());
-                ui.horizontal(|ui| {
-                    let c = &a.caps;
-                    cap_chip(ui, "k", c.k, c.k_neighbor_report.map(|b| if b { "Neighbor report: yes" } else { "Neighbor report: no" }));
-                    cap_chip(ui, "v", c.v, c.v_wnm_sleep.map(|b| if b { "WNM sleep: yes" } else { "WNM sleep: no" }));
-                    let over_ds = c.r_over_ds.map(|b| if b { "FT over-DS: yes" } else { "FT over-DS: no" });
-                    cap_chip(ui, "r", c.r, over_ds);
+                ui.label(mono(a.bssid.to_string()).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{} dBm", a.rssi_dbm)).color(rssi_color(a.rssi_dbm)).strong());
                 });
-                ui.end_row();
-            }
-        });
-    });
+            });
+            ui.horizontal_wrapped(|ui| {
+                if show_ssid {
+                    ui.label(ap_ssid(a));
+                    ui.label(muted("·"));
+                }
+                ui.label(muted(format!("ch {} · {} · {}", a.channel, a.band.label(), a.standard.label())));
+                cap_chips(ui, a);
+            });
+        }
+    }
 }
 
 pub fn own_ssid_aps(ui: &mut Ui, st: &UiState) {
     card(ui, "Access points of the connected SSID", Some(Axis::Passive), |ui| {
         if let Some(e) = &st.scan_err {
-            ui.label(RichText::new(e).color(WARN));
+            ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
         }
         let ssid = st.connection.as_ref().map(|c| c.ssid.as_str());
         let mut rows: Vec<&ApEntry> = st.aps.iter().filter(|a| ssid.is_some() && a.ssid.as_deref() == ssid).collect();
@@ -238,7 +308,7 @@ pub fn other_networks(ui: &mut Ui, st: &UiState) {
             ap_table(ui, "ap_other", &rows, None, true);
         }
         ui.add_space(4.0);
-        ui.label(muted("Passive: only the scan results already collected by the operating system are read.").small());
+        ui.add(egui::Label::new(muted("Passive: only the scan results already collected by the operating system are read.").small()).wrap());
     });
 }
 
@@ -252,17 +322,17 @@ pub fn findings(ui: &mut Ui, st: &UiState) {
         }
         for r in roams {
             ui.horizontal_wrapped(|ui| {
-                ui.label(muted(fmt_time(r.ts)).small());
-                ui.label(RichText::new(format!("{} -> {}", r.from.short(), r.to.short())).monospace());
+                ui.label(muted(fmt_time(r.ts)));
+                ui.label(mono(format!("{} -> {}", r.from.short(), r.to.short())));
             });
-            ui.label(RichText::new(&r.finding).small());
-            ui.add_space(3.0);
+            ui.add(egui::Label::new(RichText::new(&r.finding)).wrap());
+            ui.add_space(4.0);
         }
         if !st.anomalies.is_empty() {
             ui.separator();
             ui.label(RichText::new("Anomalies (vs. 5-minute baseline)").color(WARN).strong());
             for a in st.anomalies.iter().rev().take(6) {
-                ui.label(RichText::new(format!("{}  {}", fmt_time(a.ts), a.text)).small().color(WARN));
+                ui.add(egui::Label::new(RichText::new(format!("{}  {}", fmt_time(a.ts), a.text)).color(WARN)).wrap());
             }
         }
     });
@@ -276,19 +346,30 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
             ui.label(muted("No data"));
             return;
         };
-        egui::Grid::new("details_grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-            kv(ui, "MAC", RichText::new(&d.mac).monospace());
-            kv_opt(ui, "IPv6", ips(&d.ipv6.iter().map(|a| IpAddr::V6(*a)).collect::<Vec<_>>()));
-            kv_opt(ui, "Subnet mask", d.subnet_mask.map(|m| m.to_string()));
-            kv_opt(ui, "DHCP", d.dhcp_enabled.map(|b| if b { "enabled".to_string() } else { "static".into() }));
-            kv_opt(ui, "DHCP server", d.dhcp_server.map(|s| s.to_string()));
-            kv_opt(ui, "Lease obtained", time_opt(d.lease_obtained));
-            kv_opt(ui, "Lease expires", time_opt(d.lease_expires));
-            kv_opt(ui, "Gateway(s)", ips(&d.gateways));
-            kv_opt(ui, "DNS", ips(&d.dns));
-            kv(ui, "Proxy", configured(&d.proxy));
-            kv_tip(ui, "WPAD", WPAD_TIP, configured(&d.wpad));
-        });
+        let v4: Vec<IpAddr> = d.ipv4.iter().map(|a| IpAddr::V4(*a)).collect();
+        let v6: Vec<IpAddr> = d.ipv6.iter().map(|a| IpAddr::V6(*a)).collect();
+        kv_table(
+            ui,
+            "details_grid",
+            vec![
+                Row::text("MAC", mono(&d.mac)),
+                Row::new("IPv4", |ui| addr_list(ui, &v4, true)),
+                Row::new("IPv6", |ui| addr_list(ui, &v6, false)),
+                if d.ipv4.is_empty() {
+                    Row::text("Subnet mask", none(true))
+                } else {
+                    Row::opt("Subnet mask", d.subnet_mask.map(|m| m.to_string()))
+                },
+                Row::opt("DHCP", d.dhcp_enabled.map(|b| if b { "enabled".to_string() } else { "static".into() })),
+                Row::opt("DHCP server", d.dhcp_server.map(|s| s.to_string())),
+                Row::opt("Lease obtained", time_opt(d.lease_obtained)),
+                Row::opt("Lease expires", time_opt(d.lease_expires)),
+                Row::new("Gateway(s)", |ui| addr_list(ui, &d.gateways, true)),
+                Row::new("DNS", |ui| addr_list(ui, &d.dns, true)),
+                Row::text("Proxy", configured(&d.proxy)),
+                Row::text("WPAD", configured(&d.wpad)).tip(WPAD_TIP),
+            ],
+        );
     });
 }
 
@@ -309,26 +390,26 @@ pub fn active_probe(ui: &mut Ui, st: &UiState, settings: &SharedSettings, url_ed
         }
         drop(s);
 
-        ui.add_space(4.0);
-        ui.label(muted("Recent checks").small());
+        ui.add_space(6.0);
+        ui.label(muted("Recent checks"));
         if st.probes.is_empty() {
             ui.label(muted("none yet"));
         }
         for p in st.probes.iter().rev().take(8) {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let color = probe_color(&p.state);
                 dot(ui, color);
-                ui.label(muted(fmt_time(p.ts)).small());
-                ui.label(RichText::new(p.bssid.short()).monospace().small());
-                ui.label(muted(if p.trigger == ProbeTrigger::PostRoam { "after roam" } else { "manual" }).small());
+                ui.label(muted(fmt_time(p.ts)));
+                ui.label(mono(p.bssid.short()));
+                ui.label(muted(if p.trigger == ProbeTrigger::PostRoam { "after roam" } else { "manual" }));
                 match &p.state {
-                    ProbeState::Done(o) => ui.label(RichText::new(o.label()).small().color(color)),
-                    _ => ui.label(RichText::new("checking …").small().color(WARN)),
+                    ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
+                    _ => ui.label(RichText::new("checking …").color(WARN)),
                 };
             });
         }
         ui.add_space(4.0);
-        ui.label(muted("Active results never go into the passive CSV files (separate file active_probes_*.csv).").small());
+        ui.add(egui::Label::new(muted("Active results never go into the passive CSV files (separate file active_probes_*.csv).").small()).wrap());
     });
 }
 
@@ -342,7 +423,8 @@ pub fn log(ui: &mut Ui, st: &UiState, height: f32) {
                 LogLevel::Warn => WARN,
                 LogLevel::Error => BAD,
             };
-            ui.label(RichText::new(format!("{}  {}", fmt_time(l.ts), l.text)).monospace().small().color(color));
+            let text = RichText::new(format!("{}  {}", fmt_time(l.ts), l.text)).family(FontFamily::Monospace).size(SMALL).color(color);
+            ui.add(egui::Label::new(text).wrap());
         }
     });
 }
@@ -354,12 +436,12 @@ pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
             ui.label(RichText::new("Recording").color(BAD));
         });
         for f in &st.csv_files {
-            ui.label(muted(f.display().to_string()).small());
+            ui.add(egui::Label::new(muted(f.display().to_string()).small()).wrap());
         }
     } else {
-        ui.label(muted("Recording off").small());
+        ui.label(muted("Recording off"));
     }
     if let Some(e) = &st.csv_error {
-        ui.label(RichText::new(format!("CSV error: {e}")).color(BAD).small());
+        ui.add(egui::Label::new(RichText::new(format!("CSV error: {e}")).color(BAD)).wrap());
     }
 }

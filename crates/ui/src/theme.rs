@@ -1,11 +1,20 @@
 //! Shared look. Color separates the two axes (README H1):
 //! **blue = passive** (observes only), **orange = active** (generates traffic).
+//!
+//! Readability rules (README H1 "Responsive layout"):
+//! * No text below [`SMALL`] points. egui's own `Small` style is 9 pt, which is
+//!   why [`apply`] replaces the whole type scale; `.small()` is therefore safe to use.
+//! * Content adapts to the width of the *card* it sits in (see [`kv_table`]),
+//!   not to the window, so it also works in a narrow column of a wide window.
 
 use std::collections::VecDeque;
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Sense, Shape, Stroke, Ui, vec2};
-use wifi_wabbit_core::models::Feature;
-use wifi_wabbit_core::monitor::ProbeState;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Shape, Stroke,
+    TextStyle, Ui, pos2, vec2,
+};
+use wifi_wabbit_core::models::{Feature, TimestampMs, now_ms};
+use wifi_wabbit_core::monitor::{ProbeState, RSSI_WINDOW_MS};
 
 pub const BG: Color32 = Color32::from_rgb(17, 17, 17); // like NetHawk theme-color #111111
 pub const CARD: Color32 = Color32::from_rgb(28, 30, 34);
@@ -17,6 +26,17 @@ pub const ACTIVE: Color32 = Color32::from_rgb(255, 166, 64);
 pub const OK: Color32 = Color32::from_rgb(76, 200, 120);
 pub const BAD: Color32 = Color32::from_rgb(235, 80, 80);
 pub const WARN: Color32 = Color32::from_rgb(240, 192, 64);
+
+// ───────────────────────── Type scale (points) ─────────────────────────
+
+/// Smallest text anywhere (table headers, axis labels, hints).
+pub const SMALL: f32 = 13.5;
+pub const BODY: f32 = 15.0;
+pub const MONO: f32 = 14.5;
+pub const HEADING: f32 = 20.0;
+
+/// Key/value lists switch from two columns to stacked rows below this card width.
+const KV_STACK_BELOW: f32 = 300.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
@@ -35,6 +55,14 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_visuals(v);
 
     ctx.global_style_mut(|s| {
+        s.text_styles = [
+            (TextStyle::Small, FontId::new(SMALL, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(BODY, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(BODY, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(HEADING, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(MONO, FontFamily::Monospace)),
+        ]
+        .into();
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.interact_size.y = 30.0; // finger-friendly on Android
         s.spacing.button_padding = vec2(10.0, 6.0);
@@ -53,8 +81,8 @@ pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut 
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).strong().size(15.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).strong().size(16.0));
                 match axis {
                     Some(Axis::Passive) => badge(ui, "PASSIVE", PASSIVE),
                     Some(Axis::Active) => badge(ui, "ACTIVE · generates traffic", ACTIVE),
@@ -66,14 +94,18 @@ pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut 
         });
 }
 
+/// Pill label. A single allocated widget, so a wrapping row moves it to the next
+/// line as a whole instead of clipping it at the window edge; if even a full row is
+/// too narrow, its own text wraps (still fully visible).
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    Frame::new()
-        .stroke(Stroke::new(1.0, color))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(7, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).color(color));
-        });
+    const PAD_X: f32 = 7.0;
+    const PAD_Y: f32 = 2.0;
+    let wrap = (ui.max_rect().width() - 2.0 * PAD_X - 4.0).max(40.0);
+    let galley = ui.painter().layout(text.to_string(), FontId::new(SMALL, FontFamily::Proportional), color, wrap);
+    let size = galley.size() + vec2(2.0 * PAD_X, 2.0 * PAD_Y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.min + vec2(PAD_X, PAD_Y), galley, color);
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {
@@ -90,28 +122,116 @@ pub fn na() -> RichText {
     RichText::new("not measurable").italics().color(MUTED)
 }
 
-pub fn kv(ui: &mut Ui, k: &str, v: RichText) {
-    ui.label(muted(k));
-    ui.label(v);
-    ui.end_row();
+/// A value that was measured and is empty ("none"). Deliberately not italic,
+/// so it looks different from [`na`]. `warn` = the absence is a problem.
+pub fn none(warn: bool) -> RichText {
+    RichText::new("none").color(if warn { WARN } else { MUTED })
 }
 
-/// Like [`kv`], with an explanation on hover over the key (help cursor as a hint).
-pub fn kv_tip(ui: &mut Ui, k: &str, tip: &str, v: RichText) {
-    ui.label(muted(k)).on_hover_cursor(egui::CursorIcon::Help).on_hover_text(tip);
-    ui.label(v);
-    ui.end_row();
+// ───────────────────────── Key/value lists ─────────────────────────
+
+/// One row of a [`kv_table`]. The value is drawn by a closure so it can be a
+/// plain text, a progress bar, chips …
+pub struct Row<'a> {
+    key: &'a str,
+    tip: Option<&'a str>,
+    add: Box<dyn FnOnce(&mut Ui) + 'a>,
 }
 
-pub fn kv_opt(ui: &mut Ui, k: &str, v: Option<String>) {
-    kv(ui, k, v.map(RichText::new).unwrap_or_else(na));
+impl<'a> Row<'a> {
+    pub fn new(key: &'a str, add: impl FnOnce(&mut Ui) + 'a) -> Self {
+        Self { key, tip: None, add: Box::new(add) }
+    }
+
+    /// Plain (wrapping) text value.
+    pub fn text(key: &'a str, v: RichText) -> Self {
+        Self::new(key, move |ui| {
+            ui.add(egui::Label::new(v).wrap());
+        })
+    }
+
+    /// `None` → "not measurable".
+    pub fn opt(key: &'a str, v: Option<String>) -> Self {
+        Self::text(key, v.map(RichText::new).unwrap_or_else(na))
+    }
+
+    /// Explanation on hover over the key (dotted underline + help cursor as a hint).
+    pub fn tip(mut self, tip: &'a str) -> Self {
+        self.tip = Some(tip);
+        self
+    }
 }
+
+/// Muted label; with a `tip` it gets a dotted underline and a help cursor.
+pub fn hint_label(ui: &mut Ui, key: &str, tip: Option<&str>) {
+    let r = ui.label(muted(key));
+    if let Some(t) = tip {
+        // Underline exactly the text (a label's rect may be wider than its text).
+        let text_w = ui.painter().layout_no_wrap(key.to_string(), FontId::new(BODY, FontFamily::Proportional), MUTED).size().x;
+        let y = r.rect.bottom() - 1.0;
+        ui.painter().extend(Shape::dotted_line(&[pos2(r.rect.left(), y), pos2(r.rect.left() + text_w, y)], MUTED, 3.0, 0.7));
+        tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), t);
+    }
+}
+
+/// Key/value list that adapts to the **width of its container**:
+/// two aligned columns normally, stacked (key above value) when narrow.
+pub fn kv_table(ui: &mut Ui, id: &str, rows: Vec<Row<'_>>) {
+    let w = ui.available_width();
+    if w >= KV_STACK_BELOW {
+        egui::Grid::new(id).num_columns(2).spacing([16.0, 6.0]).min_row_height(SMALL + 8.0).max_col_width(w * 0.64).show(ui, |ui| {
+            for r in rows {
+                // Top-aligned cells: a multi-line value (DNS servers …) starts level with its key.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| hint_label(ui, r.key, r.tip));
+                ui.with_layout(Layout::top_down(Align::Min), |ui| (r.add)(ui));
+                ui.end_row();
+            }
+        });
+    } else {
+        for r in rows {
+            ui.vertical(|ui| {
+                hint_label(ui, r.key, r.tip);
+                (r.add)(ui);
+            });
+            ui.add_space(4.0);
+        }
+    }
+}
+
+/// Tooltip with a readable width (never wider than the screen).
+pub fn tip_ui(r: Response, text: &str) -> Response {
+    let max = (r.ctx.content_rect().width() - 32.0).clamp(160.0, 380.0);
+    r.on_hover_ui(|ui| {
+        ui.set_max_width(max);
+        ui.add(egui::Label::new(text).wrap());
+    })
+}
+
+// ───────────────────────── Signal strength ─────────────────────────
+
+pub const RSSI_TIP: &str = "RSSI – Received Signal Strength Indicator.\n\
+How strongly the adapter receives the access point's signal, in dBm. The values are negative: \
+the closer to 0, the stronger (-50 dBm is very strong, -90 dBm is barely there). \
+Every 3 dB less means half the power.\n\
+Rule of thumb: -60 dBm or better = good (green), -61 to -70 = fair (yellow), below -70 = poor (red). \
+Around -80 dBm connections become unstable.\n\
+RSSI is signal power only: noise and interference are not included, and chipsets are calibrated \
+differently, so compare values from the same adapter.";
 
 pub fn rssi_color(dbm: i16) -> Color32 {
     match dbm {
         -60..=0 => OK,
         -70..=-61 => WARN,
         _ => BAD,
+    }
+}
+
+/// Word for the zone the value is in (same thresholds as [`rssi_color`]).
+pub fn rssi_quality(dbm: i16) -> &'static str {
+    match dbm {
+        -60..=0 => "good",
+        -70..=-61 => "fair",
+        _ => "poor",
     }
 }
 
@@ -124,33 +244,78 @@ pub fn probe_color(p: &ProbeState) -> Color32 {
     }
 }
 
-/// RSSI history without an extra crate.
-pub fn sparkline(ui: &mut Ui, data: &VecDeque<i16>, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+/// Rolling RSSI graph: dBm axis, good/fair/poor zones, time axis, marker with the
+/// current value, hover shows the value under the cursor plus the RSSI explanation.
+/// Samples are placed by their timestamp, so gaps stay gaps.
+pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, Color32::from_rgb(12, 12, 14));
+    let font = FontId::new(SMALL, FontFamily::Proportional);
+
+    let plot = Rect::from_min_max(pos2(rect.left() + 38.0, rect.top() + 4.0), pos2(rect.right() - 4.0, rect.bottom() - 20.0));
+    p.rect_filled(plot, 4.0, Color32::from_rgb(12, 12, 14));
     let (lo, hi) = (-95.0_f32, -30.0_f32);
-    for g in [-40.0_f32, -60.0, -80.0] {
-        let y = rect.bottom() - (g - lo) / (hi - lo) * rect.height();
-        p.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            Stroke::new(1.0, CARD_BORDER.gamma_multiply(0.6)),
-        );
+    let y_of = |dbm: f32| plot.bottom() - (dbm.clamp(lo, hi) - lo) / (hi - lo) * plot.height();
+
+    // Zones, same thresholds as the colors everywhere else.
+    for (from, to, c) in [(-60.0, hi, OK), (-70.0, -60.0, WARN), (lo, -70.0, BAD)] {
+        let zone = Rect::from_min_max(pos2(plot.left(), y_of(to)), pos2(plot.right(), y_of(from)));
+        p.rect_filled(zone, 0.0, c.gamma_multiply(0.11));
     }
-    if data.len() < 2 {
-        return;
+    // dBm axis
+    for g in [-40.0_f32, -60.0, -70.0, -90.0] {
+        let y = y_of(g);
+        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, CARD_BORDER.gamma_multiply(0.7)));
+        p.text(pos2(plot.left() - 5.0, y), Align2::RIGHT_CENTER, format!("{g:.0}"), font.clone(), MUTED);
     }
-    let n = data.len().max(2) as f32 - 1.0;
-    let pts: Vec<_> = data
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let x = rect.left() + i as f32 / n * rect.width();
-            let y = rect.bottom() - ((v as f32).clamp(lo, hi) - lo) / (hi - lo) * rect.height();
-            egui::pos2(x, y)
-        })
-        .collect();
-    p.add(Shape::line(pts, Stroke::new(1.6, PASSIVE)));
+    // time axis
+    let ty = plot.bottom() + 3.0;
+    p.text(pos2(plot.left(), ty), Align2::LEFT_TOP, "2 min ago", font.clone(), MUTED);
+    p.text(pos2(plot.center().x, ty), Align2::CENTER_TOP, "1 min", font.clone(), MUTED);
+    p.text(pos2(plot.right(), ty), Align2::RIGHT_TOP, "now", font.clone(), MUTED);
+
+    let now = now_ms();
+    let x_of = |t: TimestampMs| plot.left() + ((t - (now - RSSI_WINDOW_MS)) as f32 / RSSI_WINDOW_MS as f32).clamp(0.0, 1.0) * plot.width();
+    let pts: Vec<_> = data.iter().filter(|(t, _)| now - *t <= RSSI_WINDOW_MS).map(|&(t, v)| pos2(x_of(t), y_of(v as f32))).collect();
+
+    if pts.len() < 2 {
+        p.text(plot.center(), Align2::CENTER_CENTER, "waiting for samples …", font, MUTED);
+    } else {
+        p.add(Shape::line(pts.clone(), Stroke::new(2.0, PASSIVE)));
+    }
+
+    // Marker + label for the current value
+    if let (Some(&pt), Some(&(_, v))) = (pts.last(), data.back()) {
+        p.circle_filled(pt, 4.5, rssi_color(v));
+        let g = p.layout_no_wrap(format!("{v} dBm"), FontId::new(SMALL, FontFamily::Proportional), rssi_color(v));
+        let mut r = Align2::RIGHT_BOTTOM.anchor_size(pos2(pt.x - 8.0, pt.y - 4.0), g.size());
+        if r.top() < plot.top() {
+            r = r.translate(vec2(0.0, plot.top() - r.top() + 8.0));
+        }
+        p.rect_filled(r.expand(2.0), 3.0, Color32::from_black_alpha(190));
+        p.galley(r.min, g, rssi_color(v));
+    }
+
+    // Hover: sample under the cursor
+    let hovered = resp
+        .hover_pos()
+        .filter(|h| plot.contains(*h))
+        .and_then(|h| data.iter().filter(|(t, _)| now - *t <= RSSI_WINDOW_MS).min_by(|a, b| (x_of(a.0) - h.x).abs().total_cmp(&(x_of(b.0) - h.x).abs())).copied());
+    if let Some((t, v)) = hovered {
+        let (x, y) = (x_of(t), y_of(v as f32));
+        p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, TEXT.gamma_multiply(0.5)));
+        p.circle_stroke(pos2(x, y), 5.0, Stroke::new(1.5, TEXT));
+    }
+    let max = (ui.ctx().content_rect().width() - 32.0).clamp(160.0, 380.0);
+    resp.on_hover_ui_at_pointer(|ui| {
+        ui.set_max_width(max);
+        if let Some((t, v)) = hovered {
+            let ago = (now - t).max(0) / 1000;
+            ui.label(RichText::new(format!("{v} dBm · {} · {ago} s ago", rssi_quality(v))).strong().color(rssi_color(v)));
+            ui.separator();
+        }
+        ui.add(egui::Label::new(RSSI_TIP).wrap());
+    });
 }
 
 /// k/v/r chip. Honestly three-valued: measured / inference / not measurable.
@@ -166,5 +331,5 @@ pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, extra: Option<&str>) {
         Some(e) => format!("{tip}\n{e}"),
         None => tip.to_string(),
     };
-    ui.label(RichText::new(text).monospace().strong().color(color)).on_hover_text(tip);
+    tip_ui(ui.label(RichText::new(text).monospace().strong().color(color)), &tip);
 }

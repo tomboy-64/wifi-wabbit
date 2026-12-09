@@ -200,10 +200,12 @@ pub struct ApEntry {
     pub caps: NetworkCapabilities,
 }
 
-/// Content of the collapsible "network profile" (UI: "Netzwerk-Steckbrief").
+/// Content of the collapsible "network profile" (UI: "Network profile").
 #[derive(Clone, Debug, Default)]
 pub struct NetworkDetails {
     pub mac: String,
+    /// Configured IPv4 / IPv6 addresses. Empty = none configured (shown as "none").
+    pub ipv4: Vec<Ipv4Addr>,
     pub ipv6: Vec<Ipv6Addr>,
     pub subnet_mask: Option<Ipv4Addr>,
     pub dhcp_enabled: Option<bool>,

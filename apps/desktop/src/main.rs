@@ -4,7 +4,8 @@
 //! Invocations:
 //!   wifi-wabbit                    # Linux: real nl80211 backend; otherwise simulation
 //!   wifi-wabbit --sim              # simulation, desktop profile
-//!   wifi-wabbit --android-profile  # simulation with Android gaps ("nicht messbar")
+//!   wifi-wabbit --android-profile  # simulation with Android gaps ("not measurable")
+//!   wifi-wabbit --size 400x800     # initial window size in points (layout checks, screenshots)
 
 use eframe::egui;
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
@@ -34,6 +35,19 @@ fn real_sources() -> Option<Sources> {
     }
 }
 
+/// `--size WxH` (points): initial window size.
+fn window_size() -> Option<[f32; 2]> {
+    let mut args = std::env::args();
+    while let Some(a) = args.next() {
+        if a == "--size" {
+            let v = args.next()?;
+            let (w, h) = v.split_once('x')?;
+            return Some([w.parse().ok()?, h.parse().ok()?]);
+        }
+    }
+    None
+}
+
 fn main() -> eframe::Result {
     let has = |f: &str| std::env::args().any(|a| a == f);
     let sources = if has("--android-profile") {
@@ -44,11 +58,12 @@ fn main() -> eframe::Result {
         real_sources().unwrap_or_else(|| SimBackend::new(Profile::Desktop).sources())
     };
 
+    let size = window_size().unwrap_or([1280.0, 820.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(concat!("wifi-wabbit ", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([360.0, 560.0]),
+            .with_inner_size(size)
+            .with_min_inner_size([300.0, 300.0]),
         ..Default::default()
     };
     eframe::run_native(

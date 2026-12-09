@@ -138,18 +138,18 @@ pub fn dns_servers() -> Vec<IpAddr> {
     main
 }
 
-/// IPv4 address and netmask of the interface via `getifaddrs`.
-pub fn ipv4_of(iface: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
+/// All IPv4 addresses (address, netmask) of the interface via `getifaddrs`.
+pub fn ipv4_addrs(iface: &str) -> Vec<(Ipv4Addr, Ipv4Addr)> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    let mut found = Vec::new();
     // SAFETY: getifaddrs fills a linked list that we only read and
     // then free with freeifaddrs; pointers are checked for null before
     // dereferencing, `sa_family` determines the cast to sockaddr_in.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
-            return None;
+            return found;
         }
         let mut cur = head;
-        let mut found = None;
         while !cur.is_null() {
             let ifa = &*cur;
             if !ifa.ifa_addr.is_null()
@@ -162,19 +162,32 @@ pub fn ipv4_of(iface: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
                 } else {
                     u32::from_be((*(ifa.ifa_netmask as *const libc::sockaddr_in)).sin_addr.s_addr)
                 };
-                found = Some((Ipv4Addr::from(ip), Ipv4Addr::from(mask)));
-                break;
+                found.push((Ipv4Addr::from(ip), Ipv4Addr::from(mask)));
             }
             cur = ifa.ifa_next;
         }
         libc::freeifaddrs(head);
-        found
     }
+    found
+}
+
+/// First (primary) IPv4 address and netmask of the interface.
+pub fn ipv4_of(iface: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
+    ipv4_addrs(iface).into_iter().next()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv4_adressen_loopback() {
+        // `lo` always carries 127.0.0.1/8; an unknown interface has none.
+        let lo = ipv4_addrs("lo");
+        assert!(lo.contains(&(Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(255, 0, 0, 0))), "{lo:?}");
+        assert_eq!(ipv4_of("lo"), lo.first().copied());
+        assert!(ipv4_addrs("does-not-exist0").is_empty());
+    }
 
     #[test]
     fn iface_namen_validierung() {

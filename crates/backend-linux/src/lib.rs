@@ -210,13 +210,15 @@ impl ConnectionMonitor for Nl80211 {
         if !sysnet::valid_iface(iface) {
             return Err(BackendError::Io(format!("invalid interface name '{iface}'")));
         }
-        let ipv4 = sysnet::ipv4_of(iface);
+        let addrs = sysnet::ipv4_addrs(iface);
+        let ipv4 = addrs.first().copied();
         // A lease is only claimed if its address equals the configured one.
         // No lease found ⇒ static, unsupported client or unreadable: *unknown*,
         // not "static" (that is why `dhcp_enabled` stays `None`).
         let lease = ipv4.and_then(|(ip, _)| self.lease(iface, ip));
         Ok(NetworkDetails {
             mac: sysnet::mac(iface).unwrap_or_default(),
+            ipv4: addrs.iter().map(|(ip, _)| *ip).collect(),
             ipv6: sysnet::ipv6_addrs(iface),
             subnet_mask: ipv4.map(|(_, m)| m),
             dhcp_enabled: lease.as_ref().map(|_| true),

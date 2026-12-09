@@ -407,6 +407,7 @@ impl ConnectionMonitor for SimBackend {
         let now = now_ms();
         Ok(NetworkDetails {
             mac: "02:00:5e:10:00:01".into(),
+            ipv4: vec![Ipv4Addr::new(10, 20, 4, 87)],
             ipv6: vec!["fe80::5e:10ff:fe00:1".parse::<Ipv6Addr>().unwrap()],
             subnet_mask: Some(Ipv4Addr::new(255, 255, 254, 0)),
             dhcp_enabled: Some(true),
