@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# git hook "pre-push": the logic lives in scripts/pre-push-check.sh (this file only hands over).
+# Enable once per clone:  scripts/pre-push-check.sh --install
+exec "$(git rev-parse --show-toplevel)/scripts/pre-push-check.sh" "$@"

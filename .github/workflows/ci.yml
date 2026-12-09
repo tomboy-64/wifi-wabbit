@@ -1,18 +1,17 @@
 name: CI
 
 # Plain push to a branch:   sanity only (checks that need no compiler - seconds)
-# Pull request, push to the default branch, tag v*, manual run:   everything below
+# Pull request, push to the default branch, tag v*, manual run:   all stages, one after the other
 #
-# sanity ─┬─► test-linux ─────────────────────────────┐
-#         ├─► test-windows ───────────────────────────┤
-#         ├─► test-android ───────────────────────────┤
-#         ├─► build-linux ─┬─► package-deb ───────────┤
-#         │                └─► package-arch ──────────┼─► all-green ─► release (tags v* only)
-#         ├─► build-windows ─► installer-windows ─────┤
-#         └─► build-android ──────────────────────────┘
+#  1            2 (parallel)        3 (parallel, after ALL of stage 2)    4 (each after its build)
+#  sanity ───►  test-linux          build-linux ────────────────────────► package-deb, package-arch
+#               test-windows        build-windows ──────────────────────► installer-windows
+#               test-android        build-android
+#                                              then all-green, and for tags v* the release
 #
-# Everything under "sanity" starts at the same moment, each job on its own runner. Builds do not
-# wait for the tests (that is the time saving); the packages start as soon as the Linux build is done.
+# Each stage starts only when the one before is completely green; inside a stage the jobs run side by side,
+# each on its own runner. So a red check never costs the expensive stages, and the installer and the
+# packages are made from the binaries that passed the tests.
 
 on:
   push:                       # every branch and every release tag (what runs is decided in "sanity")
@@ -94,7 +93,7 @@ jobs:
       - name: Shell scripts (shellcheck)
         run: |
           command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh .githooks/pre-push
           shellcheck packaging/arch/PKGBUILD   # bash as well; the directive inside the file names the shell
 
       - name: Desktop entry (desktop-file-validate)
@@ -105,7 +104,7 @@ jobs:
       - name: Workflow files (actionlint)
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
-  # ── 2. Tests per variant (Clippy with -D warnings + unit/integration tests) ──
+  # ── 2. Tests, all variants side by side (Clippy with -D warnings + unit/integration tests) ──
   test-linux:
     name: Tests – Linux
     needs: sanity
@@ -180,11 +179,10 @@ jobs:
       - name: Tests (host)
         run: cargo test --locked -p wifi-wabbit-backend-android
 
-  # ── 3. Release builds – in parallel with the tests, one runner per variant ──
+  # ── 3. Release builds, all variants side by side - only after every test is green ──
   build-linux:
     name: Build – Linux
-    needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
+    needs: [sanity, test-linux, test-windows, test-android]
     # Oldest runner image still offered: the binary only needs its glibc (2.35), so it runs on more distros.
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -220,7 +218,181 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  # ── 3b. Linux packages: one job per format, in parallel, each from the binary of build-linux ──
+  build-windows:
+    name: Build – Windows
+    needs: [sanity, test-linux, test-windows, test-android]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: build-windows
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      - name: Build
+        run: cargo build --release --locked -p wifi-wabbit
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.sanity.outputs.version }}
+        run: |
+          $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item target/release/wifi-wabbit.exe, README.md, README-de.md "dist/$name"
+          # The zip is the portable variant: this marker keeps the logs next to the program
+          # (the installed program writes to %LOCALAPPDATA%\wifi-wabbit\logs instead).
+          Set-Content -Path "dist/$name/portable.txt" -Value "Marker file: wifi-wabbit keeps its logs in .\wifi-wabbit-logs next to wifi-wabbit.exe while this file exists. Delete it to log to %LOCALAPPDATA%\wifi-wabbit\logs."
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  build-android:
+    name: Build – Android
+    needs: [sanity, test-linux, test-windows, test-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_APK2_VERSION: "1.5.0"
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android
+          cache-key: build-android
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+
+      - name: cargo-apk2 (cached)
+        id: apk2
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-apk2
+          key: cargo-apk2-${{ env.CARGO_APK2_VERSION }}-${{ runner.os }}
+      - name: cargo-apk2 (install)
+        if: steps.apk2.outputs.cache-hit != 'true'
+        run: cargo install cargo-apk2 --version "$CARGO_APK2_VERSION" --locked
+
+      # SDK/NDK versions come from scripts/build-apk.sh, the same file that is used locally.
+      # The runner image brings SDK, NDK and JDK; sdkmanager only adds what is missing.
+      - name: Android SDK/NDK
+        run: |
+          [[ -w $ANDROID_HOME ]] || sudo chown -R "$USER" "$ANDROID_HOME"
+          yes | scripts/build-apk.sh setup > /dev/null
+          ndk_version=$(sed -n 's/^NDK_VERSION=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          ndk="$ANDROID_HOME/ndk/$ndk_version"
+          {
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "NDK_HOME=$ndk"
+          } >> "$GITHUB_ENV"
+
+      # With the repository secrets ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD the APK carries your
+      # release signature. Without them (forks, first try) a throw-away key is made: fine for testing,
+      # but a phone will refuse to update an app signed with another key.
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          ks="$RUNNER_TEMP/release.jks"
+          if [[ -n $KS_B64 && -n $KS_PASS ]]; then
+            base64 -d <<<"$KS_B64" > "$ks"
+            echo "KEY_KIND=release" >> "$GITHUB_ENV"
+          else
+            KS_PASS=$(openssl rand -hex 16)
+            echo "::add-mask::$KS_PASS"
+            keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KS_PASS" -dname "CN=wifi-wabbit CI (temporary key)" 2> /dev/null
+            echo "KEY_KIND=temporary" >> "$GITHUB_ENV"
+            echo "::warning title=Android signing::No keystore secret set - the APK is signed with a temporary key."
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$ks" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          find target -type d -name apk -prune -exec rm -rf {} + 2> /dev/null || true
+          scripts/build-apk.sh release
+
+      - name: Check and name the APK
+        env:
+          VERSION: ${{ needs.sanity.outputs.version }}
+        run: |
+          mapfile -t apks < <(find target -path '*/apk/*.apk')
+          [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK, found: ${apks[*]:-none}"; exit 1; }
+          build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "${apks[0]}" | head -n 3
+          # cargo-apk2 takes versionName/versionCode from Cargo.toml: it must be the version of this run
+          badge=$("$ANDROID_HOME/build-tools/$build_tools/aapt2" dump badging "${apks[0]}" | grep -m1 '^package:')
+          echo "$badge"
+          [[ $badge == *"versionName='$VERSION'"* ]] || { echo "the APK does not carry version $VERSION"; exit 1; }
+          suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
+          mkdir -p dist
+          cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # ── 4. Installer and packages, from the results of stage 3 ──
+  # The installer is put together on Linux (makensis from the Ubuntu repository) from the zip of
+  # build-windows: no installer tooling has to be installed on the slow Windows runner.
+  installer-windows:
+    name: Installer – Windows
+    needs: [sanity, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.sanity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: zip
+      - name: Build the installer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nsis p7zip-full
+          unzip -q zip/*.zip -d stage
+          mkdir -p dist
+          makensis -V2 -WX -DVERSION="$VERSION" -DSTAGE="$PWD/stage/wifi-wabbit-${VERSION}-windows-x86_64" \
+            -DOUTFILE="$PWD/dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" installer/wifi-wabbit.nsi
+      - name: Look inside
+        run: |
+          7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
+          for f in wifi-wabbit.exe README.md README-de.md Uninstall.exe; do
+            grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
+          done
+          if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-installer
+          path: dist/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   package-deb:
     name: Package – .deb
     needs: [sanity, build-linux]
@@ -321,187 +493,11 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  build-windows:
-    name: Build – Windows
-    needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: build-windows
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
-      - name: Build
-        run: cargo build --release --locked -p wifi-wabbit
-      - name: Package
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.sanity.outputs.version }}
-        run: |
-          $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
-          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
-          Copy-Item target/release/wifi-wabbit.exe, README.md, README-de.md "dist/$name"
-          # The zip is the portable variant: this marker keeps the logs next to the program
-          # (the installed program writes to %LOCALAPPDATA%\wifi-wabbit\logs instead).
-          Set-Content -Path "dist/$name/portable.txt" -Value "Marker file: wifi-wabbit keeps its logs in .\wifi-wabbit-logs next to wifi-wabbit.exe while this file exists. Delete it to log to %LOCALAPPDATA%\wifi-wabbit\logs."
-          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
-          Remove-Item -Recurse "dist/$name"
-          Get-ChildItem dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: dist/*.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-
-  # The installer is put together on Linux (makensis from the Ubuntu repository) from the zip of
-  # build-windows: no installer tooling has to be installed on the slow Windows runner.
-  installer-windows:
-    name: Installer – Windows
-    needs: [sanity, build-windows]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      VERSION: ${{ needs.sanity.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-windows
-          path: zip
-      - name: Build the installer
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends nsis p7zip-full
-          unzip -q zip/*.zip -d stage
-          mkdir -p dist
-          makensis -V2 -WX -DVERSION="$VERSION" -DSTAGE="$PWD/stage/wifi-wabbit-${VERSION}-windows-x86_64" \
-            -DOUTFILE="$PWD/dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" installer/wifi-wabbit.nsi
-      - name: Look inside
-        run: |
-          7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
-          for f in wifi-wabbit.exe README.md README-de.md Uninstall.exe; do
-            grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
-          done
-          if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-installer
-          path: dist/*.exe
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-
-  build-android:
-    name: Build – Android
-    needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      CARGO_APK2_VERSION: "1.5.0"
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: ./.github/actions/setup-rust
-        with:
-          targets: aarch64-linux-android
-          cache-key: build-android
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
-
-      - name: cargo-apk2 (cached)
-        id: apk2
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-apk2
-          key: cargo-apk2-${{ env.CARGO_APK2_VERSION }}-${{ runner.os }}
-      - name: cargo-apk2 (install)
-        if: steps.apk2.outputs.cache-hit != 'true'
-        run: cargo install cargo-apk2 --version "$CARGO_APK2_VERSION" --locked
-
-      # SDK/NDK versions come from scripts/build-apk.sh, the same file that is used locally.
-      # The runner image brings SDK, NDK and JDK; sdkmanager only adds what is missing.
-      - name: Android SDK/NDK
-        run: |
-          [[ -w $ANDROID_HOME ]] || sudo chown -R "$USER" "$ANDROID_HOME"
-          yes | scripts/build-apk.sh setup > /dev/null
-          ndk_version=$(sed -n 's/^NDK_VERSION=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
-          ndk="$ANDROID_HOME/ndk/$ndk_version"
-          {
-            echo "ANDROID_NDK_ROOT=$ndk"
-            echo "ANDROID_NDK_HOME=$ndk"
-            echo "NDK_HOME=$ndk"
-          } >> "$GITHUB_ENV"
-
-      # With the repository secrets ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD the APK carries your
-      # release signature. Without them (forks, first try) a throw-away key is made: fine for testing,
-      # but a phone will refuse to update an app signed with another key.
-      - name: Signing key
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          ks="$RUNNER_TEMP/release.jks"
-          if [[ -n $KS_B64 && -n $KS_PASS ]]; then
-            base64 -d <<<"$KS_B64" > "$ks"
-            echo "KEY_KIND=release" >> "$GITHUB_ENV"
-          else
-            KS_PASS=$(openssl rand -hex 16)
-            echo "::add-mask::$KS_PASS"
-            keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
-              -storepass "$KS_PASS" -dname "CN=wifi-wabbit CI (temporary key)" 2> /dev/null
-            echo "KEY_KIND=temporary" >> "$GITHUB_ENV"
-            echo "::warning title=Android signing::No keystore secret set - the APK is signed with a temporary key."
-          fi
-          echo "CARGO_APK_RELEASE_KEYSTORE=$ks" >> "$GITHUB_ENV"
-          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
-
-      - name: Build APK
-        run: |
-          find target -type d -name apk -prune -exec rm -rf {} + 2> /dev/null || true
-          scripts/build-apk.sh release
-
-      - name: Check and name the APK
-        env:
-          VERSION: ${{ needs.sanity.outputs.version }}
-        run: |
-          mapfile -t apks < <(find target -path '*/apk/*.apk')
-          [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK, found: ${apks[*]:-none}"; exit 1; }
-          build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
-          "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "${apks[0]}" | head -n 3
-          # cargo-apk2 takes versionName/versionCode from Cargo.toml: it must be the version of this run
-          badge=$("$ANDROID_HOME/build-tools/$build_tools/aapt2" dump badging "${apks[0]}" | grep -m1 '^package:')
-          echo "$badge"
-          [[ $badge == *"versionName='$VERSION'"* ]] || { echo "the APK does not carry version $VERSION"; exit 1; }
-          suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
-          mkdir -p dist
-          cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-android
-          path: dist/*.apk
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-
-  # ── 4. Gate for branch protection: one name that stands for "everything is green" ──
+  # ── 5. Gate for branch protection: one name that stands for "everything is green" ──
   all-green:
     name: All green
     if: always()
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, package-deb, package-arch, build-windows, installer-windows, build-android]
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch]
     runs-on: ubuntu-latest
     steps:
       # A plain push runs sanity only, so "skipped" is the correct result of everything else there; when the
@@ -518,11 +514,11 @@ jobs:
           [[ $HEAVY == true && $RESULTS =~ skipped ]] && exit 1
           exit 0
 
-  # ── 5. Tags v*: publish the files of all builds and packages ──
+  # ── 6. Tags v*: publish the files of all builds and packages ──
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, package-deb, package-arch, build-windows, installer-windows, build-android]
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

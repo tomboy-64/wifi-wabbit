@@ -84,12 +84,12 @@ icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
 exec_cmd=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' packaging/linux/wifi-wabbit.desktop)
 [[ $exec_cmd == wifi-wabbit ]] || err "packaging/linux/wifi-wabbit.desktop: Exec must start with wifi-wabbit (found '$exec_cmd')"
 
-# shell scripts and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
-for f in scripts/*.sh packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do
+# shell scripts, git hook and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
+for f in scripts/*.sh .githooks/pre-push packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do
   if grep -q $'\r' "$f"; then err "$f: has CRLF line endings"; fi
 done
 if git rev-parse --git-dir >/dev/null 2>&1; then
-  not_exec=$(git ls-files -s -- 'scripts/*.sh' | awk '$1 != "100755" { print $4 }')
+  not_exec=$(git ls-files -s -- 'scripts/*.sh' '.githooks/*' | awk '$1 != "100755" { print $4 }')
   [[ -z $not_exec ]] || err "not executable in git (git update-index --chmod=+x): $(echo "$not_exec" | tr '\n' ' ')"
 fi
 
