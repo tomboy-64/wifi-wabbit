@@ -1,7 +1,11 @@
 ; wifi-wabbit – Windows installer (NSIS 3). Also builds on Linux:
 ;
 ;   makensis -DVERSION=0.7.0 -DSTAGE=<folder with wifi-wabbit.exe, README.md, README-de.md> \
-;            [-DOUTFILE=<setup.exe>] installer/wifi-wabbit.nsi
+;            [-DOUTFILE=<setup.exe>] [-DICON=<wifi-wabbit.ico>] installer/wifi-wabbit.nsi
+;
+; The icon (default: assets/icon/generated/windows/wifi-wabbit.ico; relative paths are relative to this file, because
+; makensis works in the script folder) is the icon of setup.exe and Uninstall.exe, is installed next to the program
+; and used for the shortcuts and the entry in Add/Remove Programs.
 ;
 ; The version is passed in by the build (CI takes it from Cargo.toml): this file holds no copy of it.
 ;
@@ -24,6 +28,9 @@ Unicode true
 !endif
 !ifndef OUTFILE
   !define OUTFILE "wifi-wabbit-${VERSION}-windows-x86_64-setup.exe"
+!endif
+!ifndef ICON
+  !define ICON "../assets/icon/generated/windows/wifi-wabbit.ico"
 !endif
 
 !define APP "wifi-wabbit"
@@ -61,6 +68,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !include MultiUser.nsh
 
 ; --- pages ---
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_FINISHPAGE_RUN
@@ -108,9 +117,10 @@ Section "$(TXT_MAIN)" SecMain
   File "${STAGE}\wifi-wabbit.exe"
   File "${STAGE}\README.md"
   File "${STAGE}\README-de.md"
+  File "${ICON}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\wifi-wabbit.exe"
+  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\wifi-wabbit.exe" "" "$INSTDIR\wifi-wabbit.ico"
 
   ; $SHCTX = HKLM for all users, HKCU for the current user (set by MultiUser)
   WriteRegStr SHCTX "Software\${APP}" "InstallDir" "$INSTDIR"
@@ -118,7 +128,7 @@ Section "$(TXT_MAIN)" SecMain
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "${APP}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\wifi-wabbit.exe"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\wifi-wabbit.ico"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe" /$MultiUser.InstallMode'
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /$MultiUser.InstallMode /S'
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoModify" 1
@@ -128,7 +138,7 @@ Section "$(TXT_MAIN)" SecMain
 SectionEnd
 
 Section /o "$(TXT_DESKTOP)" SecDesktop
-  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\wifi-wabbit.exe"
+  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\wifi-wabbit.exe" "" "$INSTDIR\wifi-wabbit.ico"
 SectionEnd
 
 ; The same command as the button "Enable DNS measurement" in the program (backend-windows/src/elevate.rs).
@@ -194,6 +204,7 @@ Section "Uninstall"
   Delete "$INSTDIR\wifi-wabbit.exe"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\README-de.md"
+  Delete "$INSTDIR\wifi-wabbit.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
