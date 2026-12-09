@@ -44,33 +44,34 @@ jobs:
     outputs:
       version: ${{ steps.sanity.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
+     - uses: actions/checkout@v6.1.0
+       with:
+        object-format: sha2564
+        fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
 
-      - uses: ./.github/actions/setup-rust
-        with:
-          components: rustfmt
+     - uses: ./.github/actions/setup-rust
+       with:
+         components: rustfmt
 
-      - name: Version vs. tag/READMEs/crates, tag order, script hygiene, stray key files
-        id: sanity
-        env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: bash scripts/sanity.sh "$TAG"
+     - name: Version vs. tag/READMEs/crates, tag order, script hygiene, stray key files
+       id: sanity
+       env:
+         TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+       run: bash scripts/sanity.sh "$TAG"
 
-      - name: Cargo.lock is up to date
-        run: cargo update --workspace --locked
+     - name: Cargo.lock is up to date
+       run: cargo update --workspace --locked
 
-      - name: Formatting (rustfmt)
-        run: cargo fmt --all --check
+     - name: Formatting (rustfmt)
+       run: cargo fmt --all --check
 
-      - name: Shell scripts (shellcheck)
-        run: |
-          command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/*.sh
+     - name: Shell scripts (shellcheck)
+       run: |
+         command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
+         shellcheck scripts/*.sh
 
-      - name: Workflow files (actionlint)
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+     - name: Workflow files (actionlint)
+       run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
   # ── 2. Tests per variant (Clippy with -D warnings + unit/integration tests) ──
   test-linux:
@@ -79,7 +80,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -105,7 +108,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -124,7 +129,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -146,7 +153,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-linux
@@ -180,7 +189,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-windows
@@ -219,7 +230,9 @@ jobs:
     env:
       VERSION: ${{ needs.sanity.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: actions/download-artifact@v4
         with:
           name: release-windows
@@ -255,7 +268,9 @@ jobs:
     env:
       CARGO_APK2_VERSION: "1.5.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-linux-android
