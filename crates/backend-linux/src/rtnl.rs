@@ -93,72 +93,10 @@ pub fn uptime_cs() -> Option<u64> {
 /// Dumps all IPv4 addresses of the system (no root needed).
 #[cfg(target_os = "linux")]
 pub fn dump_ipv4() -> std::io::Result<Vec<Addr4>> {
-    use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
     const RTM_GETADDR: u16 = 22;
-    const NLMSG_DONE: u16 = 3;
-    const NLMSG_ERROR: u16 = 2;
-    const NLM_F_REQUEST: u16 = 0x1;
-    const NLM_F_DUMP: u16 = 0x300;
-
-    fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-        if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
-    }
-
-    // SAFETY: plain syscalls with valid arguments; the fd is owned (RAII) at once.
-    let fd = cvt(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) })?;
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-    sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    cvt(unsafe {
-        libc::bind(fd.as_raw_fd(), (&sa as *const libc::sockaddr_nl).cast(), size_of::<libc::sockaddr_nl>() as libc::socklen_t)
-    })?;
-    let tv = libc::timeval { tv_sec: 2, tv_usec: 0 };
-    cvt(unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            (&tv as *const libc::timeval).cast(),
-            size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    })?;
-
-    // nlmsghdr + ifaddrmsg(family = AF_INET)
-    let seq = 0x5741_4252u32; // "WABR": ours alone on a fresh socket
-    let mut req = Vec::with_capacity(24);
-    req.extend_from_slice(&24u32.to_ne_bytes());
-    req.extend_from_slice(&RTM_GETADDR.to_ne_bytes());
-    req.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
-    req.extend_from_slice(&seq.to_ne_bytes());
-    req.extend_from_slice(&0u32.to_ne_bytes());
-    req.extend_from_slice(&[AF_INET, 0, 0, 0, 0, 0, 0, 0]);
-    let n = unsafe { libc::send(fd.as_raw_fd(), req.as_ptr().cast(), req.len(), 0) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut out = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let chunk = &buf[..n as usize];
-        for m in messages(chunk) {
-            match m.ty {
-                NLMSG_DONE => return Ok(out),
-                NLMSG_ERROR => {
-                    let errno = m.payload.get(..4).map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4]))).unwrap_or(-libc::EPROTO);
-                    return if errno == 0 { Ok(out) } else { Err(io::Error::from_raw_os_error(-errno)) };
-                }
-                _ => {}
-            }
-        }
-        out.extend(parse_dump(chunk));
-    }
+    // ifaddrmsg(family = AF_INET), rest zero
+    let msgs = crate::netlink::dump_raw(libc::NETLINK_ROUTE, RTM_GETADDR, &[AF_INET, 0, 0, 0, 0, 0, 0, 0])?;
+    Ok(msgs.iter().filter(|(ty, _)| *ty == RTM_NEWADDR).filter_map(|(_, p)| parse_newaddr(p)).collect())
 }
 
 #[cfg(test)]

@@ -127,7 +127,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
 
 // ───────────────────────── 3 · Current connection ─────────────────────────
 
-pub fn connection(ui: &mut Ui, st: &UiState) {
+pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
     card(ui, "Current connection", Some(Axis::Passive), |ui| {
         let Some(c) = &st.connection else {
             ui.add(egui::Label::new(RichText::new(st.connection_err.clone().unwrap_or_else(|| "Not connected".into())).color(WARN)).wrap());
@@ -186,6 +186,7 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
         ui.label(muted("Counters & passive performance"));
         ui.add_space(2.0);
         counters(ui, st);
+        dns_setup(ui, st, settings);
     });
 }
 
@@ -193,30 +194,87 @@ fn counters(ui: &mut Ui, st: &UiState) {
     let s = &st.stats;
     let num = |v: Option<u64>| v.map(|x| mono(x.to_string())).unwrap_or_else(na);
     let rate = |v: Option<(f64, f64)>, tx: bool| v.map(|t| mono(format!("{:.2} Mbit/s", (if tx { t.1 } else { t.0 }) / 1e6))).unwrap_or_else(na);
-    let ms = |v: Option<f32>| v.map(|x| mono(format!("{x:.1} ms"))).unwrap_or_else(na);
-    let items: Vec<(&str, RichText)> = vec![
-        ("Retries", num(s.retries)),
-        ("Beacon loss", num(s.beacon_loss)),
-        ("rx_errors", num(s.rx_errors)),
-        ("tx_errors", num(s.tx_errors)),
-        ("rx_dropped", num(s.rx_dropped)),
-        ("tx_dropped", num(s.tx_dropped)),
-        ("Throughput Rx", rate(st.throughput_bps, false)),
-        ("Throughput Tx", rate(st.throughput_bps, true)),
-        ("TCP RTT", ms(st.perf.tcp_rtt_ms)),
-        ("DNS latency", ms(st.perf.dns_latency_ms)),
+    let p = &st.perf;
+    // A missing value is either "not measurable" or a plain state ("no traffic"): say which.
+    let tcp_rtt = match (p.tcp_rtt_ms, p.tcp_active) {
+        (Some(x), _) => mono(format!("{x:.1} ms")),
+        (None, Some(_)) => muted("no TCP traffic"),
+        _ => na(),
+    };
+    let tcp_retrans = match (p.tcp_retrans_pct, p.tcp_active) {
+        (Some(x), _) => mono(format!("{x:.1} %")),
+        (None, Some(n)) if n > 0 => muted("too little traffic"),
+        (None, Some(_)) => muted("no TCP traffic"),
+        _ => na(),
+    };
+    // Passive DNS timing where permitted; otherwise the last online check's resolution time (active, orange).
+    let now = now_ms();
+    let (dns, dns_tip) = match (p.dns_latency_ms, p.dns_samples, st.dns_probe) {
+        (Some(x), _, _) => (mono(format!("{x:.1} ms")), p.dns_note.clone()),
+        (None, _, Some((ts, ms))) => (
+            mono(format!("{ms} ms · check")).color(ACTIVE),
+            Some(format!(
+                "Shown: name resolution time of the last online check, {} ago – an active measurement, not passive.\n\nPassive timing: {}",
+                fmt_age(now - ts),
+                p.dns_note.as_deref().unwrap_or("not available")
+            )),
+        ),
+        (None, Some(_), None) => (muted("no DNS queries"), p.dns_note.clone()),
+        _ => (na(), p.dns_note.clone()),
+    };
+    let items: Vec<(&str, RichText, Option<String>)> = vec![
+        ("Retries", num(s.retries), None),
+        ("Beacon loss", num(s.beacon_loss), None),
+        ("rx_errors", num(s.rx_errors), None),
+        ("tx_errors", num(s.tx_errors), None),
+        ("rx_dropped", num(s.rx_dropped), None),
+        ("tx_dropped", num(s.tx_dropped), None),
+        ("Throughput Rx", rate(st.throughput_bps, false), None),
+        ("Throughput Tx", rate(st.throughput_bps, true), None),
+        ("TCP RTT", tcp_rtt, p.tcp_note.clone()),
+        ("TCP retrans", tcp_retrans, p.tcp_note.clone()),
+        ("DNS latency", dns, dns_tip),
     ];
     // As many label/value pairs per row as fit.
     let pairs = ((ui.available_width() / COUNTER_PAIR_W).floor() as usize).clamp(1, 3);
     egui::Grid::new("stat_grid").num_columns(pairs * 2).spacing([16.0, 6.0]).show(ui, |ui| {
-        for (i, (k, v)) in items.into_iter().enumerate() {
-            ui.label(muted(k));
+        for (i, (k, v, tip)) in items.into_iter().enumerate() {
+            hint_label(ui, k, tip.as_deref());
             ui.label(v);
             if (i + 1) % pairs == 0 {
                 ui.end_row();
             }
         }
     });
+}
+
+/// Button under the counters when the platform offers a one-time step that makes DNS
+/// latency measurable (Linux: grant the program `CAP_NET_RAW`, then restart).
+fn dns_setup(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
+    let Some(offer) = &st.perf.dns_setup else { return };
+    ui.add_space(6.0);
+    if st.setup == SetupStatus::Running {
+        ui.add_enabled(false, egui::Button::new("Waiting for authentication…"));
+    } else {
+        match offer {
+            SetupOffer::Apply { label, detail } => {
+                if tip_ui(ui.button(label), detail).clicked() {
+                    settings.lock().unwrap_or_else(|e| e.into_inner()).setup_now = true;
+                }
+            }
+            SetupOffer::Restart { label, detail } => {
+                if tip_ui(ui.button(label), detail).clicked() {
+                    // The entry point relaunches the program once the window is closed (all files get closed properly).
+                    wifi_wabbit_core::lifecycle::request_restart();
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+    if let SetupStatus::Failed(why) = &st.setup {
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(RichText::new(why).small().color(BAD)).wrap());
+    }
 }
 
 // ───────────────────────── 4/5 · AP tables ─────────────────────────
@@ -236,19 +294,45 @@ fn ap_ssid(a: &ApEntry) -> RichText {
     }
 }
 
+/// `3 s`, `2 min`, `1 h 5 min` – how long ago something was last seen.
+fn fmt_age(ms: i64) -> String {
+    let s = (ms.max(0) / 1000) as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s / 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// Past this age the cached signal value of an AP is shown as stale.
+const STALE_MS: i64 = 60_000;
+
+/// One AP row; `age_ms` = time since the OS last saw the AP (own-SSID list only).
+type ApRow<'a> = (&'a ApEntry, Option<i64>);
+
+fn age_text(age_ms: i64) -> RichText {
+    let t = RichText::new(fmt_age(age_ms));
+    if age_ms > STALE_MS { t.color(WARN) } else { t.color(MUTED) }
+}
+
 /// Wide: a table. Narrow: one compact two-line entry per AP – same information.
-fn ap_table(ui: &mut Ui, id: &str, rows: &[&ApEntry], connected: Option<Bssid>, show_ssid: bool) {
-    let need = if show_ssid { AP_TABLE_MIN_SSID } else { AP_TABLE_MIN };
+fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, show_ssid: bool) {
+    let with_age = rows.iter().any(|r| r.1.is_some());
+    let need = (if show_ssid { AP_TABLE_MIN_SSID } else { AP_TABLE_MIN }) + if with_age { 80.0 } else { 0.0 };
     if ui.available_width() >= need {
         ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
             egui::Grid::new(id).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
                 ui.label("");
-                let heads: &[&str] = if show_ssid { &["SSID", "BSSID", "Channel", "dBm", "Standard", "k · v · r"] } else { &["BSSID", "Channel", "dBm", "Standard", "k · v · r"] };
+                let mut heads: Vec<&str> = if show_ssid { vec!["SSID", "BSSID", "Channel", "dBm", "Standard", "k · v · r"] } else { vec!["BSSID", "Channel", "dBm", "Standard", "k · v · r"] };
+                if with_age {
+                    heads.push("Last seen");
+                }
                 for h in heads {
-                    ui.label(RichText::new(*h).strong().color(MUTED));
+                    ui.label(RichText::new(h).strong().color(MUTED));
                 }
                 ui.end_row();
-                for a in rows {
+                for (a, age) in rows {
+                    let stale = age.is_some_and(|m| m > STALE_MS);
                     if connected == Some(a.bssid) {
                         dot(ui, PASSIVE);
                     } else {
@@ -259,15 +343,19 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[&ApEntry], connected: Option<Bssid>, 
                     }
                     ui.label(mono(a.bssid.to_string()));
                     ui.label(format!("{} · {}", a.channel, a.band.label()));
-                    ui.label(RichText::new(a.rssi_dbm.to_string()).color(rssi_color(a.rssi_dbm)).strong());
+                    ui.label(RichText::new(a.rssi_dbm.to_string()).color(if stale { MUTED } else { rssi_color(a.rssi_dbm) }).strong());
                     ui.label(a.standard.label());
                     ui.horizontal(|ui| cap_chips(ui, a));
+                    if let Some(m) = age {
+                        ui.label(age_text(*m));
+                    }
                     ui.end_row();
                 }
             });
         });
     } else {
-        for (i, a) in rows.iter().enumerate() {
+        for (i, (a, age)) in rows.iter().enumerate() {
+            let stale = age.is_some_and(|m| m > STALE_MS);
             if i > 0 {
                 ui.separator();
             }
@@ -277,7 +365,7 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[&ApEntry], connected: Option<Bssid>, 
                 }
                 ui.label(mono(a.bssid.to_string()).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} dBm", a.rssi_dbm)).color(rssi_color(a.rssi_dbm)).strong());
+                    ui.label(RichText::new(format!("{} dBm", a.rssi_dbm)).color(if stale { MUTED } else { rssi_color(a.rssi_dbm) }).strong());
                 });
             });
             ui.horizontal_wrapped(|ui| {
@@ -287,6 +375,12 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[&ApEntry], connected: Option<Bssid>, 
                 }
                 ui.label(muted(format!("ch {} · {} · {}", a.channel, a.band.label(), a.standard.label())));
                 cap_chips(ui, a);
+                if let Some(m) = age {
+                    ui.label(muted("·"));
+                    ui.label(muted("seen"));
+                    ui.label(age_text(*m));
+                    ui.label(muted("ago"));
+                }
             });
         }
     }
@@ -297,22 +391,36 @@ pub fn own_ssid_aps(ui: &mut Ui, st: &UiState) {
         if let Some(e) = &st.scan_err {
             ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
         }
-        let ssid = st.connection.as_ref().map(|c| c.ssid.as_str());
-        let mut rows: Vec<&ApEntry> = st.aps.iter().filter(|a| ssid.is_some() && a.ssid.as_deref() == ssid).collect();
-        rows.sort_by_key(|a| std::cmp::Reverse(a.rssi_dbm));
+        // The list is remembered across scans (the OS cache forgets APs after ~30 s without
+        // a scan), so the alternatives stay visible – with the time they were last seen.
+        let now = now_ms();
+        let connected = st.connection.as_ref().map(|c| c.bssid);
+        let rows: Vec<ApRow> = st.own_aps.iter().map(|k| (&k.ap, Some(now - k.seen_at))).collect();
         if rows.is_empty() {
-            ui.label(muted("No entries (SSID unknown or scan results missing)"));
-        } else {
-            ap_table(ui, "ap_own", &rows, st.connection.as_ref().map(|c| c.bssid), false);
+            ui.label(muted("No entries yet (SSID unknown or no scan results so far)"));
+            return;
         }
+        // "Last scanned" refers to the alternatives: the connected AP is refreshed by its beacons all the time.
+        let newest_alt = st.own_aps.iter().filter(|k| Some(k.ap.bssid) != connected).map(|k| k.seen_at).max();
+        ui.horizontal_wrapped(|ui| match newest_alt {
+            Some(t) => {
+                ui.label(muted("Alternatives last scanned"));
+                ui.label(age_text(now - t));
+                ui.label(muted("ago"));
+            }
+            None => {
+                ui.label(muted("No alternative AP seen yet"));
+            }
+        });
+        ap_table(ui, "ap_own", &rows, connected, false);
     });
 }
 
 pub fn other_networks(ui: &mut Ui, st: &UiState) {
     card(ui, "Other detected Wi-Fi networks", Some(Axis::Passive), |ui| {
         let ssid = st.connection.as_ref().map(|c| c.ssid.as_str());
-        let mut rows: Vec<&ApEntry> = st.aps.iter().filter(|a| ssid.is_none() || a.ssid.as_deref() != ssid).collect();
-        rows.sort_by_key(|a| std::cmp::Reverse(a.rssi_dbm));
+        let mut rows: Vec<ApRow> = st.aps.iter().filter(|a| ssid.is_none() || a.ssid.as_deref() != ssid).map(|a| (a, None)).collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0.rssi_dbm));
         if rows.is_empty() {
             ui.label(muted("No other networks visible"));
         } else {
@@ -390,7 +498,7 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
 pub fn active_probe(ui: &mut Ui, st: &UiState, settings: &SharedSettings, url_edit: &mut String) {
     card(ui, "Online check (HTTP)", Some(Axis::Active), |ui| {
         let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
-        ui.checkbox(&mut s.probe_enabled, "Check automatically after every AP change");
+        ui.checkbox(&mut s.probe_enabled, "Check automatically at start, after every connect and every AP change");
         ui.horizontal(|ui| {
             ui.label(muted("URL"));
             if ui.add(egui::TextEdit::singleline(url_edit).desired_width(f32::INFINITY)).changed() {
@@ -413,7 +521,7 @@ pub fn active_probe(ui: &mut Ui, st: &UiState, settings: &SharedSettings, url_ed
                 dot(ui, color);
                 ui.label(muted(fmt_time(p.ts)));
                 ui.label(mono(p.bssid.short()));
-                ui.label(muted(if p.trigger == ProbeTrigger::PostRoam { "after roam" } else { "manual" }));
+                ui.label(muted(p.trigger.label()));
                 match &p.state {
                     ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
                     _ => ui.label(RichText::new("checking …").color(WARN)),

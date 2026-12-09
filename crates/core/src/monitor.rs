@@ -2,7 +2,7 @@
 //! triggers probes and optionally writes CSV. The UI only reads the shared
 //! `UiState` and only writes `Settings`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -23,17 +23,31 @@ const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const DETAILS_EVERY: Duration = Duration::from_secs(5);
+/// How long an AP of the connected SSID stays listed after it was last seen in a scan.
+pub const OWN_AP_KEEP_MS: i64 = 30 * 60_000;
+/// After a (re)connect: wait this long after an IPv4 address shows up before the online
+/// check (routes/DNS need a moment) …
+const CONNECT_PROBE_DELAY: Duration = Duration::from_secs(1);
+/// … and at most this long for the address; then check anyway (a failing check is evidence).
+const CONNECT_PROBE_MAX_WAIT: Duration = Duration::from_secs(20);
+/// Below this, a gap in the connection is a roam transition, not a new connection.
+const RECONNECT_AFTER: Duration = Duration::from_secs(3);
+/// No second automatic check this soon after another one (roam + connect event of one change).
+const AUTO_PROBE_COOLDOWN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub adapter_id: Option<String>,
     pub poll_ms: u64,
     pub recording: bool,
-    /// Active check after every AP change (NetHawk: "post-roaming HTTP check").
+    /// Active check after every AP change and after every (re)connect, including
+    /// the first connection at program start (NetHawk: "post-roaming HTTP check").
     pub probe_enabled: bool,
     pub probe_url: String,
     /// Trigger a one-off check (UI sets, worker clears).
     pub probe_now: bool,
+    /// Carry out the offered one-time setup (UI sets, worker clears).
+    pub setup_now: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +59,7 @@ impl Default for Settings {
             probe_enabled: true,
             probe_url: "http://connectivitycheck.gstatic.com/generate_204".into(),
             probe_now: false,
+            setup_now: false,
         }
     }
 }
@@ -65,12 +80,70 @@ pub struct Visit {
     pub since: TimestampMs,
     pub roam: Option<RoamingEvent>,
     pub probe: ProbeState,
+    /// The online check that belongs to this visit (roam, connect or start).
+    pub probe_id: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeTrigger {
+    /// AP change within the network.
     PostRoam,
+    /// New connection (after a disconnect, or to another SSID).
+    Connect,
+    /// First connection seen after program start / adapter selection.
+    Start,
     Manual,
+}
+
+impl ProbeTrigger {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProbeTrigger::PostRoam => "after roam",
+            ProbeTrigger::Connect => "after connect",
+            ProbeTrigger::Start => "at start",
+            ProbeTrigger::Manual => "manual",
+        }
+    }
+}
+
+/// An access point of the connected SSID, remembered across scans: the OS cache
+/// drops entries after ~30 s without a scan, but the alternatives are still
+/// worth knowing – with the time they were last seen.
+#[derive(Clone, Debug)]
+pub struct OwnAp {
+    pub ap: ApEntry,
+    pub seen_at: TimestampMs,
+}
+
+/// Folds a fresh scan into the memory of the connected SSID's APs.
+///
+/// * A different (non-empty) SSID starts a new list; a short disconnect does not.
+/// * Entries missing from the scan are kept (with their old `seen_at`), up to
+///   [`OWN_AP_KEEP_MS`].
+pub fn merge_own_aps(
+    known: &mut HashMap<[u8; 6], OwnAp>,
+    known_ssid: &mut Option<String>,
+    conn_ssid: Option<&str>,
+    fresh: &[ApEntry],
+    now: TimestampMs,
+) {
+    if let Some(s) = conn_ssid.filter(|s| !s.is_empty())
+        && known_ssid.as_deref() != Some(s)
+    {
+        known.clear();
+        *known_ssid = Some(s.to_string());
+    }
+    let Some(ssid) = known_ssid.as_deref() else { return };
+    for ap in fresh.iter().filter(|a| a.ssid.as_deref() == Some(ssid)) {
+        let seen_at = now - i64::from(ap.seen_ms_ago.unwrap_or(0));
+        match known.get(&ap.bssid.0) {
+            Some(old) if old.seen_at > seen_at => {} // never go back in time
+            _ => {
+                known.insert(ap.bssid.0, OwnAp { ap: ap.clone(), seen_at });
+            }
+        }
+    }
+    known.retain(|_, k| now - k.seen_at <= OWN_AP_KEEP_MS);
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +170,17 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// Result of the last click on a setup offer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SetupStatus {
+    #[default]
+    Idle,
+    /// Waiting for the system (e.g. the person typing a password).
+    Running,
+    Done(String),
+    Failed(String),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiState {
     pub source_label: String,
@@ -106,6 +190,8 @@ pub struct UiState {
     pub connection_err: Option<String>,
     pub details: Option<NetworkDetails>,
     pub aps: Vec<ApEntry>,
+    /// APs of the connected SSID, remembered across scans (strongest first).
+    pub own_aps: Vec<OwnAp>,
     pub scan_err: Option<String>,
     pub stats: LinkStats,
     pub stats_err: Option<String>,
@@ -118,6 +204,11 @@ pub struct UiState {
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
     pub probes: VecDeque<ProbeRecord>,
+    /// Name resolution time of the last online check (timestamp, ms) – a fallback
+    /// where passive DNS timing is not available.
+    pub dns_probe: Option<(TimestampMs, u32)>,
+    /// Progress of the one-time setup the UI offered (see `PerformanceSample::dns_setup`).
+    pub setup: SetupStatus,
     pub csv_files: Vec<PathBuf>,
     pub csv_error: Option<String>,
 }
@@ -153,6 +244,14 @@ impl Monitor {
             last_scan: None,
             last_details: None,
             last_bytes: None,
+            own_map: HashMap::new(),
+            own_ssid: None,
+            was_connected: false,
+            connected_once: false,
+            disconnected_since: None,
+            last_conn_ssid: None,
+            connect_pending: None,
+            last_auto_probe: None,
         };
         thread::Builder::new()
             .name("wabbit-monitor".into())
@@ -197,6 +296,16 @@ struct Worker {
     last_scan: Option<Instant>,
     last_details: Option<Instant>,
     last_bytes: Option<(Instant, u64, u64)>,
+    /// Memory of the connected SSID's APs, see [`merge_own_aps`].
+    own_map: HashMap<[u8; 6], OwnAp>,
+    own_ssid: Option<String>,
+    /// Connect/start detection for the automatic online check.
+    was_connected: bool,
+    connected_once: bool,
+    disconnected_since: Option<Instant>,
+    last_conn_ssid: Option<String>,
+    connect_pending: Option<(Instant, ProbeTrigger)>,
+    last_auto_probe: Option<Instant>,
 }
 
 impl Worker {
@@ -294,8 +403,18 @@ impl Worker {
             self.last_scan = None;
             self.last_details = None;
             self.last_bytes = None;
+            self.own_map.clear();
+            self.own_ssid = None;
+            self.was_connected = false;
+            self.connected_once = false;
+            self.disconnected_since = None;
+            self.last_conn_ssid = None;
+            self.connect_pending = None;
+            self.last_auto_probe = None;
             self.correlator = Correlator::new(CorrelatorConfig::default());
             let mut st = lock(&self.state);
+            st.own_aps.clear();
+            st.dns_probe = None;
             st.visits.clear();
             st.rssi_history.clear();
             st.anomalies.clear();
@@ -342,7 +461,12 @@ impl Worker {
             _ => None,
         };
 
-        let perf = self.src.performance.sample(iface).unwrap_or_default();
+        // An error is a reason, not a blank: the counters show it as the tooltip of "not measurable".
+        let perf = self.src.performance.sample(iface).unwrap_or_else(|e| PerformanceSample {
+            tcp_note: Some(e.to_string()),
+            dns_note: Some(e.to_string()),
+            ..Default::default()
+        });
 
         {
             let mut st = lock(&self.state);
@@ -366,6 +490,7 @@ impl Worker {
                     since: now,
                     roam: None,
                     probe: ProbeState::Off,
+                    probe_id: None,
                 });
             }
         }
@@ -375,9 +500,15 @@ impl Worker {
             self.last_scan = Some(Instant::now());
             match self.src.scanner.cached_results(iface) {
                 Ok(aps) => {
-                    let mut st = lock(&self.state);
-                    st.aps = aps;
-                    st.scan_err = None;
+                    {
+                        let mut st = lock(&self.state);
+                        st.aps = aps.clone();
+                        st.scan_err = None;
+                    }
+                    merge_own_aps(&mut self.own_map, &mut self.own_ssid, conn.as_ref().map(|c| c.ssid.as_str()), &aps, now);
+                    let mut own: Vec<OwnAp> = self.own_map.values().cloned().collect();
+                    own.sort_by_key(|k| std::cmp::Reverse(k.ap.rssi_dbm));
+                    lock(&self.state).own_aps = own;
                 }
                 Err(e) => lock(&self.state).scan_err = Some(e.to_string()),
             }
@@ -400,12 +531,28 @@ impl Worker {
             if let Some(from) = last
                 && from != c.bssid
             {
-                // Fallback: roam reconstructed from the BSSID change only, without duration/reason
-                events.push(DiagEvent::Roam { ts: now, from, to: c.bssid, reason: None, duration_ms: None });
+                let last_ssid = lock(&self.state).visits.last().map(|v| v.ssid.clone()).unwrap_or_default();
+                if !c.ssid.is_empty() && !last_ssid.is_empty() && c.ssid != last_ssid {
+                    // Another network, not a roam
+                    events.push(DiagEvent::Connect { ts: now, bssid: c.bssid, ssid: c.ssid.clone() });
+                } else {
+                    // Fallback: roam reconstructed from the BSSID change only, without duration/reason
+                    events.push(DiagEvent::Roam { ts: now, from, to: c.bssid, reason: None, duration_ms: None });
+                }
             }
         }
         for ev in events {
             self.handle_event(ev, iface, cfg, conn.as_ref());
+        }
+
+        // 5b) Online check on the first connection (program start) and on every new
+        //     connection – not only after roams.
+        self.connect_check(iface, cfg, conn.as_ref());
+
+        // 6a) One-time setup the person asked for (may wait for an authentication dialog)
+        if cfg.setup_now {
+            lock(&self.settings).setup_now = false;
+            self.spawn_setup();
         }
 
         // 6) Manual check
@@ -491,6 +638,7 @@ impl Worker {
                 let mut probe = ProbeState::Off;
                 if cfg.probe_enabled {
                     let id = self.spawn_probe(iface, &cfg.probe_url, to, ProbeTrigger::PostRoam);
+                    self.last_auto_probe = Some(Instant::now());
                     roam.probe_id = Some(id);
                     probe = ProbeState::Pending;
                 }
@@ -527,19 +675,110 @@ impl Worker {
                 for a in anomalies {
                     push_capped(&mut st.anomalies, a, MAX_LIST);
                 }
-                st.visits.push(Visit { bssid: to, ssid, since: ts, roam: Some(roam), probe });
+                let probe_id = roam.probe_id;
+                st.visits.push(Visit { bssid: to, ssid, since: ts, roam: Some(roam), probe, probe_id });
                 if st.visits.len() > MAX_LIST {
                     st.visits.remove(0);
                 }
             }
             DiagEvent::Connect { ts, bssid, ssid } => {
-                let mut st = lock(&self.state);
-                if st.visits.last().is_none_or(|v| v.bssid != bssid) {
-                    st.visits.push(Visit { bssid, ssid, since: ts, roam: None, probe: ProbeState::Off });
+                {
+                    let mut st = lock(&self.state);
+                    if st.visits.last().is_none_or(|v| v.bssid != bssid) {
+                        st.visits.push(Visit { bssid, ssid, since: ts, roam: None, probe: ProbeState::Off, probe_id: None });
+                    }
                 }
+                self.request_connect_probe(ProbeTrigger::Connect);
             }
             _ => {}
         }
+    }
+
+    /// Notices the first connection and every new connection (after a real disconnect or to
+    /// another SSID) and fires the automatic online check for it once the interface has an
+    /// IPv4 address – checking before DHCP finished would only report a false failure.
+    fn connect_check(&mut self, iface: &str, cfg: &Settings, conn: Option<&ConnectionInfo>) {
+        match conn {
+            Some(c) => {
+                let reconnected = !self.was_connected && self.disconnected_since.is_none_or(|t| t.elapsed() >= RECONNECT_AFTER);
+                let ssid = Some(c.ssid.clone()).filter(|s| !s.is_empty());
+                let ssid_changed = self.last_conn_ssid.is_some() && ssid.is_some() && self.last_conn_ssid != ssid;
+                if reconnected || ssid_changed {
+                    self.request_connect_probe(if self.connected_once { ProbeTrigger::Connect } else { ProbeTrigger::Start });
+                }
+                self.connected_once = true;
+                self.was_connected = true;
+                self.disconnected_since = None;
+                if ssid.is_some() {
+                    self.last_conn_ssid = ssid;
+                }
+            }
+            None => {
+                if self.was_connected {
+                    self.disconnected_since = Some(Instant::now());
+                }
+                self.was_connected = false;
+            }
+        }
+
+        let Some((since, trigger)) = self.connect_pending else { return };
+        if !cfg.probe_enabled {
+            self.connect_pending = None;
+            return;
+        }
+        let waited = since.elapsed();
+        match conn {
+            Some(c) if (c.ipv4.is_some() && waited >= CONNECT_PROBE_DELAY) || waited >= CONNECT_PROBE_MAX_WAIT => {
+                self.connect_pending = None;
+                self.last_auto_probe = Some(Instant::now());
+                let id = self.spawn_probe(iface, &cfg.probe_url, c.bssid, trigger);
+                let mut st = lock(&self.state);
+                if let Some(v) = st.visits.last_mut()
+                    && v.bssid == c.bssid
+                    && v.probe == ProbeState::Off
+                {
+                    v.probe = ProbeState::Pending;
+                    v.probe_id = Some(id);
+                }
+            }
+            None if waited >= CONNECT_PROBE_MAX_WAIT => self.connect_pending = None, // gone again
+            _ => {}
+        }
+    }
+
+    /// Queues the online check for a (re)connect; one connection can announce itself
+    /// several ways (state change, connect event, roam), so repeats are dropped.
+    fn request_connect_probe(&mut self, trigger: ProbeTrigger) {
+        if self.connect_pending.is_some() || self.last_auto_probe.is_some_and(|t| t.elapsed() < AUTO_PROBE_COOLDOWN) {
+            return;
+        }
+        self.connect_pending = Some((Instant::now(), trigger));
+    }
+
+    /// Runs `PerformanceSource::run_setup` on its own thread; one at a time.
+    fn spawn_setup(&self) {
+        {
+            let mut st = lock(&self.state);
+            if st.setup == SetupStatus::Running {
+                return;
+            }
+            st.setup = SetupStatus::Running;
+        }
+        self.log(LogLevel::Info, "Setup requested – waiting for the system's authentication");
+        let (perf, state, waker) = (self.src.performance.clone(), self.state.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let result = perf.run_setup();
+            let (level, text, status) = match result {
+                Ok(msg) => (LogLevel::Info, format!("Setup done: {msg}"), SetupStatus::Done(msg)),
+                Err(e) => (LogLevel::Warn, format!("Setup failed: {e}"), SetupStatus::Failed(e)),
+            };
+            {
+                let mut st = lock(&state);
+                push_capped(&mut st.log, LogLine { ts: now_ms(), level, text }, MAX_LOG);
+                st.setup = status;
+            }
+            waker();
+        });
     }
 
     fn spawn_probe(&self, iface: &str, url: &str, bssid: Bssid, trigger: ProbeTrigger) -> u64 {
@@ -554,19 +793,21 @@ impl Worker {
         let (probe, state, sink, waker) = (self.src.probe.clone(), self.state.clone(), self.sink.clone(), self.waker.clone());
         let (iface, url) = (iface.to_string(), url.to_string());
         thread::spawn(move || {
-            let outcome = probe.probe(&iface, &url);
+            let report = probe.probe_report(&iface, &url);
+            let outcome = report.outcome;
             {
                 let mut st = lock(&state);
                 if let Some(p) = st.probes.iter_mut().find(|p| p.id == id) {
                     p.state = ProbeState::Done(outcome.clone());
                 }
-                if trigger == ProbeTrigger::PostRoam
-                    && let Some(v) = st.visits.iter_mut().rev().find(|v| v.roam.as_ref().and_then(|r| r.probe_id) == Some(id))
-                {
+                if let Some(v) = st.visits.iter_mut().rev().find(|v| v.probe_id == Some(id)) {
                     v.probe = ProbeState::Done(outcome.clone());
                 }
+                if let Some(ms) = report.dns_ms {
+                    st.dns_probe = Some((now_ms(), ms));
+                }
                 let level = if outcome.is_ok() { LogLevel::Info } else { LogLevel::Error };
-                let who = if trigger == ProbeTrigger::PostRoam { "after roam" } else { "manual" };
+                let who = trigger.label();
                 push_capped(
                     &mut st.log,
                     LogLine { ts: now_ms(), level, text: format!("Online check ({who}) {}: {}", bssid.short(), outcome.label()) },
@@ -584,5 +825,109 @@ impl Worker {
             waker();
         });
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ap(last: u8, ssid: Option<&str>, rssi: i16, seen_ms_ago: Option<u32>) -> ApEntry {
+        ApEntry {
+            bssid: Bssid([0, 0, 0, 0, 0, last]),
+            ssid: ssid.map(String::from),
+            rssi_dbm: rssi,
+            channel: 36,
+            freq_mhz: 5180,
+            band: Band::Ghz5,
+            standard: WifiStandard::Wifi6,
+            caps: NetworkCapabilities::default(),
+            seen_ms_ago,
+        }
+    }
+
+    #[derive(Default)]
+    struct Mem {
+        known: HashMap<[u8; 6], OwnAp>,
+        ssid: Option<String>,
+    }
+
+    impl Mem {
+        fn merge(&mut self, conn: Option<&str>, fresh: &[ApEntry], now: TimestampMs) {
+            merge_own_aps(&mut self.known, &mut self.ssid, conn, fresh, now);
+        }
+        fn seen(&self, last: u8) -> Option<TimestampMs> {
+            self.known.get(&[0, 0, 0, 0, 0, last]).map(|k| k.seen_at)
+        }
+    }
+
+    #[test]
+    fn own_aps_survive_the_scan_cache_dropping_them() {
+        let mut m = Mem::default();
+        let scan = [ap(1, Some("Corp"), -50, Some(400)), ap(2, Some("Corp"), -60, Some(2_000)), ap(9, Some("Other"), -40, Some(0))];
+        m.merge(Some("Corp"), &scan, 100_000);
+        // only the same SSID is remembered, with the time the OS last saw it
+        assert_eq!((m.seen(1), m.seen(2), m.seen(9)), (Some(99_600), Some(98_000), None));
+        // The kernel cache expired everything (no scan for 30 s): the list must stay.
+        m.merge(Some("Corp"), &[], 140_000);
+        assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(98_000)));
+        // A later scan sees one of them again: its age resets, the other keeps counting.
+        m.merge(Some("Corp"), &[ap(2, Some("Corp"), -58, Some(100))], 150_000);
+        assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(149_900)));
+        assert_eq!(m.known[&[0, 0, 0, 0, 0, 2]].ap.rssi_dbm, -58);
+    }
+
+    #[test]
+    fn an_older_sighting_never_overwrites_a_newer_one() {
+        let mut m = Mem::default();
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(100))], 100_000);
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -70, Some(25_000))], 101_000); // stale cache entry
+        assert_eq!(m.seen(1), Some(99_900));
+        assert_eq!(m.known[&[0, 0, 0, 0, 0, 1]].ap.rssi_dbm, -50);
+    }
+
+    #[test]
+    fn entries_without_age_count_as_seen_at_scan_time() {
+        let mut m = Mem::default();
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, None)], 5_000);
+        assert_eq!(m.seen(1), Some(5_000));
+    }
+
+    #[test]
+    fn another_ssid_starts_a_new_list_but_a_short_disconnect_keeps_it() {
+        let mut m = Mem::default();
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], 10_000);
+        // disconnected (no connection, or SSID not known yet): list stays, nothing new is added
+        m.merge(None, &[ap(7, Some("Home"), -40, Some(0))], 12_000);
+        m.merge(Some(""), &[], 13_000);
+        assert_eq!((m.seen(1), m.seen(7)), (Some(10_000), None));
+        // connected to another network: the old list is void
+        m.merge(Some("Home"), &[ap(7, Some("Home"), -40, Some(0)), ap(1, Some("Corp"), -50, Some(0))], 20_000);
+        assert_eq!((m.seen(1), m.seen(7)), (None, Some(20_000)));
+        assert_eq!(m.ssid.as_deref(), Some("Home"));
+    }
+
+    #[test]
+    fn entries_expire_after_half_an_hour() {
+        let mut m = Mem::default();
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], 0);
+        m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS);
+        assert!(m.seen(1).is_some(), "exactly at the limit it is still listed");
+        m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS + 1);
+        assert!(m.seen(1).is_none());
+    }
+
+    #[test]
+    fn hidden_ssid_aps_are_not_mixed_into_a_named_network() {
+        let mut m = Mem::default();
+        m.merge(Some("Corp"), &[ap(1, None, -50, Some(0)), ap(2, Some("Corp"), -60, Some(0))], 1_000);
+        assert_eq!((m.seen(1), m.seen(2)), (None, Some(1_000)));
+    }
+
+    #[test]
+    fn trigger_labels_are_distinct_and_human() {
+        let all = [ProbeTrigger::PostRoam, ProbeTrigger::Connect, ProbeTrigger::Start, ProbeTrigger::Manual];
+        let labels: Vec<_> = all.iter().map(|t| t.label()).collect();
+        assert_eq!(labels, ["after roam", "after connect", "at start", "manual"]);
     }
 }

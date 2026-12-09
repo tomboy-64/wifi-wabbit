@@ -442,6 +442,7 @@ impl WifiScanner for SimBackend {
                 band: Band::from_freq_mhz(a.freq),
                 standard: a.standard,
                 caps: self.caps_of(a),
+                seen_ms_ago: None,
             })
             .collect())
     }
@@ -482,6 +483,11 @@ impl PerformanceSource for SimBackend {
             tcp_rtt_ms: Some(w.rnd(80, 260) as f32 / 10.0),
             tcp_retrans_pct: Some(w.rnd(1, 18) as f32 / 10.0),
             dns_latency_ms: Some(w.rnd(120, 420) as f32 / 10.0),
+            tcp_active: Some(7),
+            dns_samples: Some(12),
+            tcp_note: Some("Simulated values.".into()),
+            dns_note: Some("Simulated values.".into()),
+            dns_setup: None,
         })
     }
 }
@@ -502,6 +508,15 @@ impl ActiveProbe for SimBackend {
             3..=4 => ProbeOutcome::HttpError { status: 503, rtt_ms: 80 },
             _ => ProbeOutcome::Ok { rtt_ms: 14 + r as u32 / 2 },
         }
+    }
+    fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {
+        let outcome = self.probe(iface, url);
+        // A lookup that failed or timed out has no time to report.
+        let dns_ms = match outcome {
+            ProbeOutcome::DnsError { .. } | ProbeOutcome::Timeout { .. } => None,
+            _ => Some(9 + self.w().rnd(0, 30) as u32),
+        };
+        ProbeReport { outcome, dns_ms }
     }
 }
 

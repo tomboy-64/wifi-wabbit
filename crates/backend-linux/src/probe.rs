@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use wifi_wabbit_core::models::ProbeOutcome;
-use wifi_wabbit_core::traits::ActiveProbe;
+use wifi_wabbit_core::traits::{ActiveProbe, ProbeReport};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -26,6 +26,11 @@ pub struct HttpProbe;
 impl ActiveProbe for HttpProbe {
     fn probe(&self, iface: &str, url: &str) -> ProbeOutcome {
         run(Some(iface), url)
+    }
+
+    fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {
+        let (outcome, dns_ms) = run_report(Some(iface), url);
+        ProbeReport { outcome, dns_ms }
     }
 }
 
@@ -98,6 +103,18 @@ fn connect(addr: SocketAddr, iface: Option<&str>) -> std::io::Result<TcpStream> 
 
 /// `iface = None` does not bind (only for tests against loopback).
 pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
+    run_report(iface, url).0
+}
+
+/// Like [`run`], plus how long the name resolution took (system resolver, i.e. what an
+/// application would experience, caches included). `None` for an IP literal or a failed lookup.
+pub fn run_report(iface: Option<&str>, url: &str) -> (ProbeOutcome, Option<u32>) {
+    let mut dns_ms = None;
+    let outcome = run_inner(iface, url, &mut dns_ms);
+    (outcome, dns_ms)
+}
+
+fn run_inner(iface: Option<&str>, url: &str, dns_ms: &mut Option<u32>) -> ProbeOutcome {
     let t0 = Instant::now();
     let Some(u) = parse_url(url) else {
         return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = invalid URL
@@ -105,7 +122,12 @@ pub fn run(iface: Option<&str>, url: &str) -> ProbeOutcome {
     if u.https {
         return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS not implemented in this build".into() };
     }
-    let addrs = match resolve(&u.host, u.port) {
+    let t_dns = Instant::now();
+    let resolved = resolve(&u.host, u.port);
+    if resolved.is_ok() && u.host.parse::<IpAddr>().is_err() {
+        *dns_ms = Some(ms(t_dns));
+    }
+    let addrs = match resolved {
         Ok(a) => a,
         Err(true) => return ProbeOutcome::Timeout { after_ms: ms(t0) },
         Err(false) => return ProbeOutcome::DnsError { duration_ms: ms(t0) },
@@ -257,6 +279,32 @@ mod tests {
     fn ende_zu_ende_mit_hostname() {
         let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
         assert!(run(None, &format!("http://localhost:{p}/generate_204")).is_ok());
+    }
+
+    #[test]
+    fn dns_time_is_reported_for_host_names_only() {
+        // host name: the lookup time is reported
+        let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let (o, dns) = run_report(None, &format!("http://localhost:{p}/generate_204"));
+        assert!(o.is_ok(), "{o:?}");
+        assert!(dns.is_some_and(|ms| ms < 5000), "{dns:?}");
+        // IP literal: no lookup, so no DNS time (not "0 ms")
+        let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let (o, dns) = run_report(None, &format!("http://127.0.0.1:{p}/generate_204"));
+        assert!(o.is_ok(), "{o:?}");
+        assert_eq!(dns, None);
+        // failed lookup: no value either
+        let (o, dns) = run_report(None, "http://nope.invalid/");
+        assert!(matches!(o, ProbeOutcome::DnsError { .. }), "{o:?}");
+        assert_eq!(dns, None);
+    }
+
+    #[test]
+    fn the_trait_hands_the_dns_time_through() {
+        let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let r: ProbeReport = HttpProbe.probe_report("lo", &format!("http://localhost:{p}/generate_204"));
+        assert!(r.outcome.is_ok(), "{r:?}");
+        assert!(r.dns_ms.is_some(), "{r:?}");
     }
 
     /// Like `serve_once`, but does not pin the Host header to an IP.

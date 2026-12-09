@@ -48,7 +48,21 @@ fn window_size() -> Option<[f32; 2]> {
     None
 }
 
+/// Starts the program again (after "Restart" in the UI), with the same arguments.
+/// Runs only after the window is closed, so every file has been closed properly.
+fn relaunch() {
+    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()) {
+        Ok(_) => {}
+        Err(e) => eprintln!("wifi-wabbit: restart failed: {e} – please start it again by hand"),
+    }
+}
+
 fn main() -> eframe::Result {
+    // Linux: if the program was started with CAP_NET_RAW (see README, "DNS latency"), open the DNS
+    // socket now and drop the capability again. Must run before any thread exists.
+    #[cfg(target_os = "linux")]
+    let _ = wifi_wabbit_backend_linux::early_init();
+
     let has = |f: &str| std::env::args().any(|a| a == f);
     let sources = if has("--android-profile") {
         SimBackend::new(Profile::AndroidLike).sources()
@@ -66,9 +80,13 @@ fn main() -> eframe::Result {
             .with_min_inner_size([300.0, 300.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "wifi-wabbit",
         options,
         Box::new(move |cc| Ok(Box::new(WabbitApp::new(cc, sources, log_dir())))),
-    )
+    );
+    if wifi_wabbit_core::lifecycle::restart_requested() {
+        relaunch();
+    }
+    result
 }

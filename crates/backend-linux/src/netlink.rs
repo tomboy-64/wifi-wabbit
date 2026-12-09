@@ -229,7 +229,7 @@ pub fn parse_family(attr_bytes: &[u8]) -> Option<Family> {
 // ───────────────────────── Socket (Linux only) ─────────────────────────
 
 #[cfg(target_os = "linux")]
-pub use sock::GenlSocket;
+pub use sock::{GenlSocket, dump_raw};
 
 #[cfg(target_os = "linux")]
 mod sock {
@@ -247,6 +247,44 @@ mod sock {
         fd: OwnedFd,
     }
 
+    /// One-shot **dump** on any Netlink protocol: sends `body` after the Netlink header
+    /// and returns `(message type, payload)` of every reply up to `NLMSG_DONE`.
+    /// No root needed for the read-only dumps used here (addresses, sockets).
+    pub fn dump_raw(protocol: libc::c_int, msg_type: u16, body: &[u8]) -> io::Result<Vec<(u16, Vec<u8>)>> {
+        let s = GenlSocket::open_proto(protocol)?;
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut req = Vec::with_capacity(NLMSG_HDRLEN + body.len());
+        req.extend_from_slice(&((NLMSG_HDRLEN + body.len()) as u32).to_ne_bytes());
+        req.extend_from_slice(&msg_type.to_ne_bytes());
+        req.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
+        req.extend_from_slice(&seq.to_ne_bytes());
+        req.extend_from_slice(&0u32.to_ne_bytes());
+        req.extend_from_slice(body);
+        s.send(&req)?;
+        let mut out = Vec::new();
+        let mut buf = Vec::new();
+        loop {
+            s.recv(&mut buf)?;
+            for m in messages(&buf) {
+                if m.seq != seq {
+                    continue;
+                }
+                match m.ty {
+                    NLMSG_DONE => return Ok(out),
+                    NLMSG_ERROR => {
+                        let errno = m.payload.get(..4).map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4])));
+                        return match errno {
+                            Some(0) => Ok(out),
+                            Some(e) => Err(io::Error::from_raw_os_error(-e)),
+                            None => Err(io::Error::new(io::ErrorKind::InvalidData, "malformed NLMSG_ERROR")),
+                        };
+                    }
+                    t => out.push((t, m.payload.to_vec())),
+                }
+            }
+        }
+    }
+
     fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
     }
@@ -254,11 +292,14 @@ mod sock {
     impl GenlSocket {
         /// Opens a NETLINK_GENERIC socket. Default timeout 3 s.
         pub fn open() -> io::Result<Self> {
+            Self::open_proto(libc::NETLINK_GENERIC)
+        }
+
+        /// Opens a Netlink socket of any protocol (`NETLINK_ROUTE`, `NETLINK_SOCK_DIAG`, …).
+        pub fn open_proto(protocol: libc::c_int) -> io::Result<Self> {
             // SAFETY: plain syscalls with valid arguments; the returned fd
             // is immediately taken over by an OwnedFd (RAII).
-            let fd = cvt(unsafe {
-                libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_GENERIC)
-            })?;
+            let fd = cvt(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, protocol) })?;
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
             sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;

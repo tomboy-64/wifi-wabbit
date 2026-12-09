@@ -14,20 +14,26 @@
 //!   systemd-networkd, NetworkManager (`nmcli`), dhcpcd or ISC dhclient, see
 //!   [`dhcp`]. A tooltip lists what each source said.
 //! * **Proxy**: environment, GNOME and KDE settings, see [`proxy`].
-//! * **Not implemented (reports "not measurable")**: TCP RTT/retransmits
-//!   (`PerformanceSource`).
+//! * **TCP RTT/retransmits**: kernel `tcp_info` via sock_diag ([`sockdiag`]), no
+//!   privileges needed. **DNS latency**: passive, from the DNS packets on the wire
+//!   ([`dnsmon`]); needs `CAP_NET_RAW` and says so in its tooltip where that is missing.
 //!
 //! Verification note: this backend was developed without Wi-Fi hardware.
 //! Byte parsers, state machine and socket plumbing (against `nlctrl`) are
 //! tested; a run against real nl80211 drivers is still pending.
 
+pub mod caps;
 pub mod dhcp;
+pub mod dnsmon;
 pub mod exec;
 pub mod netlink;
 pub mod nl80211;
+pub mod perf;
 pub mod probe;
 pub mod proxy;
 pub mod rtnl;
+pub mod setup;
+pub mod sockdiag;
 pub mod sysnet;
 
 use std::io;
@@ -298,12 +304,6 @@ impl LinkStatsSource for Nl80211 {
     }
 }
 
-impl PerformanceSource for Nl80211 {
-    fn sample(&self, _iface: &str) -> BResult<PerformanceSample> {
-        Err(BackendError::Unsupported("TCP RTT/retransmits not yet implemented on Linux (planned: sock_diag)"))
-    }
-}
-
 fn is_timeout(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
 }
@@ -373,6 +373,31 @@ fn event_loop(sock: GenlSocket, family: u16, ifindex: u32, mut dec: EventDecoder
     }
 }
 
+/// What [`early_init`] found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EarlyInit {
+    /// The DNS packet socket is open and waiting (passive DNS timing will work).
+    pub dns_listener: bool,
+    /// `CAP_NET_RAW` was present and has been dropped again.
+    pub net_raw_dropped: bool,
+}
+
+/// **Call this first thing in `main`, before any thread exists.**
+///
+/// If the program was started with `CAP_NET_RAW` (file capability, see `setup`), it opens the
+/// DNS packet socket now – the only step that needs the capability – and then drops the
+/// capability, so the GUI and every thread it starts run without it. Capabilities are per
+/// thread and inherited by threads started later, hence "before any thread exists".
+///
+/// Without the capability this only records that the socket could not be opened. On kernels
+/// before 5.7 the capability is kept, because `SO_BINDTODEVICE` (online check) needs it there.
+pub fn early_init() -> EarlyInit {
+    let had = caps::effective(caps::CAP_NET_RAW).unwrap_or(false);
+    let dns_listener = dnsmon::early_open().is_ok();
+    let net_raw_dropped = had && caps::kernel_at_least(5, 7) && caps::drop_cap(caps::CAP_NET_RAW).is_ok();
+    EarlyInit { dns_listener, net_raw_dropped }
+}
+
 /// Ready-wired sources for the `Monitor`.
 pub fn sources() -> Sources {
     let nl = Arc::new(Nl80211::new());
@@ -384,7 +409,7 @@ pub fn sources() -> Sources {
         scanner: nl.clone(),
         events: Some(nl.clone()),
         link_stats: nl.clone(),
-        performance: nl,
+        performance: Arc::new(perf::Perf::new()),
         probe: Arc::new(probe::HttpProbe),
     }
 }
@@ -408,10 +433,14 @@ mod tests {
     }
 
     #[test]
-    fn quellen_sind_nicht_simuliert_und_ehrlich_bei_performance() {
+    fn quellen_sind_nicht_simuliert_und_performance_ist_echt() {
         let s = sources();
         assert!(!s.simulated);
-        assert!(matches!(s.performance.sample("wlan0"), Err(BackendError::Unsupported(_))));
+        // Real kernel data, never invented: loopback answers (with notes), a bad name is an error.
+        let p = s.performance.sample("lo").unwrap();
+        assert!(p.tcp_note.is_some() && p.dns_note.is_some(), "{p:?}");
+        assert_ne!(p.dns_note.as_deref(), Some("Simulated values."));
+        assert!(matches!(s.performance.sample("../etc"), Err(BackendError::Io(_))));
     }
 
     #[test]

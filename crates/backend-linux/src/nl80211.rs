@@ -147,6 +147,7 @@ impl Bss {
             band,
             standard: parse_standard(ies),
             caps: parse_capabilities(ies),
+            seen_ms_ago: self.seen_ms_ago,
         })
     }
 }

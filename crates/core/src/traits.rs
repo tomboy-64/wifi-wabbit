@@ -68,6 +68,13 @@ pub trait LinkStatsSource: Send + Sync {
 
 pub trait PerformanceSource: Send + Sync {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample>;
+
+    /// Carries out the change named by `PerformanceSample::dns_setup` (`SetupOffer::Apply`).
+    /// May block for a long time (authentication dialog) – the caller runs it on its own thread.
+    /// `Ok` = what happened, `Err` = why not; both are shown to the person.
+    fn run_setup(&self) -> Result<String, String> {
+        Err("no setup is offered on this platform".into())
+    }
 }
 
 /// Deliberately **active** and separate. Must be bound to the selected
@@ -75,6 +82,20 @@ pub trait PerformanceSource: Send + Sync {
 /// `Network.bindSocket`), otherwise the measurement may run over cellular.
 pub trait ActiveProbe: Send + Sync {
     fn probe(&self, iface: &str, url: &str) -> ProbeOutcome;
+
+    /// Like [`ActiveProbe::probe`], plus the time the name resolution took (where the
+    /// probe resolved a host name). Backends that cannot tell keep the default.
+    fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {
+        ProbeReport { outcome: self.probe(iface, url), dns_ms: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeReport {
+    pub outcome: ProbeOutcome,
+    /// Name resolution time as the application experiences it; `None` = not
+    /// resolved (IP literal) or not measured.
+    pub dns_ms: Option<u32>,
 }
 
 /// Everything the `Monitor` needs.
