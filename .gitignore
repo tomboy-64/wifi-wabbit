@@ -25,3 +25,8 @@ dist/
 *.swp
 .DS_Store
 __pycache__/
+
+# build artifacts occurring with `makepkg -si`
+packaging/arch/pkg
+packaging/arch/src
+packaging/arch/wifi-wabbit*
