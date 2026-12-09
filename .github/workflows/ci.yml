@@ -1,18 +1,25 @@
 name: CI
 
-# sanity ─┬─► test-linux     build-linux      Everything below "sanity" starts at the same
-#         ├─► test-windows   build-windows ──► installer-windows
-#         └─► test-android   build-android   moment, each job on its own runner. Builds do
-#                    └────────┬────────┘     not wait for the tests (that is the time saving);
-#                             └─► release    the release needs all of them to be green
-#                                            (only for tags v*).
+# Plain push to a branch:   sanity only (checks that need no compiler - seconds)
+# Pull request, push to the default branch, tag v*, manual run:   everything below
+#
+# sanity ─┬─► test-linux ─────────────────────────────┐
+#         ├─► test-windows ───────────────────────────┤
+#         ├─► test-android ───────────────────────────┤
+#         ├─► build-linux ─┬─► package-deb ───────────┤
+#         │                └─► package-arch ──────────┼─► all-green ─► release (tags v* only)
+#         ├─► build-windows ─► installer-windows ─────┤
+#         └─► build-android ──────────────────────────┘
+#
+# Everything under "sanity" starts at the same moment, each job on its own runner. Builds do not
+# wait for the tests (that is the time saving); the packages start as soon as the Linux build is done.
 
 on:
-  push:                       # every branch and every release tag
+  push:                       # every branch and every release tag (what runs is decided in "sanity")
     branches: ["**"]
     tags: ["v*"]
-  pull_request:               # pull requests from forks (same-repository ones are covered by their push)
-  workflow_dispatch:
+  pull_request:               # the full pipeline for a pull request
+  workflow_dispatch:          # the full pipeline on demand
 
 # A newer push to the same branch/PR cancels the older run; tag runs are never cancelled.
 concurrency:
@@ -36,47 +43,73 @@ jobs:
   # ── 1. Preliminary checks: no compilation, so the verdict is there in well under a minute ──
   sanity:
     name: Sanity checks
-    # A pull request from the same repository has been checked by its push already; everything
-    # below needs sanity, so skipping it here skips the whole duplicate run.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       version: ${{ steps.sanity.outputs.version }}
+      heavy: ${{ steps.stage.outputs.heavy }}
     steps:
-     - uses: actions/checkout@v6.1.0
-       with:
-        object-format: sha2564
-        fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
+      # The only place that decides whether the expensive jobs run (they test needs.sanity.outputs.heavy).
+      # Nothing in this job compiles: it is a matter of seconds, so it has no need to be split further.
+      - name: Which stages run
+        id: stage
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          heavy=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request | workflow_dispatch) heavy=true ;;
+            push)
+              if [[ $GITHUB_REF_TYPE == tag || $GITHUB_REF_NAME == "$DEFAULT_BRANCH" ]]; then heavy=true; fi ;;
+            *) ;;
+          esac
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          if [[ $heavy == true ]]; then
+            echo "Full pipeline: tests, builds and packages ($GITHUB_EVENT_NAME $GITHUB_REF_NAME)." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Sanity checks only. The full pipeline runs for pull requests, the default branch, tags v* and manual runs." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
-     - uses: ./.github/actions/setup-rust
-       with:
-         components: rustfmt
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256   # this repository uses the SHA-256 object format
+          fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
 
-     - name: Version vs. tag/READMEs/crates, tag order, script hygiene, stray key files
-       id: sanity
-       env:
-         TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-       run: bash scripts/sanity.sh "$TAG"
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt
 
-     - name: Cargo.lock is up to date
-       run: cargo update --workspace --locked
+      - name: Version vs. tag/READMEs/crates/packaging files, tag order, script hygiene, stray key files
+        id: sanity
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: bash scripts/sanity.sh "$TAG"
 
-     - name: Formatting (rustfmt)
-       run: cargo fmt --all --check
+      - name: Cargo.lock is up to date
+        run: cargo update --workspace --locked
 
-     - name: Shell scripts (shellcheck)
-       run: |
-         command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
-         shellcheck scripts/*.sh
+      - name: Formatting (rustfmt)
+        run: cargo fmt --all --check
 
-     - name: Workflow files (actionlint)
-       run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: Shell scripts (shellcheck)
+        run: |
+          command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
+          shellcheck scripts/*.sh
+          shellcheck packaging/arch/PKGBUILD   # bash as well; the directive inside the file names the shell
+
+      - name: Desktop entry (desktop-file-validate)
+        run: |
+          command -v desktop-file-validate > /dev/null || sudo apt-get install -y -qq --no-install-recommends desktop-file-utils
+          desktop-file-validate packaging/linux/wifi-wabbit.desktop
+
+      - name: Workflow files (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
   # ── 2. Tests per variant (Clippy with -D warnings + unit/integration tests) ──
   test-linux:
     name: Tests – Linux
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -102,6 +135,7 @@ jobs:
   test-windows:
     name: Tests – Windows
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -126,6 +160,7 @@ jobs:
   test-android:
     name: Tests – Android
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -149,6 +184,7 @@ jobs:
   build-linux:
     name: Build – Linux
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     # Oldest runner image still offered: the binary only needs its glibc (2.35), so it runs on more distros.
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -162,6 +198,10 @@ jobs:
           save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
       - name: Build
         run: cargo build --release --locked -p wifi-wabbit
+      # The program loads X11/Wayland/OpenGL itself; the package dependencies are listed in
+      # packaging/runtime-libs.tsv. This fails if the program starts to need something else.
+      - name: Libraries the program uses (drift guard for the packages)
+        run: bash scripts/runtime-libs.sh check target/release/wifi-wabbit
       - name: Package
         env:
           VERSION: ${{ needs.sanity.outputs.version }}
@@ -180,9 +220,111 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # ── 3b. Linux packages: one job per format, in parallel, each from the binary of build-linux ──
+  package-deb:
+    name: Package – .deb
+    needs: [sanity, build-linux]
+    # Same image as the build: dpkg-shlibdeps takes the dependency versions (libc6 >= 2.34, ...) from the installed libraries.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      PACKAGE_VERSION: ${{ needs.sanity.outputs.version }}
+      HOMEPAGE: ${{ github.server_url }}/${{ github.repository }}
+      # Optional repository variable "PACKAGE_MAINTAINER", e.g.: Jane Doe <jane@example.org>
+      DEB_MAINTAINER: ${{ vars.PACKAGE_MAINTAINER }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: tarball
+      - name: Binary from the release tarball
+        run: |
+          mkdir bin
+          tar -xzf tarball/*.tar.gz -C bin --strip-components=1 --wildcards '*/wifi-wabbit'
+          ls -l bin
+      # --verify installs the package with apt: that resolves every dependency from the Ubuntu repositories.
+      - name: Build, install and remove the package
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          bash scripts/build-deb.sh --verify -o dist bin/wifi-wabbit
+      - name: Dependency list
+        run: |
+          deps=$(dpkg-deb --field dist/*.deb Depends)
+          echo "Depends: $deps"
+          [[ $deps == *"libc6 (>= "* ]] || { echo "dpkg-shlibdeps result is missing"; exit 1; }
+          for p in $(bash scripts/runtime-libs.sh deb | tr -d ,); do
+            [[ ", $deps," == *", $p,"* ]] || { echo "Depends lacks $p"; exit 1; }
+          done
+      - name: Lintian (informational)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends lintian
+          lintian --display-info --tag-display-limit 0 dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  package-arch:
+    name: Package – Arch
+    needs: [sanity, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WABBIT_URL: ${{ github.server_url }}/${{ github.repository }}
+      # Optional repository variable "PACKAGE_MAINTAINER", e.g.: Jane Doe <jane@example.org>
+      PACKAGER: ${{ vars.PACKAGE_MAINTAINER }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          object-format: sha256
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: tarball
+      - name: Binary from the release tarball
+        run: |
+          mkdir bin
+          tar -xzf tarball/*.tar.gz -C bin --strip-components=1 --wildcards '*/wifi-wabbit'
+          ls -l bin
+      # makepkg only exists on Arch: the package is built (and installed again with pacman, which resolves the
+      # dependencies from the Arch repositories) inside the official archlinux image.
+      - name: Build, install and remove the package (Arch container)
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          docker run --rm -e SOURCE_DATE_EPOCH -e WABBIT_URL -e PACKAGER \
+            -v "$PWD:/repo" -w /repo archlinux:base-devel \
+            bash scripts/build-arch.sh --verify -o dist bin/wifi-wabbit
+      - name: Look inside
+        run: |
+          pkg=$(ls dist/*.pkg.tar.zst)
+          zstd -dc "$pkg" | tar -tf - | tee listing.txt
+          for f in usr/bin/wifi-wabbit usr/share/applications/wifi-wabbit.desktop usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg; do
+            grep -qx "$f" listing.txt || { echo "missing in the package: $f"; exit 1; }
+          done
+          zstd -dc "$pkg" | tar -xOf - .PKGINFO | sed -n 's/^depend = //p' | sort > got.txt
+          bash scripts/runtime-libs.sh arch | tr ' ' '\n' | sort > want.txt
+          diff want.txt got.txt || { echo "the dependencies of the package differ from packaging/runtime-libs.tsv"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   build-windows:
     name: Build – Windows
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -263,6 +405,7 @@ jobs:
   build-android:
     name: Build – Android
     needs: sanity
+    if: needs.sanity.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -357,24 +500,29 @@ jobs:
   # ── 4. Gate for branch protection: one name that stands for "everything is green" ──
   all-green:
     name: All green
-    # not for the skipped duplicate run of a same-repository pull request (see "sanity")
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, installer-windows, build-android]
+    if: always()
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, package-deb, package-arch, build-windows, installer-windows, build-android]
     runs-on: ubuntu-latest
     steps:
+      # A plain push runs sanity only, so "skipped" is the correct result of everything else there; when the
+      # full pipeline was due (heavy), a skipped job means a broken chain and counts as a failure as well.
       - name: Check results
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          SANITY: ${{ needs.sanity.result }}
+          HEAVY: ${{ needs.sanity.outputs.heavy }}
         run: |
-          echo "results: $RESULTS"
-          [[ $RESULTS =~ (failure|cancelled|skipped) ]] && exit 1
+          echo "sanity: $SANITY, full pipeline: ${HEAVY:-n/a}, results: $RESULTS"
+          [[ $SANITY == success ]] || exit 1
+          [[ $RESULTS =~ (failure|cancelled) ]] && exit 1
+          [[ $HEAVY == true && $RESULTS =~ skipped ]] && exit 1
           exit 0
 
-  # ── 5. Tags v*: publish the files of the three builds ──
+  # ── 5. Tags v*: publish the files of all builds and packages ──
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, installer-windows, build-android]
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, package-deb, package-arch, build-windows, installer-windows, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

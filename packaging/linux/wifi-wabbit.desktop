@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=wifi-wabbit
+GenericName=Wi-Fi diagnostics
+GenericName[de]=WLAN-Diagnose
+Comment=Wi-Fi roaming and connection diagnostics
+Comment[de]=WLAN-Roaming und Verbindung analysieren
+Exec=wifi-wabbit
+Icon=wifi-wabbit
+Terminal=false
+Categories=Network;Monitor;
+Keywords=wifi;wlan;roaming;802.11;signal;diagnostics;
+StartupWMClass=wifi-wabbit

@@ -1,8 +1,11 @@
 //! Desktop entry point (Windows, Linux).
 //!
-//! Where the logs go: `WIFI_WABBIT_LOG_DIR` if set; on Windows `%LOCALAPPDATA%\wifi-wabbit\logs`
-//! (the installed program may not write next to itself – Program Files), unless a file
-//! `portable.txt` lies next to the program: then, like on Linux, `./wifi-wabbit-logs` beside it.
+//! Where the logs go: `WIFI_WABBIT_LOG_DIR` if set. Otherwise next to the program
+//! (`./wifi-wabbit-logs`: unpacked archive, `cargo run`) – except where the program is installed
+//! and may not write next to itself:
+//!   Windows  `%LOCALAPPDATA%\wifi-wabbit\logs`, unless a file `portable.txt` lies next to the program
+//!   Linux    `$XDG_DATA_HOME/wifi-wabbit/logs` (`~/.local/share/...`) when the program lies below `/usr`
+//!            (packages, `/usr/local`)
 //!
 //! Invocations:
 //!   wifi-wabbit                    # Linux: nl80211, Windows: Native Wifi; otherwise simulation
@@ -19,18 +22,43 @@ use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::traits::Sources;
 use wifi_wabbit_ui::WabbitApp;
 
-/// Decides the log folder; kept free of I/O so every platform's rule is tested everywhere.
-/// `local_app_data` is only given on Windows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Os {
+    Windows,
+    Linux,
+    Other,
+}
+
+const OS: Os = if cfg!(windows) {
+    Os::Windows
+} else if cfg!(target_os = "linux") {
+    Os::Linux
+} else {
+    Os::Other
+};
+
+/// Do the logs stay next to the program? Pure, so every platform's rule is tested everywhere.
+fn keep_beside_exe(os: Os, exe_dir: Option<&std::path::Path>, portable_marker: bool) -> bool {
+    match os {
+        Os::Windows => portable_marker,
+        // `Path::starts_with` compares whole components: `/usr/bin` and `/usr/local/bin` match, `/usrx` does not
+        Os::Linux => !exe_dir.is_some_and(|d| d.starts_with("/usr")),
+        Os::Other => true,
+    }
+}
+
+/// Decides the log folder. `per_user_data` is the user's data folder of the platform
+/// (`%LOCALAPPDATA%`, `$XDG_DATA_HOME`), `None` where there is none.
 fn choose_log_dir(
     env_override: Option<std::path::PathBuf>,
     exe_dir: Option<std::path::PathBuf>,
-    portable: bool,
-    local_app_data: Option<std::path::PathBuf>,
+    keep_beside_exe: bool,
+    per_user_data: Option<std::path::PathBuf>,
 ) -> std::path::PathBuf {
     if let Some(p) = env_override {
         return p;
     }
-    if let (false, Some(base)) = (portable, local_app_data) {
+    if let (false, Some(base)) = (keep_beside_exe, per_user_data) {
         return base.join("wifi-wabbit").join("logs");
     }
     match exe_dir {
@@ -39,23 +67,34 @@ fn choose_log_dir(
     }
 }
 
+/// The user's data folder: `%LOCALAPPDATA%`; on Linux `$XDG_DATA_HOME` (only if absolute, as the
+/// XDG specification says) or `~/.local/share`.
+fn per_user_data(os: Os) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    match os {
+        Os::Windows => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        Os::Linux => std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+            }),
+        Os::Other => None,
+    }
+}
+
 fn log_dir() -> std::path::PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|p| p.to_path_buf()));
-    let portable = exe_dir
+    let marker = exe_dir
         .as_ref()
         .is_some_and(|d| d.join("portable.txt").exists());
-    let local_app_data = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
-    } else {
-        None
-    };
     choose_log_dir(
         std::env::var_os("WIFI_WABBIT_LOG_DIR").map(std::path::PathBuf::from),
-        exe_dir,
-        portable,
-        local_app_data,
+        exe_dir.clone(),
+        keep_beside_exe(OS, exe_dir.as_deref(), marker),
+        per_user_data(OS),
     )
 }
 
@@ -162,8 +201,8 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::choose_log_dir;
-    use std::path::PathBuf;
+    use super::{Os, choose_log_dir, keep_beside_exe};
+    use std::path::{Path, PathBuf};
 
     fn p(s: &str) -> Option<PathBuf> {
         Some(PathBuf::from(s))
@@ -181,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_windows_program_logs_below_local_app_data() {
+    fn an_installed_program_logs_below_the_users_data_folder() {
         let d = choose_log_dir(
             None,
             p("/c/Program Files/w"),
@@ -192,16 +231,18 @@ mod tests {
             d,
             PathBuf::from("/c/Users/u/AppData/Local/wifi-wabbit/logs")
         );
+        let d = choose_log_dir(None, p("/usr/bin"), false, p("/home/u/.local/share"));
+        assert_eq!(d, PathBuf::from("/home/u/.local/share/wifi-wabbit/logs"));
     }
 
     #[test]
-    fn a_portable_marker_keeps_the_logs_next_to_the_program() {
+    fn a_program_that_keeps_its_logs_beside_itself_does_so() {
         let d = choose_log_dir(None, p("/d/tools/w"), true, p("/c/Users/u/AppData/Local"));
         assert_eq!(d, PathBuf::from("/d/tools/w/wifi-wabbit-logs"));
     }
 
     #[test]
-    fn without_local_app_data_the_logs_stay_next_to_the_program() {
+    fn without_a_data_folder_the_logs_stay_beside_the_program() {
         let d = choose_log_dir(None, p("/opt/w"), false, None);
         assert_eq!(d, PathBuf::from("/opt/w/wifi-wabbit-logs"));
     }
@@ -212,5 +253,52 @@ mod tests {
             choose_log_dir(None, None, false, None),
             PathBuf::from("wifi-wabbit-logs")
         );
+    }
+
+    #[test]
+    fn on_windows_only_the_marker_file_keeps_the_logs_beside_the_program() {
+        let d = Some(Path::new("C:/Program Files/wifi-wabbit"));
+        assert!(!keep_beside_exe(Os::Windows, d, false));
+        assert!(keep_beside_exe(Os::Windows, d, true));
+    }
+
+    #[test]
+    fn on_linux_programs_below_usr_are_installed_programs() {
+        assert!(!keep_beside_exe(
+            Os::Linux,
+            Some(Path::new("/usr/bin")),
+            false
+        ));
+        assert!(!keep_beside_exe(
+            Os::Linux,
+            Some(Path::new("/usr/local/bin")),
+            false
+        ));
+        // an unpacked archive, a build folder, and a look-alike name
+        assert!(keep_beside_exe(
+            Os::Linux,
+            Some(Path::new("/home/u/wifi-wabbit")),
+            false
+        ));
+        assert!(keep_beside_exe(
+            Os::Linux,
+            Some(Path::new("/home/u/code/target/debug")),
+            false
+        ));
+        assert!(keep_beside_exe(
+            Os::Linux,
+            Some(Path::new("/usrx/bin")),
+            false
+        ));
+        assert!(keep_beside_exe(Os::Linux, None, false));
+    }
+
+    #[test]
+    fn other_systems_keep_the_old_behaviour() {
+        assert!(keep_beside_exe(
+            Os::Other,
+            Some(Path::new("/usr/bin")),
+            false
+        ));
     }
 }

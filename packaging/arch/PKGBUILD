@@ -1,0 +1,46 @@
+# PKGBUILD for wifi-wabbit. Two ways to use it:
+#
+#   from source, on an Arch system (builds the program with cargo, installs the package):
+#       cd packaging/arch && makepkg -si
+#
+#   from a finished release binary (what CI does, see scripts/build-arch.sh):
+#       WABBIT_PREBUILT=/path/to/wifi-wabbit  makepkg -d
+#
+# pkgver is checked against Cargo.toml and "depends" against packaging/runtime-libs.tsv by scripts/sanity.sh.
+# shellcheck shell=bash disable=SC2034,SC2154
+
+pkgname=wifi-wabbit
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Wi-Fi roaming and connection diagnostics'
+arch=('x86_64')
+license=('MIT OR Apache-2.0')
+if [[ -n ${WABBIT_URL:-} ]]; then url=$WABBIT_URL; fi
+
+# glibc and gcc-libs are linked; the rest is loaded by the program itself (windowing, OpenGL)
+depends=(gcc-libs glibc libglvnd libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 libxrender wayland)
+optdepends=(
+  'polkit: "Enable DNS measurement" button (pkexec)'
+  'libcap: "Enable DNS measurement" button (setcap)'
+  'networkmanager: DHCP details through nmcli'
+  'dhcpcd: DHCP details'
+)
+if [[ -z ${WABBIT_PREBUILT:-} ]]; then makedepends=(cargo); fi
+
+# the binary is already stripped by cargo (profile.release); makepkg must not touch it or add a -debug package
+options=(!strip !debug !lto)
+
+build() {
+  [[ -z ${WABBIT_PREBUILT:-} ]] || return 0
+  cd "$startdir/../.." || return 1
+  cargo build --release --locked -p wifi-wabbit --target-dir "$srcdir/target"
+}
+
+package() {
+  local bin=${WABBIT_PREBUILT:-$srcdir/target/release/wifi-wabbit}
+  cd "$startdir/../.." || return 1
+  install -Dm755 "$bin" "$pkgdir/usr/bin/wifi-wabbit"
+  install -Dm644 packaging/linux/wifi-wabbit.desktop "$pkgdir/usr/share/applications/wifi-wabbit.desktop"
+  install -Dm644 packaging/linux/wifi-wabbit.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wifi-wabbit.svg"
+  install -Dm644 README.md README-de.md -t "$pkgdir/usr/share/doc/$pkgname"
+}

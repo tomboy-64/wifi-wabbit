@@ -1,0 +1,24 @@
+# Runtime libraries of the Linux binary and the package that provides each one.
+# Columns (tab separated): soname, kind, Debian/Ubuntu package, Arch package
+#   linked  the dynamic linker needs it (readelf NEEDED). The .deb gets these, with versions, from dpkg-shlibdeps.
+#   dlopen  the program loads it itself at run time (windowing/OpenGL via winit/glow). No tool sees these
+#           in the ELF headers, so this table is the only place that knows them.
+# scripts/runtime-libs.sh check <binary> fails when this table and the binary disagree (CI job build-linux).
+# The Arch "depends" in packaging/arch/PKGBUILD must be exactly the Arch column (checked by scripts/sanity.sh).
+#
+# soname	kind	deb	arch
+libc.so.6	linked	libc6	glibc
+libm.so.6	linked	libc6	glibc
+libgcc_s.so.1	linked	libgcc-s1	gcc-libs
+libEGL.so.1	dlopen	libegl1	libglvnd
+libGL.so.1	dlopen	libgl1	libglvnd
+libX11.so.6	dlopen	libx11-6	libx11
+libX11-xcb.so.1	dlopen	libx11-xcb1	libx11
+libxcb.so.1	dlopen	libxcb1	libxcb
+libXcursor.so.1	dlopen	libxcursor1	libxcursor
+libXi.so.6	dlopen	libxi6	libxi
+libXrender.so.1	dlopen	libxrender1	libxrender
+libxkbcommon.so.0	dlopen	libxkbcommon0	libxkbcommon
+libxkbcommon-x11.so.0	dlopen	libxkbcommon-x11-0	libxkbcommon-x11
+libwayland-client.so.0	dlopen	libwayland-client0	wayland
+libwayland-egl.so.1	dlopen	libwayland-egl1	wayland

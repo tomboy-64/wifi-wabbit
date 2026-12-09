@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>wifi-wabbit</title>
+  <rect width="128" height="128" rx="24" fill="#1f6feb"/>
+  <g fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round">
+    <path d="M20.2 58.2A62 62 0 0 1 107.8 58.2"/>
+    <path d="M34.3 72.3A42 42 0 0 1 93.7 72.3"/>
+    <path d="M48.4 86.4A22 22 0 0 1 79.6 86.4"/>
+  </g>
+  <circle cx="64" cy="102" r="7" fill="#ffffff"/>
+</svg>

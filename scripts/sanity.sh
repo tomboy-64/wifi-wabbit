@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that need no compiler (CI job "sanity", on every push; works locally as well):
-#   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files
+#   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
+#                              consistency of the Linux packaging files
 #   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
 # On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
 #
@@ -10,6 +11,8 @@
 #   - README.md / README-de.md heading + changelog checked here
 #   - Android versionName/versionCode              derived by cargo-apk2 (checked on the APK itself in CI)
 #   - Windows installer                            receives it from the build (/DVERSION), no second copy
+#   - .deb                                         receives it from the build, no second copy
+#   - Arch PKGBUILD (pkgver)                       checked here (Arch wants a literal value)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -65,8 +68,24 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   fi
 fi
 
-# shell scripts: LF line endings (CRLF breaks the shebang on Linux) and executable in git
-for f in scripts/*.sh; do
+# Linux packages: PKGBUILD version, the dependency table, and the files the packages install
+pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+[[ $pkgver == "$version" ]] || err "packaging/arch/PKGBUILD: pkgver is '$pkgver', the program version is $version"
+if table_msg=$(scripts/runtime-libs.sh check-table 2>&1); then
+  table_deps=$(scripts/runtime-libs.sh arch | tr ' ' '\n' | sort)
+  pkgbuild_deps=$(bash -c 'source packaging/arch/PKGBUILD; printf "%s\n" "${depends[@]}"' | sort)
+  [[ $table_deps == "$pkgbuild_deps" ]] \
+    || err "packaging/arch/PKGBUILD: depends ($(echo "$pkgbuild_deps" | tr '\n' ' ')) differ from the Arch column of packaging/runtime-libs.tsv ($(echo "$table_deps" | tr '\n' ' '))"
+else
+  err "${table_msg#ERROR: }"
+fi
+icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
+[[ -f packaging/linux/$icon.svg ]] || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but packaging/linux/$icon.svg does not exist"
+exec_cmd=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' packaging/linux/wifi-wabbit.desktop)
+[[ $exec_cmd == wifi-wabbit ]] || err "packaging/linux/wifi-wabbit.desktop: Exec must start with wifi-wabbit (found '$exec_cmd')"
+
+# shell scripts and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
+for f in scripts/*.sh packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do
   if grep -q $'\r' "$f"; then err "$f: has CRLF line endings"; fi
 done
 if git rev-parse --git-dir >/dev/null 2>&1; then
