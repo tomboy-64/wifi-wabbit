@@ -1,5 +1,12 @@
 name: CI
 
+# What the list of runs shows as the title: a push keeps its commit message and a pull request its title
+# (what GitHub shows without a run-name); a manual run says on which branch or tag it was started.
+# Only the github and inputs contexts exist here, so the version itself cannot be part of it.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && format('Manual run on {0} {1}', github.ref_type, github.ref_name)
+  || github.event.head_commit.message || github.event.pull_request.title || github.workflow }}
+
 # Plain push to a branch:   sanity only (checks that need no compiler - seconds)
 # Pull request, push to the default branch, tag v*, manual run:   all stages, one after the other
 #
@@ -525,8 +532,15 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           SANITY: ${{ needs.sanity.result }}
           HEAVY: ${{ needs.sanity.outputs.heavy }}
+          VERSION: ${{ needs.sanity.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           echo "sanity: $SANITY, full pipeline: ${HEAVY:-n/a}, results: $RESULTS"
+          # The release job is skipped on everything but a tag v*; say so in the summary instead of leaving the question open.
+          if [[ $HEAVY == true && ! ( $REF_TYPE == tag && $REF_NAME == v* ) ]]; then
+            echo "**No release from this run:** it ran on $REF_TYPE \`$REF_NAME\`. A release is made only by a pushed tag \`v${VERSION:-X.Y.Z}\` (the tag has to match the version in Cargo.toml)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           [[ $SANITY == success ]] || exit 1
           [[ $RESULTS =~ (failure|cancelled) ]] && exit 1
           [[ $HEAVY == true && $RESULTS =~ skipped ]] && exit 1
