@@ -20,7 +20,8 @@ run-name: >-
 # packages are only made when every binary was built, and the release only when all of them exist.
 
 on:
-  push:
+  push:                       # every branch and every release tag (what runs is decided in "sanity")
+    branches: ["**"]
     tags: ["v*"]
   pull_request:               # the full pipeline for a pull request
   workflow_dispatch:          # the full pipeline on demand
@@ -76,7 +77,6 @@ jobs:
 
       - uses: actions/checkout@v6.1.0
         with:
-          object-format: sha256   # this repository uses the SHA-256 object format
           fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
 
       - uses: ./.github/actions/setup-rust
@@ -118,8 +118,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -147,8 +145,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -169,8 +165,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -193,8 +187,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-linux
@@ -215,7 +207,7 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/${name:?}"
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-linux
           path: dist/*.tar.gz
@@ -233,8 +225,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-windows
@@ -260,7 +250,7 @@ jobs:
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
           Get-ChildItem dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-windows
           path: dist/*.zip
@@ -277,8 +267,6 @@ jobs:
       CARGO_APK2_VERSION: "1.5.0"
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
       - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-linux-android
@@ -287,7 +275,7 @@ jobs:
 
       - name: cargo-apk2 (cached)
         id: apk2
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/cargo-apk2
           key: cargo-apk2-${{ env.CARGO_APK2_VERSION }}-${{ runner.os }}
@@ -355,7 +343,7 @@ jobs:
           cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-android
           path: dist/*.apk
@@ -375,9 +363,7 @@ jobs:
       VERSION: ${{ needs.sanity.outputs.version }}
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: release-windows
           path: zip
@@ -401,7 +387,7 @@ jobs:
           # (uninstall section without WriteUninstaller).
           grep -q '^[[:space:]]*WriteUninstaller.*Uninstall\.exe' installer/wifi-wabbit.nsi \
             || { echo "installer/wifi-wabbit.nsi does not write Uninstall.exe"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-windows-installer
           path: dist/*.exe
@@ -422,9 +408,7 @@ jobs:
       DEB_MAINTAINER: ${{ vars.PACKAGE_MAINTAINER }}
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: release-linux
           path: tarball
@@ -458,7 +442,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends lintian
           lintian --display-info --tag-display-limit 0 dist/*.deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-deb
           path: dist/*.deb
@@ -477,9 +461,7 @@ jobs:
       PACKAGER: ${{ vars.PACKAGE_MAINTAINER }}
     steps:
       - uses: actions/checkout@v6.1.0
-        with:
-          object-format: sha256
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: release-linux
           path: tarball
@@ -509,7 +491,7 @@ jobs:
           zstd -dc "$pkg" | tar -xOf - .PKGINFO | sed -n 's/^depend = //p' | sort > got.txt
           bash scripts/runtime-libs.sh arch | tr ' ' '\n' | sort > want.txt
           diff want.txt got.txt || { echo "the dependencies of the package differ from packaging/runtime-libs.tsv"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-arch
           path: dist/*.pkg.tar.zst
@@ -558,7 +540,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.sanity.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v7
         with:
           pattern: release-*
           merge-multiple: true
