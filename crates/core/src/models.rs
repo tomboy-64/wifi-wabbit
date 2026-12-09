@@ -24,6 +24,16 @@ pub fn fmt_time(ts: TimestampMs) -> String {
         .unwrap_or_else(|| "--:--:--".into())
 }
 
+/// Like [`fmt_time`], plus the date when it is not today (a lease can be days old).
+pub fn fmt_datetime(ts: TimestampMs) -> String {
+    use chrono::TimeZone;
+    match chrono::Local.timestamp_millis_opt(ts).single() {
+        Some(t) if t.date_naive() == chrono::Local::now().date_naive() => t.format("%H:%M:%S").to_string(),
+        Some(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
+        None => "--:--:--".into(),
+    }
+}
+
 // ───────────────────────── Adapters ─────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,9 +227,13 @@ pub struct NetworkDetails {
     /// Outer `None` = not measurable on this platform; `Some(None)` = measured,
     /// none configured; `Some(Some(url))` = configured.
     pub proxy: Option<Option<String>>,
-    /// Web Proxy Auto-Discovery (URL of the `wpad.dat` script). Same
-    /// three-valued semantics as `proxy`.
+    /// Web Proxy Auto-Discovery (URL of the `wpad.dat` script announced via
+    /// DHCP option 252). Same three-valued semantics as `proxy`.
     pub wpad: Option<Option<String>>,
+    /// Where the DHCP values come from, or why they are missing (tooltip text).
+    pub dhcp_note: Option<String>,
+    /// Which places were checked for a proxy (tooltip text).
+    pub proxy_note: Option<String>,
 }
 
 // ───────────────────────── Counters & performance ─────────────────────────

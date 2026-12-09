@@ -1,31 +1,40 @@
 //! DHCP lease data on Linux.
 //!
-//! The kernel has no API for this: the lease lives in the DHCP client of the
-//! distribution. Sources, tried in this order (the first that matches the
-//! interface's *current* IPv4 address wins):
+//! The kernel has no "DHCP lease" API: the lease lives in the DHCP client of the
+//! distribution. Two kinds of sources are combined:
 //!
-//! 1. **systemd-networkd** – `/run/systemd/netif/leases/<ifindex>` (world-readable).
-//! 2. **NetworkManager** – `nmcli -t device show <if>` (`DHCP4.OPTION[…]`;
-//!    works without root, also covers option 252 = WPAD).
-//! 3. **ISC dhclient** lease files (`dhclient*.lease(s)`).
+//! * **Kernel address lifetime** ([`crate::rtnl`]) – client-independent. A
+//!   finite `valid_lft` on the IPv4 address means a lease-managing client
+//!   installed it; it gives *expires* (now + remaining lifetime) and *obtained*
+//!   (last time the lifetime was set = last grant/renewal). Without it the
+//!   lease times of an unknown client would be unreadable.
+//! * **Client sources**, tried in this order, first match for the interface's
+//!   *current* IPv4 address wins; they add the DHCP *server* and option 252 (WPAD):
+//!   1. systemd-networkd – `/run/systemd/netif/leases/<ifindex>` (world-readable)
+//!   2. NetworkManager – `nmcli -t device show <if>` (`DHCP4.OPTION[…]`, no root)
+//!   3. dhcpcd – `dhcpcd -U <if>`
+//!   4. ISC dhclient lease files
 //!
-//! Everything else (dhcpcd, udhcpc, static configuration, unreadable files)
-//! yields `None` = "not measurable". The lease file formats are private to
-//! their clients (systemd even writes "Do not parse" into its file), so the
-//! parsers are deliberately tolerant and every field is optional.
+//! Every source reports *why* it had nothing (not installed, no file, address
+//! mismatch, …); [`Found::note`] collects that for the UI tooltip, so a
+//! "not measurable" is never silent. Lease file formats are private to their
+//! clients (systemd even writes "Do not parse"), so the parsers are tolerant
+//! and every field is optional. Static configuration is never claimed: no
+//! lifetime and no client ⇒ unknown.
 //!
-//! Verification note: the parsers are tested against sample texts; a run
-//! against real NetworkManager/networkd installations is still pending.
+//! Verification note: parsers are tested on sample texts and the kernel part
+//! against the real kernel; a run against real NetworkManager/networkd/dhcpcd
+//! installations is still pending.
 
 use std::fs;
-use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use wifi_wabbit_core::models::TimestampMs;
+
+use crate::exec::{self, ExecError};
+use crate::rtnl;
 
 /// What could be read about the current DHCP lease. Every field is optional.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,6 +47,11 @@ pub struct Lease {
     pub expires: Option<TimestampMs>,
     /// DHCP option 252 (only where the client exposes it).
     pub wpad: Option<String>,
+    /// The source tells whether option 252 was requested/announced, so a missing
+    /// `wpad` means "not announced" rather than "unknown".
+    pub wpad_checked: bool,
+    /// Where the values come from (for the tooltip).
+    pub source: &'static str,
 }
 
 // ───────────────────────── Pure parsers ─────────────────────────
@@ -62,6 +76,7 @@ pub fn parse_systemd(text: &str, saved_at: TimestampMs, now: TimestampMs) -> Opt
         }
     }
     l.address?;
+    l.source = "systemd-networkd";
     l.obtained = Some(saved_at);
     if let Some(s) = lifetime
         && s < u64::from(u32::MAX) // 0xffffffff = infinite
@@ -97,6 +112,32 @@ pub fn parse_nmcli(text: &str) -> Option<Lease> {
         expires: expiry.map(|e| e * 1000),
         obtained: expiry.zip(lifetime).map(|(e, l)| (e - l) * 1000),
         wpad: opt.get("wpad").filter(|w| !w.is_empty()).cloned(),
+        // NetworkManager lists `requested_wpad = 1` when it asked for option 252.
+        wpad_checked: opt.contains_key("requested_wpad"),
+        source: "NetworkManager (nmcli)",
+    })
+}
+
+/// `dhcpcd -U <if>`: `key=value` / `key='value'` lines of the current lease.
+pub fn parse_dhcpcd(text: &str) -> Option<Lease> {
+    let mut m = std::collections::HashMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            m.insert(k.trim().to_string(), v.trim().trim_matches('\'').to_string());
+        }
+    }
+    let address: Ipv4Addr = m.get("ip_address")?.parse().ok()?;
+    let lifetime: Option<i64> = m.get("dhcp_lease_time").and_then(|v| v.parse().ok());
+    // `leasedfrom` = Unix time the lease was obtained (absent in some versions).
+    let from = m.get("leasedfrom").and_then(|v| v.parse::<i64>().ok()).filter(|e| (1_000_000_000..10_000_000_000).contains(e));
+    Some(Lease {
+        address: Some(address),
+        server: m.get("dhcp_server_identifier").and_then(|v| v.parse().ok()),
+        obtained: from.map(|f| f * 1000),
+        expires: from.zip(lifetime).map(|(f, l)| (f + l) * 1000),
+        wpad: m.get("wpad").filter(|w| !w.is_empty()).cloned(),
+        wpad_checked: false,
+        source: "dhcpcd",
     })
 }
 
@@ -134,6 +175,7 @@ pub fn parse_dhclient(text: &str, iface: Option<&str>) -> Option<Lease> {
                 };
                 if iface_ok && l.address.is_some() {
                     l.obtained = l.expires.zip(lease_time).map(|(e, t)| e - t * 1000);
+                    l.source = "ISC dhclient";
                     best = Some(l);
                 }
             }
@@ -182,58 +224,149 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 // ───────────────────────── I/O ─────────────────────────
 
-const CMD_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Looks for the lease of `iface` whose address equals `ipv4` (the address
-/// currently configured on the interface – protects against stale files).
-pub fn find(iface: &str, ifindex: u32, ipv4: Ipv4Addr, now: TimestampMs) -> Option<Lease> {
-    let fits = |l: &Lease| l.address.is_none_or(|a| a == ipv4);
-    from_networkd(ifindex, now)
-        .filter(fits)
-        .or_else(|| from_nmcli(iface).filter(fits))
-        .or_else(|| from_dhclient(iface).filter(fits))
+/// Result of the lookup: the lease (if anything is known) and a human-readable
+/// account of every source consulted – shown as a tooltip in the UI.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub lease: Option<Lease>,
+    pub note: String,
 }
 
-fn from_networkd(ifindex: u32, now: TimestampMs) -> Option<Lease> {
-    let path = format!("/run/systemd/netif/leases/{ifindex}");
-    let text = fs::read_to_string(&path).ok()?;
-    let saved = fs::metadata(&path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as TimestampMs;
-    parse_systemd(&text, saved, now)
-}
+type Probe = Result<Lease, String>;
 
-fn from_nmcli(iface: &str) -> Option<Lease> {
-    // A name starting with '-' would be read as an option.
-    if iface.starts_with('-') {
-        return None;
-    }
-    let mut child = Command::new("nmcli")
-        .args(["-t", "device", "show", iface])
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?; // nmcli not installed: not an error
-    let t0 = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => break,
-            Ok(None) if t0.elapsed() < CMD_TIMEOUT => thread::sleep(Duration::from_millis(15)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+/// Looks for the DHCP lease of `iface`. `local` = IPv4 addresses currently
+/// configured on it; a client's lease only counts if its address is one of
+/// them (protects against stale files).
+pub fn find(iface: &str, ifindex: u32, local: &[Ipv4Addr], now: TimestampMs) -> Found {
+    let mut lines: Vec<String> = Vec::new();
+    let kernel = from_kernel(ifindex, local, now, &mut lines);
+
+    let mut client: Option<Lease> = None;
+    let attempts: [(&str, &dyn Fn() -> Probe); 4] = [
+        ("systemd-networkd", &|| from_networkd(ifindex, now)),
+        ("NetworkManager (nmcli)", &|| from_nmcli(iface)),
+        ("dhcpcd", &|| from_dhcpcd(iface)),
+        ("dhclient", &|| from_dhclient(iface)),
+    ];
+    for (name, probe) in attempts {
+        match probe() {
+            Ok(l) if l.address.is_none_or(|a| local.contains(&a)) => {
+                lines.push(format!("{name}: lease for {}", l.address.map_or("?".into(), |a| a.to_string())));
+                client = Some(l);
+                break; // first match wins; do not start further helpers
             }
+            Ok(l) => lines.push(format!(
+                "{name}: lease is for {} but the interface has {} – ignored",
+                l.address.map_or("?".into(), |a| a.to_string()),
+                join_addrs(local)
+            )),
+            Err(why) => lines.push(format!("{name}: {why}")),
         }
     }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    parse_nmcli(&out)
+
+    let lease = match (client, kernel) {
+        (Some(c), k) => Some(Lease {
+            obtained: c.obtained.or(k.as_ref().and_then(|k| k.obtained)),
+            expires: c.expires.or(k.as_ref().and_then(|k| k.expires)),
+            ..c
+        }),
+        (None, k) => k,
+    };
+    let head = match &lease {
+        Some(l) => format!("Source: {}.", l.source),
+        None => "No DHCP information could be read.".to_string(),
+    };
+    Found { lease, note: format!("{head}\n{}", lines.iter().map(|l| format!("• {l}")).collect::<Vec<_>>().join("\n")) }
 }
 
-fn from_dhclient(iface: &str) -> Option<Lease> {
+fn join_addrs(a: &[Ipv4Addr]) -> String {
+    if a.is_empty() { "no IPv4 address".into() } else { a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ") }
+}
+
+/// `4h 12m` style, for the tooltip.
+fn fmt_secs(s: u32) -> String {
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s / 60),
+        3600..86_400 => format!("{} h {} min", s / 3600, s % 3600 / 60),
+        _ => format!("{} d {} h", s / 86_400, s % 86_400 / 3600),
+    }
+}
+
+/// Lease times from the kernel's address lifetime (see [`crate::rtnl`]).
+fn from_kernel(ifindex: u32, local: &[Ipv4Addr], now: TimestampMs, lines: &mut Vec<String>) -> Option<Lease> {
+    let all = match rtnl::dump_ipv4() {
+        Ok(v) => v,
+        Err(e) => {
+            lines.push(format!("kernel address lifetime: {e}"));
+            return None;
+        }
+    };
+    let mine: Vec<&rtnl::Addr4> = all.iter().filter(|a| a.ifindex == ifindex && local.contains(&a.addr)).collect();
+    let Some(a) = mine.iter().filter(|a| a.valid_secs.is_some()).min_by_key(|a| a.secondary) else {
+        lines.push(if mine.is_empty() {
+            "kernel address lifetime: no IPv4 address on the interface".to_string()
+        } else {
+            "kernel address lifetime: none – static configuration or an infinite lease (cannot be told apart)".to_string()
+        });
+        return None;
+    };
+    let valid = a.valid_secs.unwrap_or(0);
+    // tstamp is in 1/100 s since boot and wraps after ~497 days: use modular arithmetic.
+    let obtained = a.tstamp_cs.zip(rtnl::uptime_cs()).map(|(t, up)| now - i64::from((up as u32).wrapping_sub(t)) * 10);
+    lines.push(format!(
+        "kernel address lifetime: {} has {} left – a finite lifetime means a client leased it",
+        a.addr,
+        fmt_secs(valid)
+    ));
+    Some(Lease {
+        address: Some(a.addr),
+        expires: Some(now + i64::from(valid) * 1000),
+        obtained,
+        source: "kernel address lifetime (a client leased this address)",
+        ..Default::default()
+    })
+}
+
+fn from_networkd(ifindex: u32, now: TimestampMs) -> Probe {
+    let path = format!("/run/systemd/netif/leases/{ifindex}");
+    let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("no lease file {path} (interface not managed by networkd)"),
+        _ => format!("{path}: {e}"),
+    })?;
+    let saved = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as TimestampMs)
+        .ok_or_else(|| format!("{path}: no modification time"))?;
+    parse_systemd(&text, saved, now).ok_or_else(|| format!("{path} has no ADDRESS"))
+}
+
+fn from_nmcli(iface: &str) -> Probe {
+    // A name starting with '-' would be read as an option.
+    if iface.starts_with('-') {
+        return Err("invalid interface name".into());
+    }
+    let out = exec::run("nmcli", &["-t", "device", "show", iface], exec::DEFAULT_TIMEOUT).map_err(|e| match e {
+        ExecError::Failed(s) => format!("{s} (device unknown to NetworkManager?)"),
+        other => other.to_string(),
+    })?;
+    parse_nmcli(&out).ok_or_else(|| "no DHCP4 options (static, not managed by NetworkManager, or not connected)".to_string())
+}
+
+fn from_dhcpcd(iface: &str) -> Probe {
+    if iface.starts_with('-') {
+        return Err("invalid interface name".into());
+    }
+    let out = exec::run("dhcpcd", &["-U", iface], exec::DEFAULT_TIMEOUT).map_err(|e| e.to_string())?;
+    parse_dhcpcd(&out).ok_or_else(|| "no lease for this interface".to_string())
+}
+
+fn from_dhclient(iface: &str) -> Probe {
+    const DIRS: [&str; 3] = ["/var/lib/NetworkManager", "/var/lib/dhcp", "/var/lib/dhclient"];
     let mut files: Vec<(std::time::SystemTime, PathBuf, bool)> = Vec::new();
-    for dir in ["/var/lib/NetworkManager", "/var/lib/dhcp", "/var/lib/dhclient"] {
+    for dir in DIRS {
         let Ok(rd) = fs::read_dir(dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -244,11 +377,22 @@ fn from_dhclient(iface: &str) -> Option<Lease> {
             }
         }
     }
+    if files.is_empty() {
+        return Err(format!("no lease file for {iface} in {}", DIRS.join(", ")));
+    }
     files.sort_by_key(|f| std::cmp::Reverse(f.0)); // newest first
-    files.into_iter().find_map(|(_, path, specific)| {
-        let text = fs::read_to_string(path).ok()?;
-        parse_dhclient(&text, if specific { None } else { Some(iface) })
-    })
+    let mut unreadable = 0;
+    for (_, path, specific) in &files {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                if let Some(l) = parse_dhclient(&text, if *specific { None } else { Some(iface) }) {
+                    return Ok(l);
+                }
+            }
+            Err(_) => unreadable += 1,
+        }
+    }
+    Err(format!("{} lease file(s) found, none usable ({unreadable} unreadable – permissions?)", files.len()))
 }
 
 /// Is `name` a dhclient lease file for `iface`? `Some(true)` = file is
@@ -384,8 +528,43 @@ lease {
     }
 
     #[test]
-    fn find_without_any_client_is_none() {
-        // no lease file/nmcli for a nonexistent interface
-        assert_eq!(find("no-such-iface", 999_999, Ipv4Addr::new(192, 0, 2, 1), NOW), None);
+    fn nmcli_reports_whether_wpad_was_requested() {
+        let asked = "DHCP4.OPTION[1]:ip_address = 10.0.0.2\nDHCP4.OPTION[2]:requested_wpad = 1\n";
+        let l = parse_nmcli(asked).unwrap();
+        assert!(l.wpad_checked && l.wpad.is_none()); // asked, nothing announced ⇒ "none"
+        assert!(!parse_nmcli("DHCP4.OPTION[1]:ip_address = 10.0.0.2\n").unwrap().wpad_checked); // unknown
+    }
+
+    #[test]
+    fn dhcpcd_dump() {
+        let t = "broadcast_address=192.168.1.255\ndhcp_lease_time=86400\ndhcp_server_identifier=192.168.1.1\n\
+domain_name_servers='192.168.1.1'\nip_address=192.168.1.50\nleasedfrom=1733356800\nsubnet_mask=255.255.255.0\n";
+        let l = parse_dhcpcd(t).unwrap();
+        assert_eq!(l.address, Some(Ipv4Addr::new(192, 168, 1, 50)));
+        assert_eq!(l.server, Some("192.168.1.1".parse().unwrap()));
+        assert_eq!(l.obtained, Some(1_733_356_800_000));
+        assert_eq!(l.expires, Some((1_733_356_800 + 86_400) * 1000));
+        // without leasedfrom the times stay unknown instead of guessed
+        let l = parse_dhcpcd("ip_address='10.1.1.1'\ndhcp_lease_time=600\n").unwrap();
+        assert_eq!((l.obtained, l.expires), (None, None));
+        assert!(parse_dhcpcd("").is_none());
+    }
+
+    #[test]
+    fn durations_for_the_tooltip() {
+        assert_eq!(fmt_secs(45), "45 s");
+        assert_eq!(fmt_secs(600), "10 min");
+        assert_eq!(fmt_secs(15_120), "4 h 12 min");
+        assert_eq!(fmt_secs(200_000), "2 d 7 h");
+    }
+
+    #[test]
+    fn find_without_any_client_says_why() {
+        // nonexistent interface: no lease, but every source explains itself
+        let f = find("no-such-iface", 999_999, &[Ipv4Addr::new(192, 0, 2, 1)], NOW);
+        assert_eq!(f.lease, None);
+        for name in ["kernel address lifetime", "systemd-networkd", "NetworkManager", "dhcpcd", "dhclient"] {
+            assert!(f.note.contains(name), "{name} missing in:\n{}", f.note);
+        }
     }
 }

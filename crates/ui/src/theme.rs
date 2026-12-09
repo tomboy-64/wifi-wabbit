@@ -160,6 +160,14 @@ impl<'a> Row<'a> {
         self.tip = Some(tip);
         self
     }
+
+    /// Like [`Row::tip`], for a tooltip that may not exist (e.g. a backend without notes).
+    pub fn tip_opt(self, tip: Option<&'a str>) -> Self {
+        match tip {
+            Some(t) => self.tip(t),
+            None => self,
+        }
+    }
 }
 
 /// Muted label; with a `tip` it gets a dotted underline and a help cursor.

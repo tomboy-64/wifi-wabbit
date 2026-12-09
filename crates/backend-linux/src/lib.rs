@@ -9,20 +9,25 @@
 //!   to `mlme` needs privileges depends on kernel/distribution; if it fails,
 //!   `subscribe` reports `PermissionDenied` and the monitor falls back to
 //!   polling (roam without duration/reason).
-//! * **DHCP lease** (server, obtained/expires, WPAD option 252): read from
-//!   systemd-networkd, NetworkManager (`nmcli`) or ISC dhclient files, see
-//!   [`dhcp`]; "not measurable" if none of them knows the interface.
+//! * **DHCP lease**: expiry/obtained from the kernel's address lifetime
+//!   ([`rtnl`], client-independent); server and WPAD option 252 from
+//!   systemd-networkd, NetworkManager (`nmcli`), dhcpcd or ISC dhclient, see
+//!   [`dhcp`]. A tooltip lists what each source said.
+//! * **Proxy**: environment, GNOME and KDE settings, see [`proxy`].
 //! * **Not implemented (reports "not measurable")**: TCP RTT/retransmits
-//!   (`PerformanceSource`), proxy.
+//!   (`PerformanceSource`).
 //!
 //! Verification note: this backend was developed without Wi-Fi hardware.
 //! Byte parsers, state machine and socket plumbing (against `nlctrl`) are
 //! tested; a run against real nl80211 drivers is still pending.
 
 pub mod dhcp;
+pub mod exec;
 pub mod netlink;
 pub mod nl80211;
 pub mod probe;
+pub mod proxy;
+pub mod rtnl;
 pub mod sysnet;
 
 use std::io;
@@ -45,15 +50,18 @@ const BSS_TTL: Duration = Duration::from_millis(800);
 
 /// Looking up the DHCP lease can spawn `nmcli`; the monitor asks every 5 s.
 const DHCP_TTL: Duration = Duration::from_secs(20);
+/// Proxy settings rarely change and the lookup can spawn `gsettings`.
+const PROXY_TTL: Duration = Duration::from_secs(30);
 
-/// (when, interface, IPv4 it was looked up for, result)
-type DhcpEntry = (Instant, String, Ipv4Addr, Option<dhcp::Lease>);
+/// (when, interface, IPv4 addresses it was looked up for, result)
+type DhcpEntry = (Instant, String, Vec<Ipv4Addr>, dhcp::Found);
 
 #[derive(Default)]
 struct Cache {
     family: Option<Family>,
     bss: Option<(Instant, u32, Vec<Bss>)>,
     dhcp: Option<DhcpEntry>,
+    proxy: Option<(Instant, proxy::ProxyInfo)>,
 }
 
 #[derive(Default)]
@@ -124,18 +132,32 @@ impl Nl80211 {
         Ok(v)
     }
 
-    /// DHCP lease of the interface (cached; `None` = unknown/static/unsupported client).
-    fn lease(&self, iface: &str, ipv4: Ipv4Addr) -> Option<dhcp::Lease> {
-        if let Some((t, i, ip, l)) = &lock(&self.cache).dhcp
+    /// DHCP lease of the interface plus the account of what was tried (cached).
+    fn lease(&self, iface: &str, ipv4: &[Ipv4Addr]) -> dhcp::Found {
+        if let Some((t, i, ips, f)) = &lock(&self.cache).dhcp
             && i == iface
-            && *ip == ipv4
+            && ips == ipv4
             && t.elapsed() < DHCP_TTL
         {
-            return l.clone();
+            return f.clone();
         }
-        let found = sysnet::ifindex(iface).and_then(|ix| dhcp::find(iface, ix, ipv4, now_ms()));
-        lock(&self.cache).dhcp = Some((Instant::now(), iface.to_string(), ipv4, found.clone()));
+        let found = match sysnet::ifindex(iface) {
+            Some(ix) => dhcp::find(iface, ix, ipv4, now_ms()),
+            None => dhcp::Found { lease: None, note: format!("Interface '{iface}' not found") },
+        };
+        lock(&self.cache).dhcp = Some((Instant::now(), iface.to_string(), ipv4.to_vec(), found.clone()));
         found
+    }
+
+    fn proxy_info(&self) -> proxy::ProxyInfo {
+        if let Some((t, p)) = &lock(&self.cache).proxy
+            && t.elapsed() < PROXY_TTL
+        {
+            return p.clone();
+        }
+        let p = proxy::detect();
+        lock(&self.cache).proxy = Some((Instant::now(), p.clone()));
+        p
     }
 
     fn stations(&self, ifindex: u32) -> BResult<Vec<Station>> {
@@ -212,10 +234,20 @@ impl ConnectionMonitor for Nl80211 {
         }
         let addrs = sysnet::ipv4_addrs(iface);
         let ipv4 = addrs.first().copied();
-        // A lease is only claimed if its address equals the configured one.
-        // No lease found ⇒ static, unsupported client or unreadable: *unknown*,
+        // A client's lease is only claimed if its address is one of the configured
+        // ones. Nothing found ⇒ static, unsupported client or unreadable: *unknown*,
         // not "static" (that is why `dhcp_enabled` stays `None`).
-        let lease = ipv4.and_then(|(ip, _)| self.lease(iface, ip));
+        let local: Vec<Ipv4Addr> = addrs.iter().map(|(ip, _)| *ip).collect();
+        let found = self.lease(iface, &local);
+        let lease = found.lease;
+        let proxy = self.proxy_info();
+        // WPAD: only DHCP option 252 is visible. "None" is claimed only where the
+        // source says it asked for the option (NetworkManager); otherwise unknown.
+        let wpad = lease.as_ref().and_then(|l| match (&l.wpad, l.wpad_checked) {
+            (Some(url), _) => Some(Some(url.clone())),
+            (None, true) => Some(None),
+            (None, false) => None,
+        });
         Ok(NetworkDetails {
             mac: sysnet::mac(iface).unwrap_or_default(),
             ipv4: addrs.iter().map(|(ip, _)| *ip).collect(),
@@ -227,10 +259,10 @@ impl ConnectionMonitor for Nl80211 {
             lease_expires: lease.as_ref().and_then(|l| l.expires),
             gateways: sysnet::gateways(iface),
             dns: sysnet::dns_servers(),
-            // Proxy: not measurable. WPAD: only DHCP option 252 is visible, so
-            // "not offered" cannot be told from "not readable" ⇒ no `Some(None)`.
-            wpad: lease.and_then(|l| l.wpad).map(Some),
-            ..Default::default()
+            proxy: proxy.proxy,
+            wpad,
+            dhcp_note: Some(found.note),
+            proxy_note: Some(proxy.note),
         })
     }
 }
@@ -390,5 +422,20 @@ mod tests {
             assert!(s.rx_bytes.is_some());
             assert_eq!((s.retries, s.beacon_loss), (None, None));
         }
+    }
+
+    #[test]
+    fn details_always_explain_missing_dhcp_and_proxy_values() {
+        // lo: static 127.0.0.1 ⇒ DHCP unknown (never "static"), but the tooltip says what was tried;
+        // proxy is always answered (environment is readable) and always documented.
+        let d = Nl80211::new().details("lo").unwrap();
+        assert!(d.ipv4.contains(&Ipv4Addr::LOCALHOST));
+        assert_eq!(d.dhcp_enabled, None);
+        assert_eq!((d.dhcp_server, d.lease_obtained, d.lease_expires, d.wpad), (None, None, None, None));
+        let note = d.dhcp_note.unwrap();
+        assert!(note.starts_with("No DHCP information could be read."), "{note}");
+        assert!(note.contains("kernel address lifetime: none"), "{note}");
+        assert!(d.proxy.is_some());
+        assert!(d.proxy_note.unwrap().contains("not visible here"));
     }
 }

@@ -1,0 +1,97 @@
+//! Runs a helper program (`nmcli`, `gsettings`, `dhcpcd`) with a timeout and
+//! returns its stdout. Used only for *reading* settings, never for changing them.
+//!
+//! Stdout is drained in a thread while we wait, so output larger than the pipe
+//! buffer cannot make the child block (and then look like a timeout).
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Why no output is available – the text goes into the UI tooltips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExecError {
+    NotInstalled,
+    Failed(String),
+    Timeout,
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecError::NotInstalled => write!(f, "not installed"),
+            ExecError::Failed(s) => write!(f, "{s}"),
+            ExecError::Timeout => write!(f, "timed out"),
+        }
+    }
+}
+
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `LC_ALL=C` keeps the output format independent of the user's language.
+pub fn run(program: &str, args: &[&str], timeout: Duration) -> Result<String, ExecError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ExecError::NotInstalled,
+            _ => ExecError::Failed(e.to_string()),
+        })?;
+    let mut stdout = child.stdout.take().ok_or_else(|| ExecError::Failed("no stdout".into()))?;
+    let reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        s
+    });
+    let t0 = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if t0.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(ExecError::Timeout);
+            }
+            Err(e) => return Err(ExecError::Failed(e.to_string())),
+        }
+    };
+    let out = reader.join().unwrap_or_default();
+    if status.success() {
+        Ok(out)
+    } else {
+        Err(ExecError::Failed(format!("exit status {}", status.code().map_or("?".to_string(), |c| c.to_string()))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_output_and_exit_status() {
+        assert_eq!(run("sh", &["-c", "echo hi"], DEFAULT_TIMEOUT).unwrap().trim(), "hi");
+        assert_eq!(run("sh", &["-c", "exit 3"], DEFAULT_TIMEOUT), Err(ExecError::Failed("exit status 3".into())));
+        assert_eq!(run("definitely-not-a-program-xyz", &[], DEFAULT_TIMEOUT), Err(ExecError::NotInstalled));
+    }
+
+    #[test]
+    fn large_output_does_not_deadlock() {
+        // 1 MiB > pipe buffer: would hang forever if stdout were only read after exit
+        let out = run("sh", &["-c", "head -c 1048576 /dev/zero | tr '\\0' 'x'"], Duration::from_secs(10)).unwrap();
+        assert_eq!(out.len(), 1_048_576);
+    }
+
+    #[test]
+    fn timeout_kills_the_child() {
+        let t0 = Instant::now();
+        assert_eq!(run("sleep", &["5"], Duration::from_millis(150)), Err(ExecError::Timeout));
+        assert!(t0.elapsed() < Duration::from_secs(3));
+    }
+}

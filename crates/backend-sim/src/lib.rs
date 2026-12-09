@@ -421,6 +421,8 @@ impl ConnectionMonitor for SimBackend {
             ],
             proxy: Some(None),
             wpad: Some(Some("http://wpad.corp.example/wpad.dat".into())),
+            dhcp_note: Some("Source: simulation.\n• No real lease is read; the values are made up.".into()),
+            proxy_note: Some("Checked:\n• simulation – no real settings are read".into()),
         })
     }
 }

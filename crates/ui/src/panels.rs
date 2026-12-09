@@ -29,7 +29,7 @@ fn mono(s: impl Into<String>) -> RichText {
 }
 
 fn time_opt(ts: Option<TimestampMs>) -> Option<String> {
-    ts.map(fmt_time)
+    ts.map(fmt_datetime)
 }
 
 /// Address list, one per line. Empty = measured and none configured.
@@ -51,6 +51,17 @@ fn configured(v: &Option<Option<String>>) -> RichText {
         None => na(),
         Some(None) => none(false),
         Some(Some(s)) => RichText::new(s),
+    }
+}
+
+const LEASE_TIP: &str = "Obtained: when the address lifetime was last set, i.e. the last grant or renewal of the lease.\n\
+Expires: when the address lifetime runs out if the lease is not renewed. A client normally renews at half of the lease time.";
+
+/// WPAD: "none" is only claimed where the source asked for DHCP option 252.
+fn wpad_text(v: &Option<Option<String>>) -> RichText {
+    match v {
+        Some(None) => muted("none via DHCP"),
+        other => configured(other),
     }
 }
 
@@ -360,14 +371,15 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
                 } else {
                     Row::opt("Subnet mask", d.subnet_mask.map(|m| m.to_string()))
                 },
-                Row::opt("DHCP", d.dhcp_enabled.map(|b| if b { "enabled".to_string() } else { "static".into() })),
-                Row::opt("DHCP server", d.dhcp_server.map(|s| s.to_string())),
-                Row::opt("Lease obtained", time_opt(d.lease_obtained)),
-                Row::opt("Lease expires", time_opt(d.lease_expires)),
+                Row::opt("DHCP", d.dhcp_enabled.map(|b| if b { "enabled".to_string() } else { "static".into() }))
+                    .tip_opt(d.dhcp_note.as_deref()),
+                Row::opt("DHCP server", d.dhcp_server.map(|s| s.to_string())).tip_opt(d.dhcp_note.as_deref()),
+                Row::opt("Lease obtained", time_opt(d.lease_obtained)).tip(LEASE_TIP),
+                Row::opt("Lease expires", time_opt(d.lease_expires)).tip(LEASE_TIP),
                 Row::new("Gateway(s)", |ui| addr_list(ui, &d.gateways, true)),
                 Row::new("DNS", |ui| addr_list(ui, &d.dns, true)),
-                Row::text("Proxy", configured(&d.proxy)),
-                Row::text("WPAD", configured(&d.wpad)).tip(WPAD_TIP),
+                Row::text("Proxy", configured(&d.proxy)).tip_opt(d.proxy_note.as_deref()),
+                Row::text("WPAD", wpad_text(&d.wpad)).tip(WPAD_TIP),
             ],
         );
     });
