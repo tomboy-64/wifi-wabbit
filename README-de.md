@@ -10,7 +10,7 @@ Technische Grundlage ist ein plattformneutraler Rust-Kern (`wifi-wabbit-core`), 
 
 ---
 
-## 0. Status (Version 0.7.0)
+## 0. Status (Version 0.7.1)
 
 | Baustein | Stand |
 |---|---|
@@ -791,6 +791,7 @@ Stand der Prüfung: `cargo fmt --check` und `cargo clippy -D warnings` sauber f�
 
 | Version | Änderungen |
 |---|---|
+| 0.7.1 | **Verschiedene Compile fixes** |
 | 0.7.0 | **Windows-Installer** (`installer/wifi-wabbit.nsi`, NSIS): pro Benutzer oder für alle, Startmenü, optionale Desktop-Verknüpfung, optionales DNS-Client-Protokoll, Deinstallation, stille Schalter, Englisch/Deutsch; in der CI auf Ubuntu gebaut und mit dem Release veröffentlicht; das Zip ist die portable Variante. **Windows-Programm:** die Release-`.exe` hat kein Konsolenfenster; schwere Fehler und Panics erscheinen in einem Meldungsfenster (`backend-windows::msgbox`); **der Log-Ordner unter Windows ist jetzt `%LOCALAPPDATA%\wifi-wabbit\logs`**, außer neben dem Programm liegt `portable.txt` (vorher immer neben dem Programm, was in Program Files scheitert). **CI:** läuft bei jedem Push auf jeden Branch; Sanity prüft zusätzlich, dass ein Tag der Version entspricht, dass die Version nie unter den neuesten Release-Tag fällt, den Bereich für Androids `versionCode`, LF/ausführbare Skripte; die APK wird auf den richtigen `versionName` geprüft. **Unter Windows nie ausgeführt.** |
 | 0.6.1 | **CI:** GitHub-Actions-Workflow (`.github/workflows/ci.yml`): Vorabprüfungen (Version/README-Stimmigkeit, `Cargo.lock`, rustfmt, shellcheck, actionlint), danach je Variante (Linux, Windows, Android) Clippy `-D warnings` + Tests und parallel dazu die drei Release-Builds (Linux `.tar.gz`, Windows `.zip`, Android `.apk`); bei Tags `v*` ein GitHub-Release mit Prüfsummen. Neu: `scripts/sanity.sh`. **Code:** das gesamte Repository wurde einmal mit `cargo fmt` formatiert; vier alte Clippy-Warnungen behoben (`is_multiple_of`, zusammengelegtes `if`, `as_chunks`), damit `-D warnings` erzwungen werden kann; keine funktionale Änderung. **Auf GitHub noch nicht gelaufen.** |
 | 0.6.0 | **Android-Backend (`backend-android`)** ersetzt in der Android-App die Simulation: Verbindung (SSID, BSSID, Signal, Kanal, Link-Raten, Standard), Access-Point-Liste mit Information Elements und Alter (damit *k/v/r* ab API 30; es wird kein Scan ausgelöst), Roam-/Connect-/Disconnect-Ereignisse aus 250-ms-Abfrage, DHCP-Server und Lease-Länge, Proxy, Byte-Zähler (`TrafficStats`), die Anforderung der Standortberechtigung mit Erklärung, wenn sie fehlt, und der an das WLAN-Netz gebundene Online-Check (`android_setsocknetwork` + Namensauflösung in diesem Netz). Unter Android nicht verfügbar und als solches gezeigt: Fehlerzähler, Retries, TCP-RTT/Retransmits, DNS-Latenz, Reason-Codes, Roam-Dauer, Lease-Zeiten, MAC, WPAD. **Noch nicht auf einem Gerät gelaufen** – siehe „Erste Android-Prüfung“ (A1). **Kern:** `core::http_probe` nimmt einen Plattform-Resolver an (`run_report_with`). |

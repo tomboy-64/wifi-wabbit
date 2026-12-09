@@ -12,7 +12,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.7.0)
+## 0. Status (version 0.7.1)
 
 | Component | Status |
 |---|---|
@@ -793,6 +793,7 @@ Verification status overall: `cargo fmt --check` and `cargo clippy -D warnings` 
 
 | Version | Changes |
 |---|---|
+| 0.7.1 | **Various build fixes** |
 | 0.7.0 | **Windows installer** (`installer/wifi-wabbit.nsi`, NSIS): per user or all users, Start menu, optional desktop shortcut, optional DNS client log, uninstaller, silent switches, English/German; built by a CI job on Ubuntu and published with the release; the zip is the portable variant. **Windows program:** the release `.exe` has no console window; fatal errors and panics appear in a message box (`backend-windows::msgbox`); **log folder on Windows is now `%LOCALAPPDATA%\wifi-wabbit\logs`** unless `portable.txt` lies next to the program (before: always next to the program, which fails in Program Files). **CI:** runs on every push to any branch; sanity also checks that a tag equals the version, that the version never goes below the newest release tag, the Android `versionCode` range, LF/executable scripts; the APK is checked for the right `versionName`. **Never run on Windows.** |
 | 0.6.1 | **CI:** GitHub Actions workflow (`.github/workflows/ci.yml`): preliminary checks (version/README consistency, `Cargo.lock`, rustfmt, shellcheck, actionlint), then per variant (Linux, Windows, Android) Clippy `-D warnings` + tests and, in parallel, the three release builds (Linux `.tar.gz`, Windows `.zip`, Android `.apk`); for tags `v*` a GitHub release with checksums. New: `scripts/sanity.sh`. **Code:** the whole repository was formatted once with `cargo fmt`; four old Clippy warnings fixed (`is_multiple_of`, collapsed `if`, `as_chunks`) so that `-D warnings` can be enforced; no functional change. **Not run on GitHub yet.** |
 | 0.6.0 | **Android backend (`backend-android`)** replaces the simulation in the Android app: connection (SSID, BSSID, signal, channel, link rates, standard), access-point list with information elements and age (so *k/v/r* on API 30+; no scan is triggered), roam/connect/disconnect events from 250 ms polling, DHCP server and lease length, proxy, byte counters (`TrafficStats`), the location-permission request with an explanation when it is missing, and the online check bound to the Wi-Fi network (`android_setsocknetwork` + name resolution on that network). Not available on Android and shown as such: error counters, retries, TCP RTT/retransmits, DNS latency, reason codes, roam duration, lease times, MAC, WPAD. **Not run on a device yet** – see "First Android check" (A1). **Core:** `core::http_probe` accepts a platform resolver (`run_report_with`). |
