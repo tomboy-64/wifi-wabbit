@@ -1,12 +1,16 @@
-//! The active DNS check (cached vs. uncached) runs with the automatic online check, on demand,
-//! and goes to its own CSV file – never into the passive tables.
+//! The active DNS check (cached vs. uncached) runs together with the HTTP check – at start, after
+//! every connect and AP change, and on demand through one "check" request – but is ticked
+//! separately and goes to its own CSV file, never into the passive tables. What was started
+//! together shares a `run`, so the Online-check table can show it in one row.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
-use wifi_wabbit_core::monitor::{DnsCheckRecord, DnsCheckState, Monitor, ProbeTrigger};
+use wifi_wabbit_core::monitor::{
+    DnsCheckRecord, DnsCheckState, Monitor, ProbeState, ProbeTrigger, check_runs,
+};
 use wifi_wabbit_core::sink::H_ACTIVE_DNS;
 
 fn spawn(tag: &str) -> (Monitor, PathBuf) {
@@ -132,22 +136,26 @@ fn a_manual_dns_check_uses_the_domain_from_the_settings() {
     {
         let mut s = mon.settings.lock().unwrap();
         s.dns_domain = "example.org".into();
-        s.dns_now = true;
+        s.check_now = true;
     }
     let rec = wait_for(Duration::from_secs(10), || done(&mon, ProbeTrigger::Manual))
         .expect("no manual DNS check");
     assert_eq!(rec.domain, "example.org");
     assert!(
-        !mon.settings.lock().unwrap().dns_now,
+        !mon.settings.lock().unwrap().check_now,
         "the worker clears the request"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn switched_off_automatic_checks_leave_the_dns_check_off_too() {
+fn both_checks_off_means_nothing_runs_at_start() {
     let (mon, dir) = spawn("off");
-    mon.settings.lock().unwrap().probe_enabled = false;
+    {
+        let mut s = mon.settings.lock().unwrap();
+        s.probe_enabled = false;
+        s.dns_enabled = false;
+    }
     std::thread::sleep(Duration::from_millis(3500));
     let st = mon.state.lock().unwrap();
     assert!(
@@ -155,6 +163,132 @@ fn switched_off_automatic_checks_leave_the_dns_check_off_too() {
         "the simulation should be connected by now"
     );
     assert!(st.dns_checks.is_empty(), "{:?}", st.dns_checks);
+    assert!(st.probes.is_empty(), "{:?}", st.probes);
+    drop(st);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_dns_switch_leaves_the_http_check_alone() {
+    let (mon, dir) = spawn("dns-off");
+    mon.settings.lock().unwrap().dns_enabled = false;
+    wait_for(Duration::from_secs(20), || {
+        let st = mon.state.lock().unwrap();
+        st.probes
+            .iter()
+            .any(|p| matches!(p.state, ProbeState::Done(_)))
+            .then_some(())
+    })
+    .expect("the HTTP check did not run");
+    assert!(
+        mon.state.lock().unwrap().dns_checks.is_empty(),
+        "the DNS check is switched off"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_http_switch_leaves_the_dns_check_alone() {
+    let (mon, dir) = spawn("http-off");
+    mon.settings.lock().unwrap().probe_enabled = false;
+    wait_for(Duration::from_secs(20), || done(&mon, ProbeTrigger::Start))
+        .expect("the DNS check did not run");
+    let st = mon.state.lock().unwrap();
+    assert!(st.probes.is_empty(), "the HTTP check is switched off");
+    assert!(
+        st.visits.iter().all(|v| v.probe == ProbeState::Off),
+        "no HTTP check, so no result on the roaming timeline"
+    );
+    drop(st);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_check_button_with_nothing_ticked_runs_nothing() {
+    let (mon, dir) = spawn("nothing-ticked");
+    {
+        let mut s = mon.settings.lock().unwrap();
+        s.probe_enabled = false;
+        s.dns_enabled = false;
+    }
+    wait_for(Duration::from_secs(10), || {
+        let st = mon.state.lock().unwrap();
+        st.connection.is_some().then_some(())
+    })
+    .expect("not connected");
+    mon.settings.lock().unwrap().check_now = true;
+    wait_for(Duration::from_secs(5), || {
+        (!mon.settings.lock().unwrap().check_now).then_some(())
+    })
+    .expect("the worker did not take the request");
+    std::thread::sleep(Duration::from_millis(500));
+    let st = mon.state.lock().unwrap();
+    assert!(st.probes.is_empty(), "{:?}", st.probes);
+    assert!(st.dns_checks.is_empty(), "{:?}", st.dns_checks);
+    drop(st);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_check_button_runs_only_the_ticked_checks() {
+    let (mon, dir) = spawn("only-dns");
+    {
+        let mut s = mon.settings.lock().unwrap();
+        s.probe_enabled = false;
+        s.dns_enabled = true;
+    }
+    wait_for(Duration::from_secs(10), || {
+        let st = mon.state.lock().unwrap();
+        st.connection.is_some().then_some(())
+    })
+    .expect("not connected");
+    mon.settings.lock().unwrap().check_now = true;
+    let rec = wait_for(Duration::from_secs(10), || done(&mon, ProbeTrigger::Manual))
+        .expect("no manual DNS check");
+    let st = mon.state.lock().unwrap();
+    assert!(st.probes.is_empty(), "the HTTP check was not ticked");
+    let runs = check_runs(&st);
+    let manual = runs
+        .iter()
+        .find(|r| r.trigger == ProbeTrigger::Manual)
+        .expect("a row for the manual run");
+    assert_eq!(manual.run, rec.run);
+    assert!(manual.http.is_none() && manual.dns.is_some());
+    drop(st);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_and_dns_started_together_stand_in_one_row() {
+    let (mon, dir) = spawn("one-row");
+    wait_for(Duration::from_secs(10), || {
+        let st = mon.state.lock().unwrap();
+        st.details
+            .as_ref()
+            .filter(|d| !d.dns.is_empty())
+            .map(|_| ())
+    })
+    .expect("no network details");
+    mon.settings.lock().unwrap().check_now = true;
+    let (http, dns) = wait_for(Duration::from_secs(10), || {
+        let st = mon.state.lock().unwrap();
+        let runs = check_runs(&st);
+        let r = runs.iter().find(|r| r.trigger == ProbeTrigger::Manual)?;
+        Some((r.http?.clone(), r.dns?.clone()))
+    })
+    .expect("no manual run with both checks");
+    assert_eq!(http.run, dns.run);
+    assert_eq!(http.bssid, dns.bssid);
+    // the automatic run at start is a row of its own
+    wait_for(Duration::from_secs(10), || done(&mon, ProbeTrigger::Start)).expect("no start run");
+    let st = mon.state.lock().unwrap();
+    let runs = check_runs(&st);
+    let start = runs
+        .iter()
+        .find(|r| r.trigger == ProbeTrigger::Start)
+        .expect("a row for the start run");
+    assert!(start.http.is_some() && start.dns.is_some());
+    assert_ne!(start.run, http.run);
     drop(st);
     let _ = std::fs::remove_dir_all(&dir);
 }

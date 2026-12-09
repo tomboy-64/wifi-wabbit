@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
-use wifi_wabbit_core::models::ProbeOutcome;
 use wifi_wabbit_core::monitor::{Monitor, ProbeState, ProbeTrigger};
+use wifi_wabbit_core::sink::H_ACTIVE_PROBES;
 
 fn spawn() -> Monitor {
     let dir = std::env::temp_dir().join(format!(
@@ -70,16 +70,6 @@ fn first_connection_at_start_gets_an_online_check() {
             .count(),
         1
     );
-    drop(st);
-
-    // The DNS time of the check is kept as fallback for the DNS counter (unless the lookup failed).
-    if let ProbeState::Done(o) = rec.state {
-        let st = mon.state.lock().unwrap();
-        match o {
-            ProbeOutcome::DnsError { .. } | ProbeOutcome::Timeout { .. } => {}
-            _ => assert!(st.dns_probe.is_some()),
-        }
-    }
 }
 
 #[test]
@@ -112,4 +102,40 @@ fn own_ssid_access_points_are_listed_with_a_last_seen_time() {
         aps.iter()
             .all(|k| k.ap.ssid.as_deref() == Some("Corp-WiFi"))
     );
+}
+
+#[test]
+fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
+    let dir = std::env::temp_dir().join(format!("wabbit-http-csv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mon = Monitor::spawn(
+        SimBackend::new(Profile::Desktop).sources(),
+        dir.clone(),
+        Arc::new(|| {}),
+    );
+    mon.settings.lock().unwrap().recording = true;
+    let csv = wait_for(Duration::from_secs(20), || {
+        let st = mon.state.lock().unwrap();
+        st.csv_files
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("active_probes_"))
+            })
+            .cloned()
+    })
+    .expect("no active_probes CSV");
+    mon.settings.lock().unwrap().recording = false; // flush and close
+    std::thread::sleep(Duration::from_millis(700));
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(H_ACTIVE_PROBES));
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].len(), 6, "{:?}", rows[0]);
+    // an answered check carries the resolution time it measured itself
+    if rows[0][3] == "ok" {
+        assert!(rows[0][5].parse::<u32>().is_ok(), "{:?}", rows[0]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

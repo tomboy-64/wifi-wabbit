@@ -14,5 +14,5 @@ wifi-wabbit-core.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 socket2 = { version = "0.5", features = ["all"] }
-# Syscalls without our own `unsafe`: netlink/packet sockets, capabilities, xattr, clock.
-rustix = { version = "1.1", features = ["std", "net", "fs", "thread", "time"] }
+# Syscalls without our own `unsafe`: netlink sockets and the monotonic clock.
+rustix = { version = "1.1", features = ["std", "net", "time"] }

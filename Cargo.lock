@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "eframe",
  "wifi-wabbit-backend-linux",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit-android"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "eframe",
  "wifi-wabbit-backend-android",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit-backend-android"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit-backend-linux"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -2776,14 +2776,14 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit-backend-sim"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "wifi-wabbit-core",
 ]
 
 [[package]]
 name = "wifi-wabbit-backend-windows"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "socket2",
  "wifi-wabbit-core",
@@ -2792,14 +2792,14 @@ dependencies = [
 
 [[package]]
 name = "wifi-wabbit-core"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "wifi-wabbit-ui"
-version = "0.8.10"
+version = "0.8.12"
 dependencies = [
  "eframe",
  "wifi-wabbit-core",

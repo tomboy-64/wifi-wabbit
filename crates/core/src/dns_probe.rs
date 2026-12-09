@@ -1,9 +1,9 @@
 //! The active DNS check: how fast does the resolver of *this network* answer a name it has
 //! cached, and how fast one it cannot have?
 //!
-//! Why: the passive DNS timing (`dnsmon`) only sees real traffic, and real traffic is mostly
-//! popular names the router or company resolver has cached – 3–5 ms says how far the resolver
-//! is, not how long a lookup takes when it has to ask the internet.
+//! Why: real traffic is mostly popular names the router or company resolver has cached –
+//! 3–5 ms says how far the resolver is, not how long a lookup takes when it has to ask the
+//! internet. So the check asks for a name nobody has cached, and for one just asked.
 //!
 //! Per DNS server of the adapter (queried directly over UDP, **bound to the adapter**):
 //!
@@ -136,6 +136,11 @@ impl ServerCheck {
     /// What the resolver needed on top of a cached answer.
     pub fn recursion_ms(&self) -> Option<f32> {
         Some((self.uncached.rtt_ms()? - self.cached.rtt_ms()?).max(0.0))
+    }
+
+    /// Both queries got a usable answer and there is no reason to doubt the numbers.
+    pub fn succeeded(&self) -> bool {
+        self.cached.rtt_ms().is_some() && self.uncached.rtt_ms().is_some() && self.note().is_none()
     }
 
     /// A reason not to trust the numbers, if there is one.
@@ -434,6 +439,25 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_server_succeeded_only_with_two_usable_answers_and_nothing_doubtful() {
+        let ans = |rcode, answers| DnsReply::Answer {
+            rtt_ms: 5.0,
+            rcode,
+            answers,
+        };
+        let s = |cached, uncached| ServerCheck {
+            server: "10.0.0.1".parse().unwrap(),
+            cached,
+            uncached,
+        };
+        assert!(s(ans(Rcode::NoError, 1), ans(Rcode::NxDomain, 0)).succeeded());
+        // the name cannot exist, yet it resolved: the numbers cannot be trusted
+        assert!(!s(ans(Rcode::NoError, 1), ans(Rcode::NoError, 1)).succeeded());
+        assert!(!s(ans(Rcode::NoError, 1), DnsReply::Timeout).succeeded());
+        assert!(!s(ans(Rcode::ServFail, 0), ans(Rcode::NxDomain, 0)).succeeded());
+    }
 
     /// Unbound UDP socket connected to `server` (loopback tests).
     fn unbound(server: SocketAddr) -> io::Result<UdpSocket> {

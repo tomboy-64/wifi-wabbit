@@ -10,7 +10,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 
 pkgname=wifi-wabbit
-pkgver=0.8.10
+pkgver=0.8.12
 pkgrel=1
 pkgdesc='Wi-Fi roaming and connection diagnostics'
 arch=('x86_64')
@@ -20,8 +20,6 @@ if [[ -n ${WABBIT_URL:-} ]]; then url=$WABBIT_URL; fi
 # glibc and gcc-libs are linked; the rest is loaded by the program itself (windowing, OpenGL)
 depends=(gcc-libs glibc libglvnd libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 libxrender wayland)
 optdepends=(
-  'polkit: "Enable DNS measurement" button (pkexec)'
-  'libcap: "Enable DNS measurement" button (setcap)'
   'networkmanager: DHCP details through nmcli'
   'dhcpcd: DHCP details'
 )

@@ -70,13 +70,6 @@ pub trait LinkStatsSource: Send + Sync {
 
 pub trait PerformanceSource: Send + Sync {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample>;
-
-    /// Carries out the change named by `PerformanceSample::dns_setup` (`SetupOffer::Apply`).
-    /// May block for a long time (authentication dialog) – the caller runs it on its own thread.
-    /// `Ok` = what happened, `Err` = why not; both are shown to the person.
-    fn run_setup(&self) -> Result<String, String> {
-        Err("no setup is offered on this platform".into())
-    }
 }
 
 /// Deliberately **active** and separate. Must be bound to the selected

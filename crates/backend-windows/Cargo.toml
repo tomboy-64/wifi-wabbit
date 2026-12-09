@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Windows backend: Native Wifi (wlanapi), IP Helper, WinHTTP, event log"
+description = "Windows backend: Native Wifi (wlanapi), IP Helper, WinHTTP"
 
 [dependencies]
 wifi-wabbit-core.workspace = true
@@ -20,11 +20,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_WiFi",
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
-    "Win32_System_EventLog",
     "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
-    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

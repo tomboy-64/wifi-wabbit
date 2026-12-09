@@ -568,19 +568,15 @@ impl PerformanceSource for SimBackend {
     fn sample(&self, _iface: &str) -> BResult<PerformanceSample> {
         if self.profile == Profile::AndroidLike {
             return Err(BackendError::Unsupported(
-                "no public access to tcp_info/DNS statistics",
+                "no public access to tcp_info statistics",
             ));
         }
         let mut w = self.w();
         Ok(PerformanceSample {
             tcp_rtt_ms: Some(w.rnd(80, 260) as f32 / 10.0),
             tcp_retrans_pct: Some(w.rnd(1, 18) as f32 / 10.0),
-            dns_latency_ms: Some(w.rnd(120, 420) as f32 / 10.0),
             tcp_active: Some(7),
-            dns_samples: Some(12),
             tcp_note: Some("Simulated values.".into()),
-            dns_note: Some("Simulated values.".into()),
-            dns_setup: None,
         })
     }
 }

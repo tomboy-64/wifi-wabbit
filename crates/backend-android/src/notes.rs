@@ -2,8 +2,8 @@
 
 pub const MAC_HIDDEN: &str = "hidden by Android (apps cannot read the adapter's MAC address)";
 
-/// Shown as the reason for "not measurable" on TCP and DNS values.
-pub const NO_TCP_DNS: &str = "Android gives apps no public access to TCP statistics or DNS timing";
+/// Shown as the reason for "not measurable" on the TCP values.
+pub const NO_TCP: &str = "Android gives apps no public access to TCP statistics";
 
 /// Why SSID and BSSID are hidden. `granted` = precise location permission, `location_on` =
 /// the system location switch.

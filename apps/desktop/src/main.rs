@@ -142,25 +142,7 @@ fn window_size() -> Option<[f32; 2]> {
     None
 }
 
-/// Starts the program again (after "Restart" in the UI), with the same arguments.
-/// Runs only after the window is closed, so every file has been closed properly.
-fn relaunch() {
-    match std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe)
-            .args(std::env::args_os().skip(1))
-            .spawn()
-    }) {
-        Ok(_) => {}
-        Err(e) => eprintln!("wifi-wabbit: restart failed: {e} – please start it again by hand"),
-    }
-}
-
 fn main() -> eframe::Result {
-    // Linux: if the program was started with CAP_NET_RAW (see README, "DNS latency"), open the DNS
-    // socket now and drop the capability again. Must run before any thread exists.
-    #[cfg(target_os = "linux")]
-    let _ = wifi_wabbit_backend_linux::early_init();
-
     // Release builds abort on a panic and have no console: say why before the process ends.
     #[cfg(windows)]
     {
@@ -199,9 +181,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(WabbitApp::new(cc, sources, log_dir())))),
     );
-    if wifi_wabbit_core::lifecycle::restart_requested() {
-        relaunch();
-    }
     #[cfg(windows)]
     if let Err(e) = &result {
         show_fatal(&format!(

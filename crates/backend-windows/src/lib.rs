@@ -1,14 +1,12 @@
-//! Windows backend: Native Wifi (`wlanapi`), IP Helper, WinHTTP and the event log.
+//! Windows backend: Native Wifi (`wlanapi`), IP Helper and WinHTTP.
 //!
 //! **Only the calls are `cfg(windows)`.** Everything that *interprets* what Windows returns – the
-//! BSS list block, notification payloads, the adapter lists, proxy settings, TCP counters, the DNS
-//! event XML – is plain Rust over the declarations in `windows-sys` and is unit-tested on every
-//! host. The calls themselves are type-checked against the real Windows definitions
+//! BSS list block, notification payloads, the adapter lists, proxy settings, TCP counters – is
+//! plain Rust over the declarations in `windows-sys` and is unit-tested on every host. The calls themselves are type-checked against the real Windows definitions
 //! (`cargo check --target x86_64-pc-windows-gnu`), but **have not been run on a Windows machine
 //! yet** – see the README for the list of things to verify there.
 
 pub mod bss;
-pub mod dnsevt;
 pub mod netinfo;
 pub mod notes;
 pub mod notif;
@@ -22,8 +20,6 @@ mod backend;
 pub mod elevate;
 #[cfg(windows)]
 pub mod estats;
-#[cfg(windows)]
-pub mod evt;
 #[cfg(windows)]
 pub mod iphlp;
 #[cfg(windows)]

@@ -6,7 +6,6 @@
 # Dependencies of the package:
 #   - libraries the binary is linked against: dpkg-shlibdeps (package names and minimal versions, e.g. libc6 (>= 2.34))
 #   - libraries the binary loads itself (X11, Wayland, OpenGL): packaging/runtime-libs.tsv
-#   - Recommends: what the optional "Enable DNS measurement" button needs (pkexec, setcap)
 # --verify installs the finished package with apt (needs root or sudo) and checks that every library can be found.
 #
 # Needs: dpkg-deb, dpkg-shlibdeps (package dpkg-dev), gzip, xz. No fakeroot: dpkg-deb --root-owner-group.
@@ -86,19 +85,14 @@ size_kb=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
   printf 'Maintainer: %s\n' "$maintainer"
   printf 'Installed-Size: %s\n' "$size_kb"
   printf 'Depends: %s\n' "$depends"
-  printf 'Recommends: pkexec | policykit-1, libcap2-bin\n'
   printf 'Suggests: network-manager\n'
   printf 'Section: net\n'
   printf 'Priority: optional\n'
   [[ -z ${HOMEPAGE:-} ]] || printf 'Homepage: %s\n' "$HOMEPAGE"
   printf 'Description: Wi-Fi roaming and connection diagnostics\n'
   printf ' Shows what a Wi-Fi client really experiences: access point changes (roaming),\n'
-  printf ' signal and rate, DHCP, proxy, DNS timing, 802.11k/v/r support and what the\n'
+  printf ' signal and rate, DHCP, proxy, DNS checks, 802.11k/v/r support and what the\n'
   printf ' connection check found after every roam. Inspired by NetHawk.\n'
-  printf ' .\n'
-  printf ' Recommended: pkexec and libcap2-bin, for the one-time "Enable DNS measurement"\n'
-  printf ' button (it gives the program file the capability cap_net_raw). That setting\n'
-  printf ' belongs to the file and has to be repeated after an update of the package.\n'
 } > "$root/DEBIAN/control"
 chmod 644 "$root/DEBIAN/control"
 touch -h -d "@$epoch" "$root/DEBIAN" "$root/DEBIAN/"*

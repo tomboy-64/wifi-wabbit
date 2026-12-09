@@ -41,18 +41,17 @@ pub struct Settings {
     pub adapter_id: Option<String>,
     pub poll_ms: u64,
     pub recording: bool,
-    /// Active check after every AP change and after every (re)connect, including
-    /// the first connection at program start (NetHawk: "post-roaming HTTP check").
+    /// The HTTP check is one of the checks the online check runs (automatically after every
+    /// AP change and every (re)connect, including the first connection at program start
+    /// (NetHawk: "post-roaming HTTP check"), and on "Check").
     pub probe_enabled: bool,
     pub probe_url: String,
-    /// Trigger a one-off check (UI sets, worker clears).
-    pub probe_now: bool,
-    /// Domain of the active DNS check (`dns_probe`); it runs with every automatic online check.
+    /// The DNS check (`dns_probe`) is the other one; both run together as one run.
+    pub dns_enabled: bool,
+    /// Domain of the active DNS check.
     pub dns_domain: String,
-    /// Trigger a one-off DNS check (UI sets, worker clears).
-    pub dns_now: bool,
-    /// Carry out the offered one-time setup (UI sets, worker clears).
-    pub setup_now: bool,
+    /// Run the selected checks now (UI sets, worker clears).
+    pub check_now: bool,
 }
 
 impl Default for Settings {
@@ -63,10 +62,9 @@ impl Default for Settings {
             recording: false,
             probe_enabled: true,
             probe_url: "http://connectivitycheck.gstatic.com/generate_204".into(),
-            probe_now: false,
+            dns_enabled: true,
             dns_domain: dns_probe::DEFAULT_DOMAIN.into(),
-            dns_now: false,
-            setup_now: false,
+            check_now: false,
         }
     }
 }
@@ -164,6 +162,8 @@ pub fn merge_own_aps(
 #[derive(Clone, Debug)]
 pub struct ProbeRecord {
     pub id: u64,
+    /// The run it belongs to: checks started together share it (see [`check_runs`]).
+    pub run: u64,
     pub ts: TimestampMs,
     pub url: String,
     pub bssid: Bssid,
@@ -188,6 +188,8 @@ pub enum DnsCheckState {
 #[derive(Clone, Debug)]
 pub struct DnsCheckRecord {
     pub id: u64,
+    /// The run it belongs to: checks started together share it (see [`check_runs`]).
+    pub run: u64,
     pub ts: TimestampMs,
     pub bssid: Bssid,
     pub trigger: ProbeTrigger,
@@ -195,22 +197,55 @@ pub struct DnsCheckRecord {
     pub state: DnsCheckState,
 }
 
+/// One row of the online-check table: the checks that were started together.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckRun<'a> {
+    pub run: u64,
+    /// When the run started (the earlier of its checks).
+    pub ts: TimestampMs,
+    pub bssid: Bssid,
+    pub trigger: ProbeTrigger,
+    /// `None` = that check was not part of the run (switched off).
+    pub http: Option<&'a ProbeRecord>,
+    pub dns: Option<&'a DnsCheckRecord>,
+}
+
+/// The HTTP and DNS checks grouped by run, newest first.
+pub fn check_runs(st: &UiState) -> Vec<CheckRun<'_>> {
+    let mut runs: Vec<CheckRun<'_>> = Vec::new();
+    let mut at: HashMap<u64, usize> = HashMap::new();
+    let mut slot = |run: u64, ts, bssid, trigger, runs: &mut Vec<CheckRun<'_>>| -> usize {
+        *at.entry(run).or_insert_with(|| {
+            runs.push(CheckRun {
+                run,
+                ts,
+                bssid,
+                trigger,
+                http: None,
+                dns: None,
+            });
+            runs.len() - 1
+        })
+    };
+    for p in &st.probes {
+        let i = slot(p.run, p.ts, p.bssid, p.trigger, &mut runs);
+        runs[i].http = Some(p);
+        runs[i].ts = runs[i].ts.min(p.ts);
+    }
+    for d in &st.dns_checks {
+        let i = slot(d.run, d.ts, d.bssid, d.trigger, &mut runs);
+        runs[i].dns = Some(d);
+        runs[i].ts = runs[i].ts.min(d.ts);
+    }
+    runs.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.run.cmp(&a.run)));
+    runs
+}
+
 #[derive(Clone, Debug)]
 pub struct LogLine {
     pub ts: TimestampMs,
     pub level: LogLevel,
     pub text: String,
-}
-
-/// Result of the last click on a setup offer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum SetupStatus {
-    #[default]
-    Idle,
-    /// Waiting for the system (e.g. the person typing a password).
-    Running,
-    Done(String),
-    Failed(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -235,14 +270,10 @@ pub struct UiState {
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
+    /// The active HTTP checks, oldest first (separate axis, own CSV `active_probes_*.csv`).
     pub probes: VecDeque<ProbeRecord>,
-    /// Name resolution time of the last online check (timestamp, ms) – a fallback
-    /// where passive DNS timing is not available.
-    pub dns_probe: Option<(TimestampMs, u32)>,
     /// The active DNS checks, oldest first (separate axis, own CSV `active_dns_*.csv`).
     pub dns_checks: VecDeque<DnsCheckRecord>,
-    /// Progress of the one-time setup the UI offered (see `PerformanceSample::dns_setup`).
-    pub setup: SetupStatus,
     pub csv_files: Vec<PathBuf>,
     pub csv_error: Option<String>,
 }
@@ -466,7 +497,6 @@ impl Worker {
             self.correlator = Correlator::new(CorrelatorConfig::default());
             let mut st = lock(&self.state);
             st.own_aps.clear();
-            st.dns_probe = None;
             st.visits.clear();
             st.rssi_history.clear();
             st.anomalies.clear();
@@ -521,7 +551,6 @@ impl Worker {
             .sample(iface)
             .unwrap_or_else(|e| PerformanceSample {
                 tcp_note: Some(e.to_string()),
-                dns_note: Some(e.to_string()),
                 ..Default::default()
             });
 
@@ -633,25 +662,11 @@ impl Worker {
         //     connection – not only after roams.
         self.connect_check(iface, cfg, conn.as_ref());
 
-        // 6a) One-time setup the person asked for (may wait for an authentication dialog)
-        if cfg.setup_now {
-            lock(&self.settings).setup_now = false;
-            self.spawn_setup();
-        }
-
-        // 6) Manual check
-        if cfg.probe_now {
-            lock(&self.settings).probe_now = false;
+        // 6) Manual run of the selected checks
+        if cfg.check_now {
+            lock(&self.settings).check_now = false;
             if let Some(c) = &conn {
-                self.spawn_probe(iface, &cfg.probe_url, c.bssid, ProbeTrigger::Manual);
-            }
-        }
-
-        // 6b) Manual DNS check
-        if cfg.dns_now {
-            lock(&self.settings).dns_now = false;
-            if let Some(c) = &conn {
-                self.spawn_dns_check(iface, &cfg.dns_domain, c.bssid, ProbeTrigger::Manual);
+                self.start_checks(iface, cfg, c.bssid, ProbeTrigger::Manual);
             }
         }
 
@@ -767,12 +782,13 @@ impl Worker {
                 let ssid = conn.map(|c| c.ssid.clone()).unwrap_or_default();
 
                 let mut probe = ProbeState::Off;
-                if cfg.probe_enabled {
-                    let id = self.spawn_probe(iface, &cfg.probe_url, to, ProbeTrigger::PostRoam);
-                    self.spawn_dns_check(iface, &cfg.dns_domain, to, ProbeTrigger::PostRoam);
+                if cfg.probe_enabled || cfg.dns_enabled {
+                    let id = self.start_checks(iface, cfg, to, ProbeTrigger::PostRoam);
                     self.last_auto_probe = Some(Instant::now());
-                    roam.probe_id = Some(id);
-                    probe = ProbeState::Pending;
+                    if let Some(id) = id {
+                        roam.probe_id = Some(id);
+                        probe = ProbeState::Pending;
+                    }
                 }
 
                 self.rec(
@@ -886,7 +902,7 @@ impl Worker {
         let Some((since, trigger)) = self.connect_pending else {
             return;
         };
-        if !cfg.probe_enabled {
+        if !cfg.probe_enabled && !cfg.dns_enabled {
             self.connect_pending = None;
             return;
         }
@@ -898,15 +914,15 @@ impl Worker {
             {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
-                let id = self.spawn_probe(iface, &cfg.probe_url, c.bssid, trigger);
-                self.spawn_dns_check(iface, &cfg.dns_domain, c.bssid, trigger);
-                let mut st = lock(&self.state);
-                if let Some(v) = st.visits.last_mut()
-                    && v.bssid == c.bssid
-                    && v.probe == ProbeState::Off
-                {
-                    v.probe = ProbeState::Pending;
-                    v.probe_id = Some(id);
+                if let Some(id) = self.start_checks(iface, cfg, c.bssid, trigger) {
+                    let mut st = lock(&self.state);
+                    if let Some(v) = st.visits.last_mut()
+                        && v.bssid == c.bssid
+                        && v.probe == ProbeState::Off
+                    {
+                        v.probe = ProbeState::Pending;
+                        v.probe_id = Some(id);
+                    }
                 }
             }
             None if waited >= CONNECT_PROBE_MAX_WAIT => self.connect_pending = None, // gone again
@@ -927,69 +943,42 @@ impl Worker {
         self.connect_pending = Some((Instant::now(), trigger));
     }
 
-    /// Runs `PerformanceSource::run_setup` on its own thread; one at a time.
-    fn spawn_setup(&self) {
-        {
-            let mut st = lock(&self.state);
-            if st.setup == SetupStatus::Running {
-                return;
-            }
-            st.setup = SetupStatus::Running;
+    /// Starts the selected checks (HTTP, DNS) together as **one run**, so the online-check pane
+    /// can show what ran in parallel. Returns the id of the HTTP check if one was started.
+    fn start_checks(
+        &self,
+        iface: &str,
+        cfg: &Settings,
+        bssid: Bssid,
+        trigger: ProbeTrigger,
+    ) -> Option<u64> {
+        let run = self.probe_seq.fetch_add(1, Ordering::Relaxed);
+        let http = cfg
+            .probe_enabled
+            .then(|| self.spawn_probe(run, iface, &cfg.probe_url, bssid, trigger));
+        if cfg.dns_enabled {
+            self.spawn_dns_check(run, iface, &cfg.dns_domain, bssid, trigger);
         }
-        self.log(
-            LogLevel::Info,
-            "Setup requested – waiting for the system's authentication",
-        );
-        let (perf, state, waker) = (
-            self.src.performance.clone(),
-            self.state.clone(),
-            self.waker.clone(),
-        );
-        thread::spawn(move || {
-            let result = perf.run_setup();
-            let (level, text, status) = match result {
-                Ok(msg) => (
-                    LogLevel::Info,
-                    format!("Setup done: {msg}"),
-                    SetupStatus::Done(msg),
-                ),
-                Err(e) => (
-                    LogLevel::Warn,
-                    format!("Setup failed: {e}"),
-                    SetupStatus::Failed(e),
-                ),
-            };
-            {
-                let mut st = lock(&state);
-                push_capped(
-                    &mut st.log,
-                    LogLine {
-                        ts: now_ms(),
-                        level,
-                        text,
-                    },
-                    MAX_LOG,
-                );
-                st.setup = status;
-            }
-            waker();
-        });
+        http
     }
 
     /// The active DNS check on its own thread: it asks the DNS servers the adapter got
     /// (as shown in the network details), so it neither waits for nor delays the HTTP check.
-    fn spawn_dns_check(&self, iface: &str, domain: &str, bssid: Bssid, trigger: ProbeTrigger) {
+    fn spawn_dns_check(
+        &self,
+        run: u64,
+        iface: &str,
+        domain: &str,
+        bssid: Bssid,
+        trigger: ProbeTrigger,
+    ) {
         let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
         let ts = now_ms();
-        let servers: Vec<std::net::IpAddr> = lock(&self.state)
-            .details
-            .as_ref()
-            .map(|d| d.dns.clone())
-            .unwrap_or_default();
         push_capped(
             &mut lock(&self.state).dns_checks,
             DnsCheckRecord {
                 id,
+                run,
                 ts,
                 bssid,
                 trigger,
@@ -998,14 +987,29 @@ impl Worker {
             },
             MAX_LIST,
         );
-        let (probe, state, sink, waker) = (
+        let (probe, connection, state, sink, waker) = (
             self.src.probe.clone(),
+            self.src.connection.clone(),
             self.state.clone(),
             self.sink.clone(),
             self.waker.clone(),
         );
         let (iface, domain) = (iface.to_string(), domain.to_string());
         thread::spawn(move || {
+            // Read the servers fresh: right after a connect the periodic network details can
+            // still describe the previous network (they are refreshed every few seconds).
+            let servers: Vec<std::net::IpAddr> = match connection.details(&iface) {
+                Ok(d) => {
+                    let s = d.dns.clone();
+                    lock(&state).details = Some(d);
+                    s
+                }
+                Err(_) => lock(&state)
+                    .details
+                    .as_ref()
+                    .map(|d| d.dns.clone())
+                    .unwrap_or_default(),
+            };
             let check = probe.dns_check(&iface, &servers, &domain);
             {
                 let mut st = lock(&state);
@@ -1060,13 +1064,21 @@ impl Worker {
         });
     }
 
-    fn spawn_probe(&self, iface: &str, url: &str, bssid: Bssid, trigger: ProbeTrigger) -> u64 {
+    fn spawn_probe(
+        &self,
+        run: u64,
+        iface: &str,
+        url: &str,
+        bssid: Bssid,
+        trigger: ProbeTrigger,
+    ) -> u64 {
         let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
         let ts = now_ms();
         push_capped(
             &mut lock(&self.state).probes,
             ProbeRecord {
                 id,
+                run,
                 ts,
                 url: url.into(),
                 bssid,
@@ -1093,9 +1105,6 @@ impl Worker {
                 }
                 if let Some(v) = st.visits.iter_mut().rev().find(|v| v.probe_id == Some(id)) {
                     v.probe = ProbeState::Done(outcome.clone());
-                }
-                if let Some(ms) = report.dns_ms {
-                    st.dns_probe = Some((now_ms(), ms));
                 }
                 let level = if outcome.is_ok() {
                     LogLevel::Info
@@ -1128,6 +1137,7 @@ impl Worker {
                         url,
                         outcome.code().into(),
                         outcome.label(),
+                        opt(report.dns_ms),
                     ],
                 );
             }
@@ -1253,6 +1263,48 @@ mod tests {
         );
         m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS + 1);
         assert!(m.seen(1).is_none());
+    }
+
+    #[test]
+    fn checks_started_together_share_a_row_and_the_newest_run_comes_first() {
+        let b = Bssid([0, 0, 0, 0, 0, 1]);
+        let http = |id, run, ts| ProbeRecord {
+            id,
+            run,
+            ts,
+            url: "http://x".into(),
+            bssid: b,
+            trigger: ProbeTrigger::Start,
+            state: ProbeState::Pending,
+        };
+        let dns = |id, run, ts| DnsCheckRecord {
+            id,
+            run,
+            ts,
+            bssid: b,
+            trigger: ProbeTrigger::Start,
+            domain: "example.org".into(),
+            state: DnsCheckState::Pending,
+        };
+        let mut st = UiState::default();
+        // run 1: both; run 4: only DNS (HTTP switched off); run 6: only HTTP
+        st.probes.push_back(http(2, 1, 1_000));
+        st.dns_checks.push_back(dns(3, 1, 1_005));
+        st.dns_checks.push_back(dns(5, 4, 2_000));
+        st.probes.push_back(http(7, 6, 3_000));
+        let runs = check_runs(&st);
+        let shape: Vec<_> = runs
+            .iter()
+            .map(|r| (r.run, r.http.is_some(), r.dns.is_some(), r.ts))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (6, true, false, 3_000),
+                (4, false, true, 2_000),
+                (1, true, true, 1_000)
+            ]
+        );
     }
 
     #[test]

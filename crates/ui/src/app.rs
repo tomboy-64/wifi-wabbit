@@ -258,10 +258,7 @@ impl WabbitApp {
         }
         match c {
             Card::Timeline => panels::timeline(ui, st),
-            Card::Connection => {
-                let settings = self.settings();
-                panels::connection(ui, st, &settings);
-            }
+            Card::Connection => panels::connection(ui, st),
             Card::Profile => panels::network_details(ui, st),
             Card::Findings => panels::findings(ui, st),
             Card::OwnAps => panels::own_ssid_aps(ui, st),

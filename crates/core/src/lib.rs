@@ -5,7 +5,6 @@ pub mod dns_probe;
 pub mod events;
 pub mod http_probe;
 pub mod ie_parser;
-pub mod lifecycle;
 pub mod models;
 pub mod monitor;
 pub mod sink;

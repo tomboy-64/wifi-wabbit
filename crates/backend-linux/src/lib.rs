@@ -15,16 +15,13 @@
 //!   [`dhcp`]. A tooltip lists what each source said.
 //! * **Proxy**: environment, GNOME and KDE settings, see [`proxy`].
 //! * **TCP RTT/retransmits**: kernel `tcp_info` via sock_diag ([`sockdiag`]), no
-//!   privileges needed. **DNS latency**: passive, from the DNS packets on the wire
-//!   ([`dnsmon`]); needs `CAP_NET_RAW` and says so in its tooltip where that is missing.
+//!   privileges needed.
 //!
 //! Verification note: this backend was developed without Wi-Fi hardware.
 //! Byte parsers, state machine and socket plumbing (against `nlctrl`) are
 //! tested; a run against real nl80211 drivers is still pending.
 
-pub mod caps;
 pub mod dhcp;
-pub mod dnsmon;
 pub mod exec;
 pub mod netlink;
 pub mod nl80211;
@@ -32,7 +29,6 @@ pub mod perf;
 pub mod probe;
 pub mod proxy;
 pub mod rtnl;
-pub mod setup;
 pub mod sockdiag;
 pub mod sysnet;
 
@@ -420,35 +416,6 @@ fn event_loop(
     }
 }
 
-/// What [`early_init`] found and did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EarlyInit {
-    /// The DNS packet socket is open and waiting (passive DNS timing will work).
-    pub dns_listener: bool,
-    /// `CAP_NET_RAW` was present and has been dropped again.
-    pub net_raw_dropped: bool,
-}
-
-/// **Call this first thing in `main`, before any thread exists.**
-///
-/// If the program was started with `CAP_NET_RAW` (file capability, see `setup`), it opens the
-/// DNS packet socket now – the only step that needs the capability – and then drops the
-/// capability, so the GUI and every thread it starts run without it. Capabilities are per
-/// thread and inherited by threads started later, hence "before any thread exists".
-///
-/// Without the capability this only records that the socket could not be opened. On kernels
-/// before 5.7 the capability is kept, because `SO_BINDTODEVICE` (online check) needs it there.
-pub fn early_init() -> EarlyInit {
-    let had = caps::effective(caps::CAP_NET_RAW).unwrap_or(false);
-    let dns_listener = dnsmon::early_open().is_ok();
-    let net_raw_dropped =
-        had && caps::kernel_at_least(5, 7) && caps::drop_cap(caps::CAP_NET_RAW).is_ok();
-    EarlyInit {
-        dns_listener,
-        net_raw_dropped,
-    }
-}
-
 /// Ready-wired sources for the `Monitor`.
 pub fn sources() -> Sources {
     let nl = Arc::new(Nl80211::new());
@@ -492,8 +459,8 @@ mod tests {
         assert!(!s.simulated);
         // Real kernel data, never invented: loopback answers (with notes), a bad name is an error.
         let p = s.performance.sample("lo").unwrap();
-        assert!(p.tcp_note.is_some() && p.dns_note.is_some(), "{p:?}");
-        assert_ne!(p.dns_note.as_deref(), Some("Simulated values."));
+        assert!(p.tcp_note.is_some(), "{p:?}");
+        assert_ne!(p.tcp_note.as_deref(), Some("Simulated values."));
         assert!(matches!(
             s.performance.sample("../etc"),
             Err(BackendError::Io(_))
