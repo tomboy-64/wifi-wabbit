@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks that need no compiler (CI job "sanity", on every push; works locally as well):
+# Checks that need no compiler (CI job "sanity", when a release tag is pushed; works locally as well):
 #   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
 #                              consistency of the Linux packaging files, format of the Android metadata, icon files
 #   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version

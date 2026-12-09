@@ -1,35 +1,20 @@
 name: CI
 
-# What the list of runs shows as the title: a push keeps its commit message and a pull request its title
-# (what GitHub shows without a run-name); a manual run says on which branch or tag it was started.
-# Only the github and inputs contexts exist here, so the version itself cannot be part of it.
-run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && format('Manual run on {0} {1}', github.ref_type, github.ref_name)
-  || github.event.head_commit.message || github.event.pull_request.title || github.workflow }}
-
-# Plain push to a branch:   sanity only (checks that need no compiler - seconds)
-# Pull request, push to the default branch, tag v*, manual run:   all stages, one after the other
+# Runs only when a release tag vA.B.C is pushed (v0.8.8 - not a branch, a pull request, a manual start or v0.8.8-rc1).
+# All stages one after the other; the release is made only when every job before it is green.
 #
 #  1            2 (parallel)        3 (parallel, after ALL of 2)      4 (parallel, after ALL of 3)       5
-#  sanity ───►  test-linux          build-linux                       installer-windows                  all-green
-#               test-windows        build-windows                     package-deb                        release (tags v*,
-#               test-android        build-android                     package-arch                       after ALL of 4)
+#  sanity ───►  test-linux          build-linux                       installer-windows                  release
+#               test-windows        build-windows                     package-deb                        (after ALL of 4)
+#               test-android        build-android                     package-arch
 #
 # Each stage starts only when the one before is completely green; inside a stage the jobs run side by side,
 # each on its own runner. So a red check never costs the expensive stages, and the installer and the
 # packages are only made when every binary was built, and the release only when all of them exist.
 
 on:
-  push:                       # every branch and every release tag (what runs is decided in "sanity")
-    branches: ["**"]
-    tags: ["v*"]
-  pull_request:               # the full pipeline for a pull request
-  workflow_dispatch:          # the full pipeline on demand
-
-# A newer push to the same branch/PR cancels the older run; tag runs are never cancelled.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
@@ -52,29 +37,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.sanity.outputs.version }}
-      heavy: ${{ steps.stage.outputs.heavy }}
     steps:
-      # The only place that decides whether the expensive jobs run (they test needs.sanity.outputs.heavy).
-      # Nothing in this job compiles: it is a matter of seconds, so it has no need to be split further.
-      - name: Which stages run
-        id: stage
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          heavy=false
-          case "$GITHUB_EVENT_NAME" in
-            pull_request | workflow_dispatch) heavy=true ;;
-            push)
-              if [[ $GITHUB_REF_TYPE == tag || $GITHUB_REF_NAME == "$DEFAULT_BRANCH" ]]; then heavy=true; fi ;;
-            *) ;;
-          esac
-          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
-          if [[ $heavy == true ]]; then
-            echo "Full pipeline: tests, builds and packages ($GITHUB_EVENT_NAME $GITHUB_REF_NAME)." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Sanity checks only. The full pipeline runs for pull requests, the default branch, tags v* and manual runs." | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
@@ -113,7 +76,6 @@ jobs:
   test-linux:
     name: Tests – Linux
     needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -122,7 +84,7 @@ jobs:
         with:
           components: clippy
           cache-key: test-linux
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
       # Core, UI, simulation, Linux backend, desktop app. The Windows/Android backends have their own jobs.
       - name: Clippy
         run: >
@@ -137,7 +99,6 @@ jobs:
   test-windows:
     name: Tests – Windows
     needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -149,7 +110,7 @@ jobs:
         with:
           components: clippy
           cache-key: test-windows
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
       # Only the Windows backend (+ core) is built here. It is the one place where the
       # cfg(windows) FFI code is compiled and run natively; the UI is tested on Linux.
       - name: Clippy
@@ -160,7 +121,6 @@ jobs:
   test-android:
     name: Tests – Android
     needs: sanity
-    if: needs.sanity.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -170,7 +130,7 @@ jobs:
           components: clippy
           targets: aarch64-linux-android
           cache-key: test-android
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
       # The JNI/NDK code only exists for the Android target: lint it there. No NDK needed, nothing is linked.
       - name: Clippy (target aarch64-linux-android)
         run: cargo clippy --locked -p wifi-wabbit-backend-android -p wifi-wabbit-android --target aarch64-linux-android --all-targets -- -D warnings
@@ -190,7 +150,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-linux
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
       - name: Build
         run: cargo build --release --locked -p wifi-wabbit
       # The program loads X11/Wayland/OpenGL itself; the package dependencies are listed in
@@ -228,7 +188,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-windows
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
       - name: Build
         run: |
           cargo build --release --locked -p wifi-wabbit 2>&1 | tee build.log
@@ -271,7 +231,7 @@ jobs:
         with:
           targets: aarch64-linux-android
           cache-key: build-android
-          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+          save-cache: "true"
 
       - name: cargo-apk2 (cached)
         id: apk2
@@ -499,38 +459,9 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  # ── 5. Gate for branch protection: one name that stands for "everything is green" ──
-  all-green:
-    name: All green
-    if: always()
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch]
-    runs-on: ubuntu-latest
-    steps:
-      # A plain push runs sanity only, so "skipped" is the correct result of everything else there; when the
-      # full pipeline was due (heavy), a skipped job means a broken chain and counts as a failure as well.
-      - name: Check results
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          SANITY: ${{ needs.sanity.result }}
-          HEAVY: ${{ needs.sanity.outputs.heavy }}
-          VERSION: ${{ needs.sanity.outputs.version }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          echo "sanity: $SANITY, full pipeline: ${HEAVY:-n/a}, results: $RESULTS"
-          # The release job is skipped on everything but a tag v*; say so in the summary instead of leaving the question open.
-          if [[ $HEAVY == true && ! ( $REF_TYPE == tag && $REF_NAME == v* ) ]]; then
-            echo "**No release from this run:** it ran on $REF_TYPE \`$REF_NAME\`. A release is made only by a pushed tag \`v${VERSION:-X.Y.Z}\` (the tag has to match the version in Cargo.toml)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          [[ $SANITY == success ]] || exit 1
-          [[ $RESULTS =~ (failure|cancelled) ]] && exit 1
-          [[ $HEAVY == true && $RESULTS =~ skipped ]] && exit 1
-          exit 0
-
-  # ── 6. Tags v*: publish the files of all builds and packages ──
+  # ── 5. Publish the files of all builds and packages as a release ──
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch]
     runs-on: ubuntu-latest
     timeout-minutes: 10

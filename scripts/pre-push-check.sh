@@ -52,7 +52,7 @@ if (( ! manual )); then
     fi
   done
   (( pushed )) || exit 0
-  (( head_pushed )) || { say "HEAD is not part of this push - nothing checked here (CI runs the same checks)"; exit 0; }
+  (( head_pushed )) || { say "HEAD is not part of this push - nothing checked here (CI runs the same checks for the release tag)"; exit 0; }
 fi
 
 # ---- 1. clean tree

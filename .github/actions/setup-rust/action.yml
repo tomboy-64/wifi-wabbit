@@ -12,7 +12,7 @@ inputs:
     description: Cache name per job; empty = no cache
     default: ""
   save-cache:
-    description: '"true" writes the cache after the job (default branch only, see ci.yml)'
+    description: '"true" writes the cache after the job (a later run of the same tag name finds it again)'
     default: "false"
 
 runs:
