@@ -20,8 +20,7 @@ run-name: >-
 # packages are only made when every binary was built, and the release only when all of them exist.
 
 on:
-  push:                       # every branch and every release tag (what runs is decided in "sanity")
-    branches: ["**"]
+  push:
     tags: ["v*"]
   pull_request:               # the full pipeline for a pull request
   workflow_dispatch:          # the full pipeline on demand
@@ -559,7 +558,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.sanity.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
