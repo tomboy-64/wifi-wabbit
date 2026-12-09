@@ -31,7 +31,10 @@ pub fn clean_ssid(raw: &str) -> Option<String> {
     if t.is_empty() || t == "<unknown ssid>" {
         return None;
     }
-    let inner = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(t);
+    let inner = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(t);
     (!inner.is_empty()).then(|| inner.to_string())
 }
 
@@ -90,7 +93,9 @@ pub fn age_ms(timestamp_us: i64, now_us: i64) -> Option<u32> {
         return None;
     }
     let d = now_us - timestamp_us;
-    (0..=3_600_000_000).contains(&d).then_some((d / 1000) as u32)
+    (0..=3_600_000_000)
+        .contains(&d)
+        .then_some((d / 1000) as u32)
 }
 
 #[cfg(test)]
@@ -99,13 +104,20 @@ mod tests {
 
     #[test]
     fn bssid_parsing() {
-        assert_eq!(parse_bssid("00:1a:2B:3c:4d:5e"), Some(Bssid([0, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e])));
+        assert_eq!(
+            parse_bssid("00:1a:2B:3c:4d:5e"),
+            Some(Bssid([0, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e]))
+        );
         assert_eq!(parse_bssid("00:1a:2b:3c:4d"), None);
         assert_eq!(parse_bssid("00:1a:2b:3c:4d:5e:6f"), None);
         assert_eq!(parse_bssid("0:1a:2b:3c:4d:5e"), None);
         assert_eq!(parse_bssid("zz:1a:2b:3c:4d:5e"), None);
-        assert!(is_placeholder_bssid(&parse_bssid("02:00:00:00:00:00").unwrap()));
-        assert!(!is_placeholder_bssid(&parse_bssid("02:00:00:00:00:01").unwrap()));
+        assert!(is_placeholder_bssid(
+            &parse_bssid("02:00:00:00:00:00").unwrap()
+        ));
+        assert!(!is_placeholder_bssid(
+            &parse_bssid("02:00:00:00:00:01").unwrap()
+        ));
     }
 
     #[test]
@@ -114,8 +126,15 @@ mod tests {
         assert_eq!(clean_ssid("<unknown ssid>"), None);
         assert_eq!(clean_ssid("\"\""), None);
         assert_eq!(clean_ssid(""), None);
-        assert_eq!(clean_ssid("4f6666696365").as_deref(), Some("4f6666696365"), "unquoted (hex) names stay as they are");
-        assert_eq!(clean_ssid("\"a \"quoted\" name\"").as_deref(), Some("a \"quoted\" name"));
+        assert_eq!(
+            clean_ssid("4f6666696365").as_deref(),
+            Some("4f6666696365"),
+            "unquoted (hex) names stay as they are"
+        );
+        assert_eq!(
+            clean_ssid("\"a \"quoted\" name\"").as_deref(),
+            Some("a \"quoted\" name")
+        );
     }
 
     #[test]
@@ -128,7 +147,15 @@ mod tests {
 
     #[test]
     fn signal_scale_and_validity() {
-        assert_eq!((signal_pct(-100), signal_pct(-75), signal_pct(-50), signal_pct(-30)), (0, 50, 100, 100));
+        assert_eq!(
+            (
+                signal_pct(-100),
+                signal_pct(-75),
+                signal_pct(-50),
+                signal_pct(-30)
+            ),
+            (0, 50, 100, 100)
+        );
         assert_eq!(valid_rssi(-127), None);
         assert_eq!(valid_rssi(0), None);
         assert_eq!(valid_rssi(-61), Some(-61));
@@ -143,13 +170,19 @@ mod tests {
         assert_eq!(ipv4_from_le_int(v), Some(Ipv4Addr::new(192, 168, 1, 1)));
         assert_eq!(ipv4_from_le_int(0), None);
         // top bit set (octet ≥ 128) comes through as a negative int
-        assert_eq!(ipv4_from_le_int(i32::from_le_bytes([10, 0, 0, 200])), Some(Ipv4Addr::new(10, 0, 0, 200)));
+        assert_eq!(
+            ipv4_from_le_int(i32::from_le_bytes([10, 0, 0, 200])),
+            Some(Ipv4Addr::new(10, 0, 0, 200))
+        );
     }
 
     #[test]
     fn addresses_and_masks() {
         assert_eq!(parse_ip("fe80::1%wlan0"), Some("fe80::1".parse().unwrap()));
-        assert_eq!(parse_ip("192.168.0.7"), Some("192.168.0.7".parse().unwrap()));
+        assert_eq!(
+            parse_ip("192.168.0.7"),
+            Some("192.168.0.7".parse().unwrap())
+        );
         assert_eq!(parse_ip("nonsense"), None);
         assert_eq!(prefix_to_mask(24), Some(Ipv4Addr::new(255, 255, 255, 0)));
         assert_eq!(prefix_to_mask(0), Some(Ipv4Addr::UNSPECIFIED));

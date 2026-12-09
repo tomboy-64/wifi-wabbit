@@ -164,22 +164,103 @@ impl SimBackend {
     pub fn new(profile: Profile) -> Self {
         let corp = Some("Corp-WiFi");
         let mut aps = vec![
-            ap(0x01, corp, 36, 5180, WifiStandard::Wifi6, -52, (true, true, true)),
-            ap(0x02, corp, 100, 5500, WifiStandard::Wifi6, -61, (true, true, true)),
+            ap(
+                0x01,
+                corp,
+                36,
+                5180,
+                WifiStandard::Wifi6,
+                -52,
+                (true, true, true),
+            ),
+            ap(
+                0x02,
+                corp,
+                100,
+                5500,
+                WifiStandard::Wifi6,
+                -61,
+                (true, true, true),
+            ),
             // Misconfigured: good signal strength, but no gateway/VLAN, no 11r
-            ap(0x03, corp, 6, 2437, WifiStandard::Wifi4, -57, (true, true, false)),
-            ap(0x04, corp, 37, 6135, WifiStandard::Wifi7, -66, (true, true, true)),
+            ap(
+                0x03,
+                corp,
+                6,
+                2437,
+                WifiStandard::Wifi4,
+                -57,
+                (true, true, false),
+            ),
+            ap(
+                0x04,
+                corp,
+                37,
+                6135,
+                WifiStandard::Wifi7,
+                -66,
+                (true, true, true),
+            ),
         ];
         aps[2].black_hole = true;
         let home_count = aps.len();
 
-        let mut n = |last, ssid, ch, f, std, rssi, kvr| aps.push(ap(last, ssid, ch, f, std, rssi, kvr));
-        n(0x10, Some("Corp-Guest"), 36, 5180, WifiStandard::Wifi6, -63, (true, true, false));
-        n(0x11, Some("Neighbor-5G"), 44, 5220, WifiStandard::Wifi5, -71, (true, false, false));
-        n(0x12, Some("Guest-Cafe"), 1, 2412, WifiStandard::Wifi4, -74, (false, true, false));
-        n(0x13, None, 6, 2437, WifiStandard::Wifi4, -79, (false, false, false));
-        n(0x14, Some("IoT-Net"), 11, 2462, WifiStandard::Wifi4, -68, (false, false, false));
-        n(0x15, Some("Lab-6E"), 69, 6295, WifiStandard::Wifi6, -77, (true, true, true));
+        let mut n =
+            |last, ssid, ch, f, std, rssi, kvr| aps.push(ap(last, ssid, ch, f, std, rssi, kvr));
+        n(
+            0x10,
+            Some("Corp-Guest"),
+            36,
+            5180,
+            WifiStandard::Wifi6,
+            -63,
+            (true, true, false),
+        );
+        n(
+            0x11,
+            Some("Neighbor-5G"),
+            44,
+            5220,
+            WifiStandard::Wifi5,
+            -71,
+            (true, false, false),
+        );
+        n(
+            0x12,
+            Some("Guest-Cafe"),
+            1,
+            2412,
+            WifiStandard::Wifi4,
+            -74,
+            (false, true, false),
+        );
+        n(
+            0x13,
+            None,
+            6,
+            2437,
+            WifiStandard::Wifi4,
+            -79,
+            (false, false, false),
+        );
+        n(
+            0x14,
+            Some("IoT-Net"),
+            11,
+            2462,
+            WifiStandard::Wifi4,
+            -68,
+            (false, false, false),
+        );
+        n(
+            0x15,
+            Some("Lab-6E"),
+            69,
+            6295,
+            WifiStandard::Wifi6,
+            -77,
+            (true, true, true),
+        );
         // Android-typical: some devices deliver no IEs for individual APs
         aps[home_count + 1].android_ies_empty = true;
         aps[home_count + 5].android_ies_empty = true;
@@ -278,7 +359,7 @@ impl Inner {
             thread::sleep(Duration::from_millis(1100));
 
             // 2) Disconnect/reconnect (every 4th cycle) or normal roam
-            if cycle % 4 == 0 {
+            if cycle.is_multiple_of(4) {
                 let (from, code) = {
                     let mut w = self.w();
                     w.connected = false;
@@ -288,7 +369,10 @@ impl Inner {
                     (w.cur, c)
                 };
                 let desktop = self.profile == Profile::Desktop;
-                let reason = desktop.then_some(ReasonCode { domain: ReasonDomain::Ieee80211, value: code });
+                let reason = desktop.then_some(ReasonCode {
+                    domain: ReasonDomain::Ieee80211,
+                    value: code,
+                });
                 if tx
                     .send(DiagEvent::Disconnect {
                         ts: now_ms(),
@@ -311,7 +395,11 @@ impl Inner {
                 };
                 let a = &self.aps[to];
                 if tx
-                    .send(DiagEvent::Connect { ts: now_ms(), bssid: a.bssid, ssid: a.ssid.unwrap_or("").into() })
+                    .send(DiagEvent::Connect {
+                        ts: now_ms(),
+                        bssid: a.bssid,
+                        ssid: a.ssid.unwrap_or("").into(),
+                    })
                     .is_err()
                 {
                     return;
@@ -421,7 +509,9 @@ impl ConnectionMonitor for SimBackend {
             ],
             proxy: Some(None),
             wpad: Some(Some("http://wpad.corp.example/wpad.dat".into())),
-            dhcp_note: Some("Source: simulation.\n• No real lease is read; the values are made up.".into()),
+            dhcp_note: Some(
+                "Source: simulation.\n• No real lease is read; the values are made up.".into(),
+            ),
             proxy_note: Some("Checked:\n• simulation – no real settings are read".into()),
         })
     }
@@ -476,7 +566,9 @@ impl LinkStatsSource for SimBackend {
 impl PerformanceSource for SimBackend {
     fn sample(&self, _iface: &str) -> BResult<PerformanceSample> {
         if self.profile == Profile::AndroidLike {
-            return Err(BackendError::Unsupported("no public access to tcp_info/DNS statistics"));
+            return Err(BackendError::Unsupported(
+                "no public access to tcp_info/DNS statistics",
+            ));
         }
         let mut w = self.w();
         Ok(PerformanceSample {
@@ -505,8 +597,13 @@ impl ActiveProbe for SimBackend {
         thread::sleep(Duration::from_millis(120 + r * 3));
         match r {
             0..=2 => ProbeOutcome::DnsError { duration_ms: 1200 },
-            3..=4 => ProbeOutcome::HttpError { status: 503, rtt_ms: 80 },
-            _ => ProbeOutcome::Ok { rtt_ms: 14 + r as u32 / 2 },
+            3..=4 => ProbeOutcome::HttpError {
+                status: 503,
+                rtt_ms: 80,
+            },
+            _ => ProbeOutcome::Ok {
+                rtt_ms: 14 + r as u32 / 2,
+            },
         }
     }
     fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {

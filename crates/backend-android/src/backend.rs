@@ -59,7 +59,11 @@ impl Default for Android {
 
 impl Android {
     pub fn new() -> Self {
-        let a = Android { cache: Mutex::new(Cache::default()), requests: AtomicU32::new(0), last_request: Mutex::new(None) };
+        let a = Android {
+            cache: Mutex::new(Cache::default()),
+            requests: AtomicU32::new(0),
+            last_request: Mutex::new(None),
+        };
         a.ask_for_permission();
         a
     }
@@ -118,10 +122,14 @@ impl Android {
             && t.elapsed() < SCAN_CACHE
         {
             let aged = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            return Ok(v.iter().cloned().map(|mut a| {
-                a.seen_ms_ago = a.seen_ms_ago.map(|s| s.saturating_add(aged));
-                a
-            }).collect());
+            return Ok(v
+                .iter()
+                .cloned()
+                .map(|mut a| {
+                    a.seen_ms_ago = a.seen_ms_ago.map(|s| s.saturating_add(aged));
+                    a
+                })
+                .collect());
         }
         let v = with_env(|env, act| {
             let sdk = wifi_api::sdk_int(env)?;
@@ -133,15 +141,26 @@ impl Android {
     }
 
     fn hidden_reason(&self) -> String {
-        let (granted, on) = with_env(|env, act| Ok((perm::granted(env, act)?, perm::location_on(env, act)?))).unwrap_or((false, true));
+        let (granted, on) =
+            with_env(|env, act| Ok((perm::granted(env, act)?, perm::location_on(env, act)?)))
+                .unwrap_or((false, true));
         notes::hidden(granted, on)
     }
 }
 
 impl AdapterSource for Android {
     fn list(&self) -> BResult<Vec<AdapterInfo>> {
-        let iface = self.wifi_net().map_err(to_error)?.and_then(|n| n.link.iface).unwrap_or_else(|| "wlan0".into());
-        Ok(vec![AdapterInfo { id: iface, name: "Wi-Fi (Android)".into(), kind: AdapterKind::Internal, mac: notes::MAC_HIDDEN.into() }])
+        let iface = self
+            .wifi_net()
+            .map_err(to_error)?
+            .and_then(|n| n.link.iface)
+            .unwrap_or_else(|| "wlan0".into());
+        Ok(vec![AdapterInfo {
+            id: iface,
+            name: "Wi-Fi (Android)".into(),
+            kind: AdapterKind::Internal,
+            mac: notes::MAC_HIDDEN.into(),
+        }])
     }
 }
 
@@ -154,11 +173,20 @@ impl ConnectionMonitor for Android {
                 Err(BackendError::PermissionDenied(self.hidden_reason()))
             }
             WifiState::Connected(link) => {
-                let ipv4 = self.wifi_net().ok().flatten().and_then(|n| ipv4_list(&n.link).first().copied());
+                let ipv4 = self
+                    .wifi_net()
+                    .ok()
+                    .flatten()
+                    .and_then(|n| ipv4_list(&n.link).first().copied());
                 // Android leaves signal, frequency or standard out on some versions: the scan
                 // entry of the same access point fills in (never a guess).
-                let scan = if link.rssi_dbm.is_none() || link.freq_mhz.is_none() || link.standard.is_none() {
-                    self.scan_list().ok().and_then(|l| l.into_iter().find(|a| a.bssid == link.bssid))
+                let scan = if link.rssi_dbm.is_none()
+                    || link.freq_mhz.is_none()
+                    || link.standard.is_none()
+                {
+                    self.scan_list()
+                        .ok()
+                        .and_then(|l| l.into_iter().find(|a| a.bssid == link.bssid))
                 } else {
                     None
                 };
@@ -198,10 +226,16 @@ impl LinkStatsSource for Android {
     fn read(&self, _iface: &str) -> BResult<LinkStats> {
         let (rx, tx) = with_env(|env, _| wifi_api::read_traffic(env)).map_err(to_error)?;
         if rx.is_none() && tx.is_none() {
-            return Err(BackendError::Unsupported("this device does not count traffic (TrafficStats)"));
+            return Err(BackendError::Unsupported(
+                "this device does not count traffic (TrafficStats)",
+            ));
         }
         // No error counters, retries or beacon loss exist for apps: they stay `None`.
-        Ok(LinkStats { rx_bytes: rx, tx_bytes: tx, ..Default::default() })
+        Ok(LinkStats {
+            rx_bytes: rx,
+            tx_bytes: tx,
+            ..Default::default()
+        })
     }
 }
 
@@ -252,6 +286,10 @@ impl EventSource for Android {
 impl Android {
     /// Like [`Android::new`], without the permission dialog (for the polling thread).
     fn new_quiet() -> Self {
-        Android { cache: Mutex::new(Cache::default()), requests: AtomicU32::new(MAX_REQUESTS), last_request: Mutex::new(None) }
+        Android {
+            cache: Mutex::new(Cache::default()),
+            requests: AtomicU32::new(MAX_REQUESTS),
+            last_request: Mutex::new(None),
+        }
     }
 }

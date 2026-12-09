@@ -14,7 +14,9 @@ use windows_sys::Win32::Networking::WinSock::SOCKET_ADDRESS;
 
 use wifi_wabbit_core::models::TimestampMs;
 
-use crate::util::{c_chars_to_string, fmt_mac, guid_from_str, same_guid, time_t_to_ms, wide_ptr_to_string};
+use crate::util::{
+    c_chars_to_string, fmt_mac, guid_from_str, same_guid, time_t_to_ms, wide_ptr_to_string,
+};
 
 const MAX_NODES: usize = 512;
 const AF_INET: u16 = 2;
@@ -56,8 +58,12 @@ pub fn prefix_to_mask(prefix: u8) -> Ipv4Addr {
 pub fn ip_from_sockaddr(b: &[u8]) -> Option<IpAddr> {
     let family = u16::from_le_bytes(b.get(0..2)?.try_into().ok()?);
     match family {
-        AF_INET => Some(IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(b.get(4..8)?).ok()?))),
-        AF_INET6 => Some(IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(b.get(8..24)?).ok()?))),
+        AF_INET => Some(IpAddr::V4(Ipv4Addr::from(
+            <[u8; 4]>::try_from(b.get(4..8)?).ok()?,
+        ))),
+        AF_INET6 => Some(IpAddr::V6(Ipv6Addr::from(
+            <[u8; 16]>::try_from(b.get(8..24)?).ok()?,
+        ))),
         _ => None,
     }
 }
@@ -69,7 +75,9 @@ unsafe fn ip_from_socket_address(sa: &SOCKET_ADDRESS) -> Option<IpAddr> {
         return None;
     }
     // SAFETY: guaranteed by the caller; the length was bounded above.
-    let b = unsafe { std::slice::from_raw_parts(sa.lpSockaddr as *const u8, sa.iSockaddrLength as usize) };
+    let b = unsafe {
+        std::slice::from_raw_parts(sa.lpSockaddr as *const u8, sa.iSockaddrLength as usize)
+    };
     ip_from_sockaddr(b)
 }
 
@@ -81,13 +89,18 @@ pub unsafe fn parse_addresses(head: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapt
     let mut p = head;
     for _ in 0..MAX_NODES {
         // SAFETY: `p` is non-null here (checked below) and points into the live block.
-        let Some(a) = (unsafe { p.as_ref() }) else { break };
+        let Some(a) = (unsafe { p.as_ref() }) else {
+            break;
+        };
         let mut n = AdapterNet {
             // SAFETY: `AdapterName` is a NUL-terminated ANSI string inside the block.
             guid: if a.AdapterName.is_null() {
                 String::new()
             } else {
-                String::from_utf8_lossy(unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const _) }.to_bytes()).into_owned()
+                String::from_utf8_lossy(
+                    unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const _) }.to_bytes(),
+                )
+                .into_owned()
             },
             // SAFETY: NUL-terminated UTF-16 strings inside the block (or null).
             friendly_name: unsafe { wide_ptr_to_string(a.FriendlyName) }.unwrap_or_default(),
@@ -104,7 +117,9 @@ pub unsafe fn parse_addresses(head: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapt
         let mut u = a.FirstUnicastAddress;
         for _ in 0..MAX_NODES {
             // SAFETY: list node inside the block, or null.
-            let Some(ua) = (unsafe { u.as_ref() }) else { break };
+            let Some(ua) = (unsafe { u.as_ref() }) else {
+                break;
+            };
             // SAFETY: the address buffer belongs to the node.
             match unsafe { ip_from_socket_address(&ua.Address) } {
                 Some(IpAddr::V4(v4)) => n.ipv4.push((v4, ua.OnLinkPrefixLength)),
@@ -116,15 +131,20 @@ pub unsafe fn parse_addresses(head: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapt
         let mut g = a.FirstGatewayAddress;
         for _ in 0..MAX_NODES {
             // SAFETY: as above.
-            let Some(ga) = (unsafe { g.as_ref() }) else { break };
+            let Some(ga) = (unsafe { g.as_ref() }) else {
+                break;
+            };
             // SAFETY: as above.
-            n.gateways.extend(unsafe { ip_from_socket_address(&ga.Address) });
+            n.gateways
+                .extend(unsafe { ip_from_socket_address(&ga.Address) });
             g = ga.Next;
         }
         let mut d = a.FirstDnsServerAddress;
         for _ in 0..MAX_NODES {
             // SAFETY: as above.
-            let Some(da) = (unsafe { d.as_ref() }) else { break };
+            let Some(da) = (unsafe { d.as_ref() }) else {
+                break;
+            };
             // SAFETY: as above.
             n.dns.extend(unsafe { ip_from_socket_address(&da.Address) });
             d = da.Next;
@@ -146,7 +166,10 @@ pub struct Lease {
 }
 
 fn parse_v4(s: &str) -> Option<Ipv4Addr> {
-    s.trim().parse::<Ipv4Addr>().ok().filter(|a| !a.is_unspecified())
+    s.trim()
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(|a| !a.is_unspecified())
 }
 
 /// # Safety
@@ -162,7 +185,10 @@ pub unsafe fn parse_adapter_info(head: *const IP_ADAPTER_INFO, guid: &str) -> Op
             let server: &IP_ADDR_STRING = &a.DhcpServer;
             return Some(Lease {
                 dhcp_enabled: enabled,
-                server: enabled.then(|| parse_v4(&c_chars_to_string(&server.IpAddress.String))).flatten().map(IpAddr::V4),
+                server: enabled
+                    .then(|| parse_v4(&c_chars_to_string(&server.IpAddress.String)))
+                    .flatten()
+                    .map(IpAddr::V4),
                 obtained: enabled.then(|| time_t_to_ms(a.LeaseObtained)).flatten(),
                 expires: enabled.then(|| time_t_to_ms(a.LeaseExpires)).flatten(),
             });
@@ -177,7 +203,8 @@ pub unsafe fn parse_adapter_info(head: *const IP_ADAPTER_INFO, guid: &str) -> Op
 mod tests {
     use super::*;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        IP_ADAPTER_DNS_SERVER_ADDRESS_XP, IP_ADAPTER_GATEWAY_ADDRESS_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+        IP_ADAPTER_DNS_SERVER_ADDRESS_XP, IP_ADAPTER_GATEWAY_ADDRESS_LH,
+        IP_ADAPTER_UNICAST_ADDRESS_LH,
     };
     use windows_sys::Win32::Networking::WinSock::SOCKADDR;
 
@@ -199,12 +226,18 @@ mod tests {
     }
 
     fn addr(buf: &[u8]) -> SOCKET_ADDRESS {
-        SOCKET_ADDRESS { lpSockaddr: buf.as_ptr() as *mut SOCKADDR, iSockaddrLength: buf.len() as i32 }
+        SOCKET_ADDRESS {
+            lpSockaddr: buf.as_ptr() as *mut SOCKADDR,
+            iSockaddrLength: buf.len() as i32,
+        }
     }
 
     #[test]
     fn socket_addresses_and_masks() {
-        assert_eq!(ip_from_sockaddr(&sa4([192, 168, 1, 7])), Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7))));
+        assert_eq!(
+            ip_from_sockaddr(&sa4([192, 168, 1, 7])),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7)))
+        );
         let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
         assert_eq!(ip_from_sockaddr(&sa6(v6.octets())), Some(IpAddr::V6(v6)));
         assert_eq!(ip_from_sockaddr(&[2, 0, 0]), None); // too short
@@ -212,13 +245,26 @@ mod tests {
         assert_eq!(ip_from_sockaddr(&[]), None);
         assert_eq!(prefix_to_mask(24), Ipv4Addr::new(255, 255, 255, 0));
         assert_eq!(prefix_to_mask(20), Ipv4Addr::new(255, 255, 240, 0));
-        assert_eq!((prefix_to_mask(0), prefix_to_mask(32), prefix_to_mask(99)), (Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, Ipv4Addr::BROADCAST));
+        assert_eq!(
+            (prefix_to_mask(0), prefix_to_mask(32), prefix_to_mask(99)),
+            (
+                Ipv4Addr::UNSPECIFIED,
+                Ipv4Addr::BROADCAST,
+                Ipv4Addr::BROADCAST
+            )
+        );
     }
 
     #[test]
     fn adapter_list_is_walked_completely() {
-        let (ip4, ip6, gw, dns1, dns2, dhcp) =
-            (sa4([192, 168, 1, 7]), sa6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 7).octets()), sa4([192, 168, 1, 1]), sa4([192, 168, 1, 1]), sa4([9, 9, 9, 9]), sa4([192, 168, 1, 254]));
+        let (ip4, ip6, gw, dns1, dns2, dhcp) = (
+            sa4([192, 168, 1, 7]),
+            sa6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 7).octets()),
+            sa4([192, 168, 1, 1]),
+            sa4([192, 168, 1, 1]),
+            sa4([9, 9, 9, 9]),
+            sa4([192, 168, 1, 254]),
+        );
         let mut u6 = IP_ADAPTER_UNICAST_ADDRESS_LH::default();
         u6.Address = addr(&ip6);
         let mut u4 = IP_ADAPTER_UNICAST_ADDRESS_LH::default();
@@ -259,16 +305,35 @@ mod tests {
         assert_eq!(v.len(), 2);
         let n = &v[0];
         assert!(n.matches("{3f2504e0-4f89-11d3-9a0c-0305e82c3301}") && !n.matches(GUID_B));
-        assert_eq!((n.friendly_name.as_str(), n.description.as_str(), n.mac.as_str(), n.if_index), ("Wi-Fi", "Intel(R) Wi-Fi 6 AX201", "a4:c3:f0:11:22:33", 12));
+        assert_eq!(
+            (
+                n.friendly_name.as_str(),
+                n.description.as_str(),
+                n.mac.as_str(),
+                n.if_index
+            ),
+            ("Wi-Fi", "Intel(R) Wi-Fi 6 AX201", "a4:c3:f0:11:22:33", 12)
+        );
         assert_eq!(n.ipv4, vec![(Ipv4Addr::new(192, 168, 1, 7), 24)]);
         assert_eq!(n.ipv6, vec![Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 7)]);
         assert_eq!(n.gateways, vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))]);
-        assert_eq!(n.dns, vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9))]);
+        assert_eq!(
+            n.dns,
+            vec![
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+                IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9))
+            ]
+        );
         assert!(n.dhcp_enabled);
-        assert_eq!(n.dhcp_server, Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 254))));
+        assert_eq!(
+            n.dhcp_server,
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 254)))
+        );
         // the bare second adapter: nothing invented
         let n = &v[1];
-        assert!(n.matches(GUID_B) && n.ipv4.is_empty() && n.gateways.is_empty() && n.dns.is_empty());
+        assert!(
+            n.matches(GUID_B) && n.ipv4.is_empty() && n.gateways.is_empty() && n.dns.is_empty()
+        );
         assert!(!n.dhcp_enabled && n.dhcp_server.is_none());
         // an empty list
         // SAFETY: null is allowed.
@@ -314,7 +379,10 @@ mod tests {
             }
         );
         // SAFETY: as above.
-        assert!(unsafe { parse_adapter_info(&first, "{00000000-0000-0000-0000-000000000000}") }.is_none());
+        assert!(
+            unsafe { parse_adapter_info(&first, "{00000000-0000-0000-0000-000000000000}") }
+                .is_none()
+        );
         // SAFETY: as above.
         assert!(unsafe { parse_adapter_info(&first, "not a guid") }.is_none());
     }
@@ -324,11 +392,27 @@ mod tests {
         let st = info(GUID_A, 0, "255.255.255.255", 123, 456);
         // SAFETY: single node, no `Next`.
         let l = unsafe { parse_adapter_info(&st, GUID_A) }.unwrap();
-        assert_eq!(l, Lease { dhcp_enabled: false, server: None, obtained: None, expires: None });
+        assert_eq!(
+            l,
+            Lease {
+                dhcp_enabled: false,
+                server: None,
+                obtained: None,
+                expires: None
+            }
+        );
         // DHCP on but the lease has not been filled in (0.0.0.0 / 0): unknown, not 1970
         let blank = info(GUID_A, 1, "0.0.0.0", 0, 0);
         // SAFETY: as above.
         let l = unsafe { parse_adapter_info(&blank, GUID_A) }.unwrap();
-        assert_eq!(l, Lease { dhcp_enabled: true, server: None, obtained: None, expires: None });
+        assert_eq!(
+            l,
+            Lease {
+                dhcp_enabled: true,
+                server: None,
+                obtained: None,
+                expires: None
+            }
+        );
     }
 }

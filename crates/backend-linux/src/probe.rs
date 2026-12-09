@@ -82,7 +82,8 @@ mod tests {
     #[test]
     fn the_trait_hands_the_dns_time_through() {
         let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
-        let r: ProbeReport = HttpProbe.probe_report("lo", &format!("http://localhost:{p}/generate_204"));
+        let r: ProbeReport =
+            HttpProbe.probe_report("lo", &format!("http://localhost:{p}/generate_204"));
         assert!(r.outcome.is_ok(), "{r:?}");
         assert!(r.dns_ms.is_some(), "{r:?}");
     }
@@ -90,7 +91,10 @@ mod tests {
     #[test]
     fn an_unknown_interface_is_a_refusal_not_a_measurement() {
         let p = serve_once_host(b"HTTP/1.1 204 No Content\r\n\r\n");
-        let o = run(Some("nonexistent0"), &format!("http://127.0.0.1:{p}/generate_204"));
+        let o = run(
+            Some("nonexistent0"),
+            &format!("http://127.0.0.1:{p}/generate_204"),
+        );
         assert!(!o.is_ok(), "{o:?}");
     }
 }

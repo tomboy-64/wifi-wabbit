@@ -28,7 +28,11 @@ pub fn permission_denied() -> &'static str {
 pub fn proxy(set: bool) -> String {
     let base = "Read from the proxy setting of the Wi-Fi network (LinkProperties.getHttpProxy). \
                 Settings inside a browser or another app are not visible.";
-    if set { base.into() } else { format!("{base} None is set on this network.") }
+    if set {
+        base.into()
+    } else {
+        format!("{base} None is set on this network.")
+    }
 }
 
 pub fn proxy_unreadable() -> &'static str {

@@ -43,7 +43,11 @@ pub struct DnsEvent {
 // ───────────────────────── XML ─────────────────────────
 
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// `attr="value"` inside the first `<tag …>` of `xml`.
@@ -81,10 +85,18 @@ pub fn parse_system_time(s: &str) -> Option<i64> {
     let s = s.trim().strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');
-    let (y, m, day): (i64, i64, i64) = (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);
+    let (y, m, day): (i64, i64, i64) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
     let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
     let mut t = hms.split(':');
-    let (h, mi, se): (i64, i64, i64) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?, t.next()?.parse().ok()?);
+    let (h, mi, se): (i64, i64, i64) = (
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+    );
     if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || se > 60 {
         return None;
     }
@@ -110,7 +122,9 @@ pub fn parse_event(xml: &str) -> Option<DnsEvent> {
     Some(DnsEvent {
         id,
         time_us: parse_system_time(attr(xml, "TimeCreated", "SystemTime")?)?,
-        pid: attr(xml, "Execution", "ProcessID").and_then(|p| p.parse().ok()).unwrap_or(0),
+        pid: attr(xml, "Execution", "ProcessID")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0),
         name: unescape(data(xml, "QueryName")?).to_ascii_lowercase(),
         qtype: unescape(data(xml, "QueryType").unwrap_or("")),
     })
@@ -151,7 +165,9 @@ impl Tracker {
                 self.pending.entry(key).or_insert(ev.time_us); // a repeated call keeps the first stamp
             }
             EV_DONE => {
-                let Some(t0) = self.pending.remove(&key) else { return };
+                let Some(t0) = self.pending.remove(&key) else {
+                    return;
+                };
                 let ms = (ev.time_us - t0) as f32 / 1000.0;
                 // negative = clock step, beyond the timeout = belongs to some other, forgotten call
                 if !(0.0..QUERY_TIMEOUT.as_secs_f32() * 1000.0).contains(&ms) {
@@ -167,11 +183,19 @@ impl Tracker {
     }
 
     pub fn stats(&mut self, now: Instant) -> DnsStats {
-        while self.samples.front().is_some_and(|(t, ..)| now.duration_since(*t) > WINDOW) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|(t, ..)| now.duration_since(*t) > WINDOW)
+        {
             self.samples.pop_front();
         }
         let mut wire: Vec<f32> = self.samples.iter().filter(|s| s.2).map(|s| s.1).collect();
-        DnsStats { median_ms: median(&mut wire), samples: wire.len() as u32, cached: (self.samples.len() - wire.len()) as u32 }
+        DnsStats {
+            median_ms: median(&mut wire),
+            samples: wire.len() as u32,
+            cached: (self.samples.len() - wire.len()) as u32,
+        }
     }
 }
 
@@ -194,46 +218,108 @@ mod tests {
     #[test]
     fn system_time_to_microseconds() {
         assert_eq!(parse_system_time("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_system_time("1970-01-02T00:00:00.5Z"), Some(86_400_000_000 + 500_000));
+        assert_eq!(
+            parse_system_time("1970-01-02T00:00:00.5Z"),
+            Some(86_400_000_000 + 500_000)
+        );
         // 2024-05-01T12:34:56.1234567Z: day number 19844 since the epoch
-        assert_eq!(parse_system_time("2024-05-01T12:34:56.1234567Z"), Some((19_844 * 86_400 + 12 * 3600 + 34 * 60 + 56) * 1_000_000 + 123_456));
-        assert_eq!(parse_system_time("2000-03-01T00:00:00Z"), Some(951_868_800_000_000)); // after a leap day
-        for bad in ["", "2024-05-01", "2024-13-01T00:00:00Z", "2024-05-01T25:00:00Z", "garbage", "2024-05-01T12:34:56"] {
+        assert_eq!(
+            parse_system_time("2024-05-01T12:34:56.1234567Z"),
+            Some((19_844 * 86_400 + 12 * 3600 + 34 * 60 + 56) * 1_000_000 + 123_456)
+        );
+        assert_eq!(
+            parse_system_time("2000-03-01T00:00:00Z"),
+            Some(951_868_800_000_000)
+        ); // after a leap day
+        for bad in [
+            "",
+            "2024-05-01",
+            "2024-13-01T00:00:00Z",
+            "2024-05-01T25:00:00Z",
+            "garbage",
+            "2024-05-01T12:34:56",
+        ] {
             assert_eq!(parse_system_time(bad), None, "{bad:?}");
         }
     }
 
     #[test]
     fn event_xml_is_read() {
-        let e = parse_event(&xml(3006, "2024-05-01T12:34:56.1000000Z", 4321, "WWW.Example.ORG", "1")).unwrap();
-        assert_eq!((e.id, e.pid, e.name.as_str(), e.qtype.as_str()), (3006, 4321, "www.example.org", "1"));
+        let e = parse_event(&xml(
+            3006,
+            "2024-05-01T12:34:56.1000000Z",
+            4321,
+            "WWW.Example.ORG",
+            "1",
+        ))
+        .unwrap();
+        assert_eq!(
+            (e.id, e.pid, e.name.as_str(), e.qtype.as_str()),
+            (3006, 4321, "www.example.org", "1")
+        );
         assert_eq!(e.time_us % 1_000_000, 100_000);
         // escaped characters, an empty element, other event ids, nonsense
-        assert_eq!(parse_event(&xml(3008, "2024-05-01T12:34:56Z", 1, "a&amp;b.example", "28")).unwrap().name, "a&b.example");
-        assert_eq!(parse_event(&xml(3010, "2024-05-01T12:34:56Z", 1, "x", "1")), None);
+        assert_eq!(
+            parse_event(&xml(
+                3008,
+                "2024-05-01T12:34:56Z",
+                1,
+                "a&amp;b.example",
+                "28"
+            ))
+            .unwrap()
+            .name,
+            "a&b.example"
+        );
+        assert_eq!(
+            parse_event(&xml(3010, "2024-05-01T12:34:56Z", 1, "x", "1")),
+            None
+        );
         assert_eq!(parse_event("<Event><System></System></Event>"), None);
         assert_eq!(parse_event(""), None);
         assert_eq!(data("<Data Name=\"ServerList\"/>", "ServerList"), Some(""));
         // EventID with attributes (Qualifiers) as some providers write it
-        let x = xml(3008, "2024-05-01T12:34:56Z", 1, "x.example", "1").replace("<EventID>", "<EventID Qualifiers=\"0\">");
+        let x = xml(3008, "2024-05-01T12:34:56Z", 1, "x.example", "1")
+            .replace("<EventID>", "<EventID Qualifiers=\"0\">");
         assert_eq!(parse_event(&x).map(|e| e.id), Some(3008));
     }
 
     fn ev(id: u32, ms: i64, pid: u32, name: &str) -> DnsEvent {
-        DnsEvent { id, time_us: 1_700_000_000_000_000 + ms * 1000, pid, name: name.into(), qtype: "1".into() }
+        DnsEvent {
+            id,
+            time_us: 1_700_000_000_000_000 + ms * 1000,
+            pid,
+            name: name.into(),
+            qtype: "1".into(),
+        }
     }
 
     #[test]
     fn latency_is_the_difference_of_the_pair_and_cache_hits_are_set_aside() {
         let now = Instant::now();
         let mut t = Tracker::default();
-        for (i, (wait, name)) in [(12, "a.example"), (20, "b.example"), (40, "c.example")].into_iter().enumerate() {
+        for (i, (wait, name)) in [(12, "a.example"), (20, "b.example"), (40, "c.example")]
+            .into_iter()
+            .enumerate()
+        {
             t.feed(now, ev(EV_QUERY, i as i64 * 1000, 100, name));
             t.feed(now, ev(EV_DONE, i as i64 * 1000 + wait, 100, name));
         }
         // answered after 0.2 ms: a cache hit
-        t.feed(now, DnsEvent { time_us: 1_700_000_100_000_000, ..ev(EV_QUERY, 0, 100, "cached.example") });
-        t.feed(now, DnsEvent { time_us: 1_700_000_100_000_200, ..ev(EV_DONE, 0, 100, "cached.example") });
+        t.feed(
+            now,
+            DnsEvent {
+                time_us: 1_700_000_100_000_000,
+                ..ev(EV_QUERY, 0, 100, "cached.example")
+            },
+        );
+        t.feed(
+            now,
+            DnsEvent {
+                time_us: 1_700_000_100_000_200,
+                ..ev(EV_DONE, 0, 100, "cached.example")
+            },
+        );
         let s = t.stats(now);
         assert_eq!((s.median_ms, s.samples, s.cached), (Some(20.0), 3, 1));
     }

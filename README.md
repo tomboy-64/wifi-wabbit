@@ -12,7 +12,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.6.0)
+## 0. Status (version 0.6.1)
 
 | Component | Status |
 |---|---|
@@ -21,7 +21,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 | `ui`: egui interface (continuous 1–3 column layout, text zoom, nothing ever hidden), 3 layout tests | **implemented**, visually checked under Xvfb at 320 – 1900 px width, including 130 % zoom and a 360 px-high landscape window |
 | `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started; the Windows target is type-checked and has never been started on Windows |
 | `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. Since 0.6.0 the app uses the real Android backend (before: the simulation) |
-| Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. No CI (GitHub Actions or similar) exists |
+| Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. CI: GitHub Actions workflow `.github/workflows/ci.yml` (6.2) – **checked with actionlint/shellcheck and its commands run locally, not yet run on GitHub** |
 | `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, proxy, TCP RTT/retransmits (sock_diag), passive DNS latency, one-time capability setup, HTTP probe | **implemented, 111 tests green — but developed without Wi-Fi hardware.** (Seven probe tests moved to `core` with the shared HTTP probe.) Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution and DNS timing), DHCP/proxy parsers on sample texts, kernel address lifetimes against the real kernel (loopback and a temporary leased address), `nmcli` path with a stand-in script, **`sock_diag` against the real kernel (loopback connection), the DNS packet filter (kernel BPF program checked with a test interpreter, and live on loopback with a delayed answer), the capability handling (dropping `CAP_NET_RAW` is visible and irreversible; a socket opened before the drop still captures afterwards; file capabilities written by the real `setcap` are read back correctly and vanish when the file is rewritten), and the whole path as an unprivileged user with a real file capability (`examples/dns_check`: a DNS server answering after 40 ms is measured as 40.3 ms)**. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhcpcd / dhclient installations and real desktop proxy settings (A3); the DNS listener on a real Wi-Fi interface; the real polkit dialog behind the "Enable DNS measurement" button (`pkexec` is not installed in the development environment – a stand-in script was used) |
 | `backend-windows`: Native Wifi (`WlanGetNetworkBssList`, `WlanQueryInterface`, `WlanRegisterNotification`), IP Helper (adapters, DHCP lease, `GetIfEntry2`), TCP RTT/retransmits (`GetPerTcpConnectionEStats`, administrator only), DNS latency from the DNS-Client event log (button "Enable DNS measurement"), proxy (WinINET/WinHTTP), HTTP probe (`IP_UNICAST_IF`) | **implemented, 42 tests green — but never run on Windows and never with Wi-Fi hardware.** All Win32 calls are type-checked against `windows-sys` for `x86_64-pc-windows-gnu`. Everything that can be separated from the OS lives in modules that compile on every host and are tested under Linux on synthetic bytes: the `WLAN_BSS_ENTRY` block (bounds, IE offset, kHz, FILETIME age), the notification state machine (connect / roam with duration / disconnect with reason), address and lease lists, proxy summary, TCP statistics window, DNS event XML and latency tracker, tooltip texts, `IP_UNICAST_IF` byte order. **Not tested:** every call into Windows (the `cfg(windows)` layer) and all assumptions listed under "First Windows check" in section 2/A1 |
 | `backend-android`: JNI → `WifiManager` (connection, scan results with IEs, DHCP info), `ConnectivityManager` (Wi-Fi network, link properties, proxy), `TrafficStats`; events from 250 ms polling; location-permission request; HTTP probe bound to the Wi-Fi network (`android_setsocknetwork`) | **implemented, 45 tests green — but never run on an Android device.** The JNI calls are type-checked for `aarch64-linux-android`; everything that interprets what Android returns (scan results and their information elements, `WifiInfo`, supplicant states, link properties, the event decoder, tooltip texts, the `getaddrinfo` list) lives in modules that compile on every host and is tested on synthetic values under Linux. **Not tested:** every call into Android and the assumptions listed under "First Android check" in section 2/A1 |
@@ -84,6 +84,10 @@ The former line "Adapter layer (Desktop: direct calls / Android: FRB + plugins)"
 ```
 wifi-wabbit/
 ├── Cargo.toml                  # workspace
+├── .github/
+│   ├── workflows/ci.yml        # CI: sanity -> tests + release builds in parallel -> release (6.2)
+│   └── actions/setup-rust/     # toolchain + cache, shared by all jobs
+├── scripts/                    # build-apk.sh (APK), sanity.sh (checks without a compiler)
 ├── crates/
 │   ├── core/                   # platform-neutral, no UI/OS deps (only chrono)
 │   │   └── src/ lib.rs models.rs traits.rs events.rs
@@ -658,6 +662,11 @@ cargo run -p wifi-wabbit -- --sim --size 400x800 # initial window size in points
 # Release (small)
 cargo build --release -p wifi-wabbit
 
+# What CI enforces (6.2): formatting, Clippy without warnings, Cargo.lock current, version/README consistency
+cargo fmt --all --check
+cargo clippy --workspace --exclude wifi-wabbit-android --all-targets -- -D warnings
+scripts/sanity.sh
+
 # Type check for the other targets (without linker/NDK)
 cargo check -p wifi-wabbit --target x86_64-pc-windows-gnu
 cargo clippy -p wifi-wabbit-backend-windows --target x86_64-pc-windows-gnu --all-targets
@@ -694,9 +703,35 @@ cargo install cargo-apk2
 
 **RustRover:** Open the `wifi-wabbit` folder, import the Cargo workspace. The shared run configurations are in `.run/` (desktop real/simulation/Android profile, tests, clippy, Android doctor/setup/debug/run/release). The Android configurations are shell-script configurations and run in the terminal tab. When started from the start menu, RustRover does **not** inherit the variables from `~/.bashrc`; the script therefore detects `ANDROID_HOME`, `JAVA_HOME` and `ANDROID_NDK_ROOT` itself (overridable).
 
-**Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover. The Android app so far contains only the simulation (Android profile), no JNI backend.
+**Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover.
 
-Verification status overall: `cargo test` for `core` (38), `backend-sim` (6, integration), `backend-linux` (111), `backend-windows` (42, pure layer), `backend-android` (45, pure layer) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware, no run on Windows at all (the Windows backend is type-checked for `x86_64-pc-windows-gnu` and its parsing/decision logic tested on Linux) and no run on an Android device (the Android backend is type-checked for `aarch64-linux-android`, its interpretation logic tested on Linux).** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
+### 6.2 Continuous integration (GitHub Actions)
+
+`.github/workflows/ci.yml` runs for every push to `main`/`master`, every pull request, every tag `v*` and on demand.
+
+```
+sanity ─┬─► test-linux     build-linux
+        ├─► test-windows   build-windows      all six start together, one runner each
+        └─► test-android   build-android
+                   └─────┬──────┘
+                         └─► release          (tags v* only)
+```
+
+* **sanity** – no compilation, so the verdict is there in well under a minute and everything else waits for it: `scripts/sanity.sh` (workspace version = status heading and changelog row of both READMEs; every crate takes the workspace version; a tag `vX.Y.Z` matches it; no keystores/APKs in the repository), `cargo update --workspace --locked` (Cargo.lock is current), `cargo fmt --check`, `shellcheck`, `actionlint`.
+* **tests** – per variant Clippy with `-D warnings`, then the tests. *Linux*: core, UI, simulation, Linux backend, desktop app. *Windows*: core and Windows backend, **natively on `windows-latest`** – the first real compile of the `cfg(windows)` code. *Android*: Clippy for `aarch64-linux-android` (no NDK needed) and the host tests of the Android backend. UI and simulation are platform-neutral and tested once, on Linux.
+* **builds** – release profile, started together with the tests (they do not wait for them): Linux x86_64 `.tar.gz` (built on Ubuntu 22.04 for its older glibc, so it runs on more distributions), Windows x86_64 `.zip`, Android arm64 `.apk` through `scripts/build-apk.sh release` – the same script as locally; SDK/NDK/build-tools versions are read from it. The files stay available as run artifacts for 14 days.
+* **release** – only for tags `v*`, and only when all six jobs are green: creates the GitHub release with the three files and `SHA256SUMS` (a re-run updates it). Procedure: raise the version in `Cargo.toml`, add the status heading and changelog row to both READMEs, commit, `git tag v0.6.1 && git push --tags`; `sanity` refuses a tag that does not match.
+* **all-green** – one status name for branch protection ("every job succeeded").
+
+**Where the time goes:** the cheap checks fail first; the six jobs run side by side on separate runners, so the total is the slowest job (Windows or the APK), not the sum; every job has its own `rust-cache` (written only from the default branch, read by pull requests and tags); a job installs only the Rust targets it needs (`RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml`, which would fetch the Android targets everywhere); test builds carry no debug info; `cargo-apk2` is cached; a newer push cancels the older run of the same branch.
+
+**Android signing:** set the repository secrets `ANDROID_KEYSTORE_BASE64` (`base64 -w0 wabbit-release.jks`) and `ANDROID_KEYSTORE_PASSWORD`. Without them (forks, first try) the APK is signed with a throw-away key and named `…-testkey.apk` – fine for trying it, but a phone refuses to update an app that was signed with another key.
+
+**Not under CI control:** `stable` is not pinned, so a new Rust release can bring new Clippy warnings that turn the `-D warnings` jobs red; then fix the code (or pin `RUSTUP_TOOLCHAIN` in the workflow). The actions are referenced by major version (`actions/checkout@v4`, `Swatinem/rust-cache@v2`, …).
+
+**Verification status:** the workflow passes actionlint and shellcheck; the commands of every job were run locally (Linux jobs and the Linux build completely, the Linux backend tests also as an unprivileged user; Windows and Android jobs as their cross-target equivalents; the signing step with a generated key). **Not run on GitHub yet:** everything that only exists on the runners – SDK/NDK set-up with `sdkmanager`, the `cargo-apk2` installation, the APK build, artifact upload, release creation – and the native Windows compile and test run.
+
+Verification status overall: `cargo fmt --check` and `cargo clippy -D warnings` clean for the host, `x86_64-pc-windows-gnu` and `aarch64-linux-android`; `cargo test` for `core` (38), `backend-sim` (6, integration), `backend-linux` (111), `backend-windows` (42, pure layer), `backend-android` (45, pure layer) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware, no run on Windows at all (the Windows backend is type-checked for `x86_64-pc-windows-gnu` and its parsing/decision logic tested on Linux) and no run on an Android device (the Android backend is type-checked for `aarch64-linux-android`, its interpretation logic tested on Linux).** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
 
 ---
 
@@ -730,6 +765,7 @@ Verification status overall: `cargo test` for `core` (38), `backend-sim` (6, int
 
 | Version | Changes |
 |---|---|
+| 0.6.1 | **CI:** GitHub Actions workflow (`.github/workflows/ci.yml`): preliminary checks (version/README consistency, `Cargo.lock`, rustfmt, shellcheck, actionlint), then per variant (Linux, Windows, Android) Clippy `-D warnings` + tests and, in parallel, the three release builds (Linux `.tar.gz`, Windows `.zip`, Android `.apk`); for tags `v*` a GitHub release with checksums. New: `scripts/sanity.sh`. **Code:** the whole repository was formatted once with `cargo fmt`; four old Clippy warnings fixed (`is_multiple_of`, collapsed `if`, `as_chunks`) so that `-D warnings` can be enforced; no functional change. **Not run on GitHub yet.** |
 | 0.6.0 | **Android backend (`backend-android`)** replaces the simulation in the Android app: connection (SSID, BSSID, signal, channel, link rates, standard), access-point list with information elements and age (so *k/v/r* on API 30+; no scan is triggered), roam/connect/disconnect events from 250 ms polling, DHCP server and lease length, proxy, byte counters (`TrafficStats`), the location-permission request with an explanation when it is missing, and the online check bound to the Wi-Fi network (`android_setsocknetwork` + name resolution on that network). Not available on Android and shown as such: error counters, retries, TCP RTT/retransmits, DNS latency, reason codes, roam duration, lease times, MAC, WPAD. **Not run on a device yet** – see "First Android check" (A1). **Core:** `core::http_probe` accepts a platform resolver (`run_report_with`). |
 | 0.5.0 | **Windows backend (`backend-windows`)** replaces the simulation on Windows: adapters, connection and link rates, access-point list with IEs and age (Native Wifi, no scan triggered), roam/connect/disconnect events with Windows reason codes (`WlanRegisterNotification`), DHCP lease and server, WinINET/WinHTTP proxy, interface counters, **TCP RTT and retransmits** (administrator), **DNS latency** from the DNS-Client event log with an **"Enable DNS measurement"** button (elevated `wevtutil`), and the online check bound to the adapter (`IP_UNICAST_IF`). **Not run on Windows yet** – type-checked and unit-tested on synthetic data under Linux; see "First Windows check" (A1). **Core:** the HTTP probe moved to `core::http_probe` and is shared by Linux and Windows; `mask_userinfo` moved to `core::text`. |
 | 0.4.3 | **DNS latency without a permanent capability:** the program opens the DNS packet socket at start and then **drops `CAP_NET_RAW`**, so the GUI never runs with it (verified as an unprivileged user with a real file capability). New button **"Enable DNS measurement"** in the counters card: one polkit dialog runs `setcap cap_net_raw+ep` on the program's own file, then **"Restart to enable DNS measurement"** relaunches it cleanly (files closed first). The tooltip explains when the button cannot work (no `pkexec`/`setcap`; capability present but ignored, e.g. `nosuid`). New diagnostic `--example dns_check`. |

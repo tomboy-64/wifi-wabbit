@@ -27,8 +27,14 @@ pub fn tcp_note(s: &TcpStats, switched_on: u32, unreadable: u32) -> String {
         );
     }
     let ratio = match (s.retrans_pct, s.window_segments) {
-        (Some(_), g) => format!("{} of {g} segments sent in the last 10 s were retransmissions", s.window_retrans),
-        (None, g) => format!("only {g} segments were sent in the last 10 s – too few for a percentage (needs {})", tcpstats::MIN_SEGMENTS),
+        (Some(_), g) => format!(
+            "{} of {g} segments sent in the last 10 s were retransmissions",
+            s.window_retrans
+        ),
+        (None, g) => format!(
+            "only {g} segments were sent in the last 10 s – too few for a percentage (needs {})",
+            tcpstats::MIN_SEGMENTS
+        ),
     };
     format!(
         "Median smoothed round-trip time of {} established TCP connection(s) on this adapter that took a new round-trip sample in the last 10 s \
@@ -46,11 +52,19 @@ pub fn tcp_failed(code: u32) -> String {
 }
 
 pub fn tcp_denied_although_elevated() -> String {
-    "Windows refused access to the TCP statistics even though the program runs as administrator.".into()
+    "Windows refused access to the TCP statistics even though the program runs as administrator."
+        .into()
 }
 
 pub fn dns_note(s: &DnsStats) -> String {
-    let cache = if s.cached > 0 { format!(" {} answer(s) came from the local DNS cache and are not counted.", s.cached) } else { String::new() };
+    let cache = if s.cached > 0 {
+        format!(
+            " {} answer(s) came from the local DNS cache and are not counted.",
+            s.cached
+        )
+    } else {
+        String::new()
+    };
     if s.samples == 0 {
         format!(
             "Listening to the Windows DNS client log, but no lookup that went to the network was completed in the last 60 s.{cache} \
@@ -99,27 +113,62 @@ mod tests {
     use super::*;
 
     fn st(active: u32, pct: Option<f32>, seg: u32, ret: u32) -> TcpStats {
-        TcpStats { rtt_ms: (active > 0).then_some(20.0), retrans_pct: pct, active, window_segments: seg, window_retrans: ret }
+        TcpStats {
+            rtt_ms: (active > 0).then_some(20.0),
+            retrans_pct: pct,
+            active,
+            window_segments: seg,
+            window_retrans: ret,
+        }
     }
 
     #[test]
     fn tcp_notes_say_what_the_numbers_are_based_on() {
         let n = tcp_note(&st(3, Some(2.0), 200, 4), 0, 0);
-        assert!(n.contains("3 established TCP connection(s)") && n.contains("4 of 200 segments"), "{n}");
+        assert!(
+            n.contains("3 established TCP connection(s)") && n.contains("4 of 200 segments"),
+            "{n}"
+        );
         let n = tcp_note(&st(1, None, 7, 0), 0, 0);
-        assert!(n.contains("only 7 segments") && n.contains("needs 20"), "{n}");
+        assert!(
+            n.contains("only 7 segments") && n.contains("needs 20"),
+            "{n}"
+        );
         let n = tcp_note(&st(0, None, 0, 0), 2, 1);
-        assert!(n.starts_with("No established TCP connection") && n.contains("2 connection(s) were just switched on") && n.contains("1 connection(s) could not be read"), "{n}");
+        assert!(
+            n.starts_with("No established TCP connection")
+                && n.contains("2 connection(s) were just switched on")
+                && n.contains("1 connection(s) could not be read"),
+            "{n}"
+        );
         assert!(tcp_needs_admin().contains("Run as administrator"));
     }
 
     #[test]
     fn dns_notes_distinguish_silence_from_data_and_mention_the_cache() {
-        let n = dns_note(&DnsStats { median_ms: None, samples: 0, cached: 0 });
+        let n = dns_note(&DnsStats {
+            median_ms: None,
+            samples: 0,
+            cached: 0,
+        });
         assert!(n.contains("no lookup that went to the network"), "{n}");
-        let n = dns_note(&DnsStats { median_ms: Some(12.0), samples: 9, cached: 4 });
-        assert!(n.contains("9 DNS lookup(s)") && n.contains("4 answer(s) came from the local DNS cache") && n.contains("all adapters"), "{n}");
-        assert!(dns_channel_off().contains("switched off") && dns_denied().contains("Event Log Readers"));
-        assert!(matches!(dns_offer(), SetupOffer::Apply { detail, .. } if detail.contains("1 ms") && detail.contains("wevtutil")));
+        let n = dns_note(&DnsStats {
+            median_ms: Some(12.0),
+            samples: 9,
+            cached: 4,
+        });
+        assert!(
+            n.contains("9 DNS lookup(s)")
+                && n.contains("4 answer(s) came from the local DNS cache")
+                && n.contains("all adapters"),
+            "{n}"
+        );
+        assert!(
+            dns_channel_off().contains("switched off")
+                && dns_denied().contains("Event Log Readers")
+        );
+        assert!(
+            matches!(dns_offer(), SetupOffer::Apply { detail, .. } if detail.contains("1 ms") && detail.contains("wevtutil"))
+        );
     }
 }

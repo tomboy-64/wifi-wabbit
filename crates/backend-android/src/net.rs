@@ -71,17 +71,30 @@ fn proxy_text(p: &RawProxy) -> Option<String> {
         return Some(format!("PAC {}", mask_userinfo(pac)));
     }
     let host = p.host.trim();
-    (!host.is_empty()).then(|| if p.port > 0 { format!("{}:{}", mask_userinfo(host), p.port) } else { mask_userinfo(host) })
+    (!host.is_empty()).then(|| {
+        if p.port > 0 {
+            format!("{}:{}", mask_userinfo(host), p.port)
+        } else {
+            mask_userinfo(host)
+        }
+    })
 }
 
 /// `link` = what `LinkProperties` said (`None` = could not be read); `dhcp` likewise.
 pub fn details(link: Option<&RawLink>, dhcp: Option<RawDhcp>) -> NetworkDetails {
-    let mut d = NetworkDetails { mac: notes::MAC_HIDDEN.into(), ..Default::default() };
+    let mut d = NetworkDetails {
+        mac: notes::MAC_HIDDEN.into(),
+        ..Default::default()
+    };
 
     if let Some(l) = link {
         d.ipv4 = ipv4_list(l);
         d.ipv6 = ipv6_list(l);
-        d.subnet_mask = l.addresses.iter().find(|(a, _)| matches!(parse_ip(a), Some(IpAddr::V4(_)))).and_then(|(_, p)| prefix_to_mask(*p));
+        d.subnet_mask = l
+            .addresses
+            .iter()
+            .find(|(a, _)| matches!(parse_ip(a), Some(IpAddr::V4(_))))
+            .and_then(|(_, p)| prefix_to_mask(*p));
         d.gateways = l
             .routes
             .iter()
@@ -92,7 +105,11 @@ pub fn details(link: Option<&RawLink>, dhcp: Option<RawDhcp>) -> NetworkDetails 
         d.dns = l.dns.iter().filter_map(|a| parse_ip(a)).collect();
         // Three-valued: a readable LinkProperties without a proxy really means "none".
         d.proxy = Some(l.proxy.as_ref().and_then(proxy_text));
-        d.proxy_note = Some(format!("{} {}", notes::proxy(l.proxy.is_some()), notes::wpad()));
+        d.proxy_note = Some(format!(
+            "{} {}",
+            notes::proxy(l.proxy.is_some()),
+            notes::wpad()
+        ));
     } else {
         d.proxy_note = Some(format!("{} {}", notes::proxy_unreadable(), notes::wpad()));
     }
@@ -100,11 +117,17 @@ pub fn details(link: Option<&RawLink>, dhcp: Option<RawDhcp>) -> NetworkDetails 
     let server = link
         .and_then(|l| l.dhcp_server.as_deref())
         .and_then(parse_ip)
-        .or_else(|| dhcp.and_then(|x| ipv4_from_le_int(x.server)).map(IpAddr::V4));
+        .or_else(|| {
+            dhcp.and_then(|x| ipv4_from_le_int(x.server))
+                .map(IpAddr::V4)
+        });
     d.dhcp_server = server;
     // A DHCP server that answered proves DHCP. Without one, a static address is just as possible.
     d.dhcp_enabled = server.map(|_| true);
-    d.dhcp_note = Some(notes::dhcp(server.is_some(), dhcp.map(|x| x.lease_secs).filter(|s| *s > 0)));
+    d.dhcp_note = Some(notes::dhcp(
+        server.is_some(),
+        dhcp.map(|x| x.lease_secs).filter(|s| *s > 0),
+    ));
     // `wpad` stays `None` (not measurable): Android gives no access to DHCP option 252.
     d
 }
@@ -116,12 +139,28 @@ mod tests {
     fn link() -> RawLink {
         RawLink {
             iface: Some("wlan0".into()),
-            addresses: vec![("fe80::2%wlan0".into(), 64), ("192.168.10.23".into(), 24), ("2001:db8::7".into(), 64)],
+            addresses: vec![
+                ("fe80::2%wlan0".into(), 64),
+                ("192.168.10.23".into(), 24),
+                ("2001:db8::7".into(), 64),
+            ],
             routes: vec![
-                RawRoute { is_default: false, gateway: None },
-                RawRoute { is_default: true, gateway: Some("192.168.10.1".into()) },
-                RawRoute { is_default: true, gateway: Some("fe80::1%wlan0".into()) },
-                RawRoute { is_default: true, gateway: Some("0.0.0.0".into()) },
+                RawRoute {
+                    is_default: false,
+                    gateway: None,
+                },
+                RawRoute {
+                    is_default: true,
+                    gateway: Some("192.168.10.1".into()),
+                },
+                RawRoute {
+                    is_default: true,
+                    gateway: Some("fe80::1%wlan0".into()),
+                },
+                RawRoute {
+                    is_default: true,
+                    gateway: Some("0.0.0.0".into()),
+                },
             ],
             dns: vec!["192.168.10.1".into(), "8.8.8.8".into(), "nonsense".into()],
             dhcp_server: Some("192.168.10.1".into()),
@@ -133,19 +172,38 @@ mod tests {
     fn addresses_gateways_and_dns() {
         let d = details(Some(&link()), None);
         assert_eq!(d.ipv4, [Ipv4Addr::new(192, 168, 10, 23)]);
-        assert_eq!(d.ipv6, ["fe80::2".parse::<Ipv6Addr>().unwrap(), "2001:db8::7".parse().unwrap()]);
+        assert_eq!(
+            d.ipv6,
+            [
+                "fe80::2".parse::<Ipv6Addr>().unwrap(),
+                "2001:db8::7".parse().unwrap()
+            ]
+        );
         assert_eq!(d.subnet_mask, Some(Ipv4Addr::new(255, 255, 255, 0)));
-        assert_eq!(d.gateways, ["192.168.10.1".parse::<IpAddr>().unwrap(), "fe80::1".parse().unwrap()], "no unspecified gateway");
+        assert_eq!(
+            d.gateways,
+            [
+                "192.168.10.1".parse::<IpAddr>().unwrap(),
+                "fe80::1".parse().unwrap()
+            ],
+            "no unspecified gateway"
+        );
         assert_eq!(d.dns.len(), 2, "unparsable entries are left out");
     }
 
     #[test]
     fn dhcp_from_the_link_properties_or_from_dhcp_info() {
         let d = details(Some(&link()), None);
-        assert_eq!((d.dhcp_server, d.dhcp_enabled), (Some("192.168.10.1".parse().unwrap()), Some(true)));
+        assert_eq!(
+            (d.dhcp_server, d.dhcp_enabled),
+            (Some("192.168.10.1".parse().unwrap()), Some(true))
+        );
         let mut l = link();
         l.dhcp_server = None;
-        let info = RawDhcp { server: i32::from_le_bytes([192, 168, 10, 254]), lease_secs: 3600 };
+        let info = RawDhcp {
+            server: i32::from_le_bytes([192, 168, 10, 254]),
+            lease_secs: 3600,
+        };
         let d = details(Some(&l), Some(info));
         assert_eq!(d.dhcp_server, Some("192.168.10.254".parse().unwrap()));
         assert!(d.dhcp_note.unwrap().contains("3600"));
@@ -157,17 +215,39 @@ mod tests {
         l.dhcp_server = None;
         let d = details(Some(&l), Some(RawDhcp::default()));
         assert_eq!((d.dhcp_server, d.dhcp_enabled), (None, None));
-        assert!(d.lease_obtained.is_none() && d.lease_expires.is_none(), "Android does not say when a lease began or ends");
+        assert!(
+            d.lease_obtained.is_none() && d.lease_expires.is_none(),
+            "Android does not say when a lease began or ends"
+        );
     }
 
     #[test]
     fn proxy_is_three_valued() {
         let mut l = link();
-        assert_eq!(details(Some(&l), None).proxy, Some(None), "readable, no proxy: really none");
-        assert_eq!(details(None, None).proxy, None, "unreadable: not measurable, never \"none\"");
-        l.proxy = Some(RawProxy { host: "proxy.corp".into(), port: 3128, pac_url: String::new() });
-        assert_eq!(details(Some(&l), None).proxy, Some(Some("proxy.corp:3128".into())));
-        l.proxy = Some(RawProxy { host: String::new(), port: -1, pac_url: "http://user:secret@wpad.corp/proxy.pac".into() });
+        assert_eq!(
+            details(Some(&l), None).proxy,
+            Some(None),
+            "readable, no proxy: really none"
+        );
+        assert_eq!(
+            details(None, None).proxy,
+            None,
+            "unreadable: not measurable, never \"none\""
+        );
+        l.proxy = Some(RawProxy {
+            host: "proxy.corp".into(),
+            port: 3128,
+            pac_url: String::new(),
+        });
+        assert_eq!(
+            details(Some(&l), None).proxy,
+            Some(Some("proxy.corp:3128".into()))
+        );
+        l.proxy = Some(RawProxy {
+            host: String::new(),
+            port: -1,
+            pac_url: "http://user:secret@wpad.corp/proxy.pac".into(),
+        });
         let p = details(Some(&l), None).proxy.unwrap().unwrap();
         assert!(p.starts_with("PAC http://") && !p.contains("secret"), "{p}");
     }

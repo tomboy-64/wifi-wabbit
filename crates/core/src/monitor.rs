@@ -133,13 +133,21 @@ pub fn merge_own_aps(
         known.clear();
         *known_ssid = Some(s.to_string());
     }
-    let Some(ssid) = known_ssid.as_deref() else { return };
+    let Some(ssid) = known_ssid.as_deref() else {
+        return;
+    };
     for ap in fresh.iter().filter(|a| a.ssid.as_deref() == Some(ssid)) {
         let seen_at = now - i64::from(ap.seen_ms_ago.unwrap_or(0));
         match known.get(&ap.bssid.0) {
             Some(old) if old.seen_at > seen_at => {} // never go back in time
             _ => {
-                known.insert(ap.bssid.0, OwnAp { ap: ap.clone(), seen_at });
+                known.insert(
+                    ap.bssid.0,
+                    OwnAp {
+                        ap: ap.clone(),
+                        seen_at,
+                    },
+                );
             }
         }
     }
@@ -258,7 +266,11 @@ impl Monitor {
             .spawn(move || w.run())
             .expect("could not start monitor thread");
 
-        Monitor { settings, state, stop }
+        Monitor {
+            settings,
+            state,
+            stop,
+        }
     }
 }
 
@@ -310,7 +322,15 @@ struct Worker {
 
 impl Worker {
     fn log(&self, level: LogLevel, text: impl Into<String>) {
-        push_capped(&mut lock(&self.state).log, LogLine { ts: now_ms(), level, text: text.into() }, MAX_LOG);
+        push_capped(
+            &mut lock(&self.state).log,
+            LogLine {
+                ts: now_ms(),
+                level,
+                text: text.into(),
+            },
+            MAX_LOG,
+        );
     }
 
     fn rec(&self, table: &'static str, header: &str, fields: Vec<String>) {
@@ -358,7 +378,10 @@ impl Worker {
                     let _ = s.enforce_total_cap(DEFAULT_MAX_TOTAL_BYTES);
                     *guard = Some(s);
                     drop(guard);
-                    self.log(LogLevel::Info, format!("Recording started -> {}", self.log_dir.display()));
+                    self.log(
+                        LogLevel::Info,
+                        format!("Recording started -> {}", self.log_dir.display()),
+                    );
                 }
                 Err(e) => {
                     drop(guard);
@@ -396,7 +419,10 @@ impl Worker {
             if let Some(ev) = &self.src.events {
                 match ev.subscribe(iface) {
                     Ok(rx) => self.rx = Some(rx),
-                    Err(e) => self.log(LogLevel::Warn, format!("Event source: {e} – polling fallback active")),
+                    Err(e) => self.log(
+                        LogLevel::Warn,
+                        format!("Event source: {e} – polling fallback active"),
+                    ),
                 }
             }
             self.subscribed = Some(iface.to_string());
@@ -462,11 +488,15 @@ impl Worker {
         };
 
         // An error is a reason, not a blank: the counters show it as the tooltip of "not measurable".
-        let perf = self.src.performance.sample(iface).unwrap_or_else(|e| PerformanceSample {
-            tcp_note: Some(e.to_string()),
-            dns_note: Some(e.to_string()),
-            ..Default::default()
-        });
+        let perf = self
+            .src
+            .performance
+            .sample(iface)
+            .unwrap_or_else(|e| PerformanceSample {
+                tcp_note: Some(e.to_string()),
+                dns_note: Some(e.to_string()),
+                ..Default::default()
+            });
 
         {
             let mut st = lock(&self.state);
@@ -477,7 +507,11 @@ impl Worker {
             st.perf = perf;
             if let Some(r) = rssi {
                 push_capped(&mut st.rssi_history, (now, r), RSSI_MAX_SAMPLES);
-                while st.rssi_history.front().is_some_and(|(t, _)| now - *t > RSSI_WINDOW_MS) {
+                while st
+                    .rssi_history
+                    .front()
+                    .is_some_and(|(t, _)| now - *t > RSSI_WINDOW_MS)
+                {
                     st.rssi_history.pop_front();
                 }
             }
@@ -505,7 +539,13 @@ impl Worker {
                         st.aps = aps.clone();
                         st.scan_err = None;
                     }
-                    merge_own_aps(&mut self.own_map, &mut self.own_ssid, conn.as_ref().map(|c| c.ssid.as_str()), &aps, now);
+                    merge_own_aps(
+                        &mut self.own_map,
+                        &mut self.own_ssid,
+                        conn.as_ref().map(|c| c.ssid.as_str()),
+                        &aps,
+                        now,
+                    );
                     let mut own: Vec<OwnAp> = self.own_map.values().cloned().collect();
                     own.sort_by_key(|k| std::cmp::Reverse(k.ap.rssi_dbm));
                     lock(&self.state).own_aps = own;
@@ -513,7 +553,10 @@ impl Worker {
                 Err(e) => lock(&self.state).scan_err = Some(e.to_string()),
             }
         }
-        if self.last_details.is_none_or(|t| t.elapsed() >= DETAILS_EVERY) {
+        if self
+            .last_details
+            .is_none_or(|t| t.elapsed() >= DETAILS_EVERY)
+        {
             self.last_details = Some(Instant::now());
             if let Ok(d) = self.src.connection.details(iface) {
                 lock(&self.state).details = Some(d);
@@ -531,13 +574,27 @@ impl Worker {
             if let Some(from) = last
                 && from != c.bssid
             {
-                let last_ssid = lock(&self.state).visits.last().map(|v| v.ssid.clone()).unwrap_or_default();
+                let last_ssid = lock(&self.state)
+                    .visits
+                    .last()
+                    .map(|v| v.ssid.clone())
+                    .unwrap_or_default();
                 if !c.ssid.is_empty() && !last_ssid.is_empty() && c.ssid != last_ssid {
                     // Another network, not a roam
-                    events.push(DiagEvent::Connect { ts: now, bssid: c.bssid, ssid: c.ssid.clone() });
+                    events.push(DiagEvent::Connect {
+                        ts: now,
+                        bssid: c.bssid,
+                        ssid: c.ssid.clone(),
+                    });
                 } else {
                     // Fallback: roam reconstructed from the BSSID change only, without duration/reason
-                    events.push(DiagEvent::Roam { ts: now, from, to: c.bssid, reason: None, duration_ms: None });
+                    events.push(DiagEvent::Roam {
+                        ts: now,
+                        from,
+                        to: c.bssid,
+                        reason: None,
+                        duration_ms: None,
+                    });
                 }
             }
         }
@@ -601,38 +658,77 @@ impl Worker {
         }
     }
 
-    fn handle_event(&mut self, ev: DiagEvent, iface: &str, cfg: &Settings, conn: Option<&ConnectionInfo>) {
+    fn handle_event(
+        &mut self,
+        ev: DiagEvent,
+        iface: &str,
+        cfg: &Settings,
+        conn: Option<&ConnectionInfo>,
+    ) {
         let (level, text) = match &ev {
-            DiagEvent::Roam { from, to, reason, duration_ms, .. } => (
+            DiagEvent::Roam {
+                from,
+                to,
+                reason,
+                duration_ms,
+                ..
+            } => (
                 LogLevel::Info,
                 format!(
                     "Roam {} -> {}{}{}",
                     from.short(),
                     to.short(),
-                    duration_ms.map(|d| format!(" ({d} ms)")).unwrap_or_default(),
-                    reason.map(|r| format!(", {}", r.describe())).unwrap_or_default()
+                    duration_ms
+                        .map(|d| format!(" ({d} ms)"))
+                        .unwrap_or_default(),
+                    reason
+                        .map(|r| format!(", {}", r.describe()))
+                        .unwrap_or_default()
                 ),
             ),
             DiagEvent::Disconnect { reason, .. } => (
                 LogLevel::Warn,
                 format!(
                     "Disconnected{}",
-                    reason.map(|r| format!(": {}", r.describe())).unwrap_or_else(|| " (reason code not available)".into())
+                    reason
+                        .map(|r| format!(": {}", r.describe()))
+                        .unwrap_or_else(|| " (reason code not available)".into())
                 ),
             ),
-            DiagEvent::Connect { bssid, ssid, .. } => (LogLevel::Info, format!("Connected to {ssid} ({})", bssid.short())),
+            DiagEvent::Connect { bssid, ssid, .. } => (
+                LogLevel::Info,
+                format!("Connected to {ssid} ({})", bssid.short()),
+            ),
             DiagEvent::BeaconLoss { .. } => (LogLevel::Warn, "Beacon loss".into()),
-            DiagEvent::DnsFailure { detail, .. } => (LogLevel::Warn, format!("DNS failure: {detail}")),
+            DiagEvent::DnsFailure { detail, .. } => {
+                (LogLevel::Warn, format!("DNS failure: {detail}"))
+            }
             DiagEvent::Dhcp { detail, .. } => (LogLevel::Info, format!("DHCP: {detail}")),
-            DiagEvent::SupplicantState { state, .. } => (LogLevel::Info, format!("Supplicant: {state}")),
-            DiagEvent::LinkState { up, .. } => (if *up { LogLevel::Info } else { LogLevel::Warn }, format!("Link {}", if *up { "up" } else { "down" })),
+            DiagEvent::SupplicantState { state, .. } => {
+                (LogLevel::Info, format!("Supplicant: {state}"))
+            }
+            DiagEvent::LinkState { up, .. } => (
+                if *up { LogLevel::Info } else { LogLevel::Warn },
+                format!("Link {}", if *up { "up" } else { "down" }),
+            ),
         };
         self.log(level, text.clone());
-        self.rec("events", H_EVENTS, vec![ts_cell(ev.ts()), ev.kind().into(), text]);
+        self.rec(
+            "events",
+            H_EVENTS,
+            vec![ts_cell(ev.ts()), ev.kind().into(), text],
+        );
 
         match ev {
-            DiagEvent::Roam { ts, from, to, reason, duration_ms } => {
-                let (mut roam, anomalies) = self.correlator.on_roam(ts, from, to, reason, duration_ms);
+            DiagEvent::Roam {
+                ts,
+                from,
+                to,
+                reason,
+                duration_ms,
+            } => {
+                let (mut roam, anomalies) =
+                    self.correlator.on_roam(ts, from, to, reason, duration_ms);
                 let ssid = conn.map(|c| c.ssid.clone()).unwrap_or_default();
 
                 let mut probe = ProbeState::Off;
@@ -650,7 +746,9 @@ impl Worker {
                         ts_cell(roam.ts),
                         roam.from.to_string(),
                         roam.to.to_string(),
-                        roam.reason.map(|r| format!("{:?}", r.domain)).unwrap_or_default(),
+                        roam.reason
+                            .map(|r| format!("{:?}", r.domain))
+                            .unwrap_or_default(),
                         opt(roam.reason.map(|r| r.value)),
                         opt(roam.duration_ms),
                         opt(roam.retries_before),
@@ -667,7 +765,13 @@ impl Worker {
                     self.rec(
                         "anomalies",
                         H_ANOMALIES,
-                        vec![ts_cell(a.ts), a.metric.into(), a.value.to_string(), a.baseline.to_string(), a.text.clone()],
+                        vec![
+                            ts_cell(a.ts),
+                            a.metric.into(),
+                            a.value.to_string(),
+                            a.baseline.to_string(),
+                            a.text.clone(),
+                        ],
                     );
                 }
 
@@ -676,7 +780,14 @@ impl Worker {
                     push_capped(&mut st.anomalies, a, MAX_LIST);
                 }
                 let probe_id = roam.probe_id;
-                st.visits.push(Visit { bssid: to, ssid, since: ts, roam: Some(roam), probe, probe_id });
+                st.visits.push(Visit {
+                    bssid: to,
+                    ssid,
+                    since: ts,
+                    roam: Some(roam),
+                    probe,
+                    probe_id,
+                });
                 if st.visits.len() > MAX_LIST {
                     st.visits.remove(0);
                 }
@@ -685,7 +796,14 @@ impl Worker {
                 {
                     let mut st = lock(&self.state);
                     if st.visits.last().is_none_or(|v| v.bssid != bssid) {
-                        st.visits.push(Visit { bssid, ssid, since: ts, roam: None, probe: ProbeState::Off, probe_id: None });
+                        st.visits.push(Visit {
+                            bssid,
+                            ssid,
+                            since: ts,
+                            roam: None,
+                            probe: ProbeState::Off,
+                            probe_id: None,
+                        });
                     }
                 }
                 self.request_connect_probe(ProbeTrigger::Connect);
@@ -700,11 +818,19 @@ impl Worker {
     fn connect_check(&mut self, iface: &str, cfg: &Settings, conn: Option<&ConnectionInfo>) {
         match conn {
             Some(c) => {
-                let reconnected = !self.was_connected && self.disconnected_since.is_none_or(|t| t.elapsed() >= RECONNECT_AFTER);
+                let reconnected = !self.was_connected
+                    && self
+                        .disconnected_since
+                        .is_none_or(|t| t.elapsed() >= RECONNECT_AFTER);
                 let ssid = Some(c.ssid.clone()).filter(|s| !s.is_empty());
-                let ssid_changed = self.last_conn_ssid.is_some() && ssid.is_some() && self.last_conn_ssid != ssid;
+                let ssid_changed =
+                    self.last_conn_ssid.is_some() && ssid.is_some() && self.last_conn_ssid != ssid;
                 if reconnected || ssid_changed {
-                    self.request_connect_probe(if self.connected_once { ProbeTrigger::Connect } else { ProbeTrigger::Start });
+                    self.request_connect_probe(if self.connected_once {
+                        ProbeTrigger::Connect
+                    } else {
+                        ProbeTrigger::Start
+                    });
                 }
                 self.connected_once = true;
                 self.was_connected = true;
@@ -721,14 +847,19 @@ impl Worker {
             }
         }
 
-        let Some((since, trigger)) = self.connect_pending else { return };
+        let Some((since, trigger)) = self.connect_pending else {
+            return;
+        };
         if !cfg.probe_enabled {
             self.connect_pending = None;
             return;
         }
         let waited = since.elapsed();
         match conn {
-            Some(c) if (c.ipv4.is_some() && waited >= CONNECT_PROBE_DELAY) || waited >= CONNECT_PROBE_MAX_WAIT => {
+            Some(c)
+                if (c.ipv4.is_some() && waited >= CONNECT_PROBE_DELAY)
+                    || waited >= CONNECT_PROBE_MAX_WAIT =>
+            {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
                 let id = self.spawn_probe(iface, &cfg.probe_url, c.bssid, trigger);
@@ -749,7 +880,11 @@ impl Worker {
     /// Queues the online check for a (re)connect; one connection can announce itself
     /// several ways (state change, connect event, roam), so repeats are dropped.
     fn request_connect_probe(&mut self, trigger: ProbeTrigger) {
-        if self.connect_pending.is_some() || self.last_auto_probe.is_some_and(|t| t.elapsed() < AUTO_PROBE_COOLDOWN) {
+        if self.connect_pending.is_some()
+            || self
+                .last_auto_probe
+                .is_some_and(|t| t.elapsed() < AUTO_PROBE_COOLDOWN)
+        {
             return;
         }
         self.connect_pending = Some((Instant::now(), trigger));
@@ -764,17 +899,40 @@ impl Worker {
             }
             st.setup = SetupStatus::Running;
         }
-        self.log(LogLevel::Info, "Setup requested – waiting for the system's authentication");
-        let (perf, state, waker) = (self.src.performance.clone(), self.state.clone(), self.waker.clone());
+        self.log(
+            LogLevel::Info,
+            "Setup requested – waiting for the system's authentication",
+        );
+        let (perf, state, waker) = (
+            self.src.performance.clone(),
+            self.state.clone(),
+            self.waker.clone(),
+        );
         thread::spawn(move || {
             let result = perf.run_setup();
             let (level, text, status) = match result {
-                Ok(msg) => (LogLevel::Info, format!("Setup done: {msg}"), SetupStatus::Done(msg)),
-                Err(e) => (LogLevel::Warn, format!("Setup failed: {e}"), SetupStatus::Failed(e)),
+                Ok(msg) => (
+                    LogLevel::Info,
+                    format!("Setup done: {msg}"),
+                    SetupStatus::Done(msg),
+                ),
+                Err(e) => (
+                    LogLevel::Warn,
+                    format!("Setup failed: {e}"),
+                    SetupStatus::Failed(e),
+                ),
             };
             {
                 let mut st = lock(&state);
-                push_capped(&mut st.log, LogLine { ts: now_ms(), level, text }, MAX_LOG);
+                push_capped(
+                    &mut st.log,
+                    LogLine {
+                        ts: now_ms(),
+                        level,
+                        text,
+                    },
+                    MAX_LOG,
+                );
                 st.setup = status;
             }
             waker();
@@ -786,11 +944,23 @@ impl Worker {
         let ts = now_ms();
         push_capped(
             &mut lock(&self.state).probes,
-            ProbeRecord { id, ts, url: url.into(), bssid, trigger, state: ProbeState::Pending },
+            ProbeRecord {
+                id,
+                ts,
+                url: url.into(),
+                bssid,
+                trigger,
+                state: ProbeState::Pending,
+            },
             MAX_LIST,
         );
 
-        let (probe, state, sink, waker) = (self.src.probe.clone(), self.state.clone(), self.sink.clone(), self.waker.clone());
+        let (probe, state, sink, waker) = (
+            self.src.probe.clone(),
+            self.state.clone(),
+            self.sink.clone(),
+            self.waker.clone(),
+        );
         let (iface, url) = (iface.to_string(), url.to_string());
         thread::spawn(move || {
             let report = probe.probe_report(&iface, &url);
@@ -806,11 +976,23 @@ impl Worker {
                 if let Some(ms) = report.dns_ms {
                     st.dns_probe = Some((now_ms(), ms));
                 }
-                let level = if outcome.is_ok() { LogLevel::Info } else { LogLevel::Error };
+                let level = if outcome.is_ok() {
+                    LogLevel::Info
+                } else {
+                    LogLevel::Error
+                };
                 let who = trigger.label();
                 push_capped(
                     &mut st.log,
-                    LogLine { ts: now_ms(), level, text: format!("Online check ({who}) {}: {}", bssid.short(), outcome.label()) },
+                    LogLine {
+                        ts: now_ms(),
+                        level,
+                        text: format!(
+                            "Online check ({who}) {}: {}",
+                            bssid.short(),
+                            outcome.label()
+                        ),
+                    },
                     MAX_LOG,
                 );
             }
@@ -819,7 +1001,13 @@ impl Worker {
                 let _ = s.append(
                     "active_probes",
                     H_ACTIVE_PROBES,
-                    &[id.to_string(), ts_cell(ts), url, outcome.code().into(), outcome.label()],
+                    &[
+                        id.to_string(),
+                        ts_cell(ts),
+                        url,
+                        outcome.code().into(),
+                        outcome.label(),
+                    ],
                 );
             }
             waker();
@@ -864,15 +1052,26 @@ mod tests {
     #[test]
     fn own_aps_survive_the_scan_cache_dropping_them() {
         let mut m = Mem::default();
-        let scan = [ap(1, Some("Corp"), -50, Some(400)), ap(2, Some("Corp"), -60, Some(2_000)), ap(9, Some("Other"), -40, Some(0))];
+        let scan = [
+            ap(1, Some("Corp"), -50, Some(400)),
+            ap(2, Some("Corp"), -60, Some(2_000)),
+            ap(9, Some("Other"), -40, Some(0)),
+        ];
         m.merge(Some("Corp"), &scan, 100_000);
         // only the same SSID is remembered, with the time the OS last saw it
-        assert_eq!((m.seen(1), m.seen(2), m.seen(9)), (Some(99_600), Some(98_000), None));
+        assert_eq!(
+            (m.seen(1), m.seen(2), m.seen(9)),
+            (Some(99_600), Some(98_000), None)
+        );
         // The kernel cache expired everything (no scan for 30 s): the list must stay.
         m.merge(Some("Corp"), &[], 140_000);
         assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(98_000)));
         // A later scan sees one of them again: its age resets, the other keeps counting.
-        m.merge(Some("Corp"), &[ap(2, Some("Corp"), -58, Some(100))], 150_000);
+        m.merge(
+            Some("Corp"),
+            &[ap(2, Some("Corp"), -58, Some(100))],
+            150_000,
+        );
         assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(149_900)));
         assert_eq!(m.known[&[0, 0, 0, 0, 0, 2]].ap.rssi_dbm, -58);
     }
@@ -880,8 +1079,16 @@ mod tests {
     #[test]
     fn an_older_sighting_never_overwrites_a_newer_one() {
         let mut m = Mem::default();
-        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(100))], 100_000);
-        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -70, Some(25_000))], 101_000); // stale cache entry
+        m.merge(
+            Some("Corp"),
+            &[ap(1, Some("Corp"), -50, Some(100))],
+            100_000,
+        );
+        m.merge(
+            Some("Corp"),
+            &[ap(1, Some("Corp"), -70, Some(25_000))],
+            101_000,
+        ); // stale cache entry
         assert_eq!(m.seen(1), Some(99_900));
         assert_eq!(m.known[&[0, 0, 0, 0, 0, 1]].ap.rssi_dbm, -50);
     }
@@ -902,7 +1109,14 @@ mod tests {
         m.merge(Some(""), &[], 13_000);
         assert_eq!((m.seen(1), m.seen(7)), (Some(10_000), None));
         // connected to another network: the old list is void
-        m.merge(Some("Home"), &[ap(7, Some("Home"), -40, Some(0)), ap(1, Some("Corp"), -50, Some(0))], 20_000);
+        m.merge(
+            Some("Home"),
+            &[
+                ap(7, Some("Home"), -40, Some(0)),
+                ap(1, Some("Corp"), -50, Some(0)),
+            ],
+            20_000,
+        );
         assert_eq!((m.seen(1), m.seen(7)), (None, Some(20_000)));
         assert_eq!(m.ssid.as_deref(), Some("Home"));
     }
@@ -912,7 +1126,10 @@ mod tests {
         let mut m = Mem::default();
         m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], 0);
         m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS);
-        assert!(m.seen(1).is_some(), "exactly at the limit it is still listed");
+        assert!(
+            m.seen(1).is_some(),
+            "exactly at the limit it is still listed"
+        );
         m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS + 1);
         assert!(m.seen(1).is_none());
     }
@@ -920,14 +1137,26 @@ mod tests {
     #[test]
     fn hidden_ssid_aps_are_not_mixed_into_a_named_network() {
         let mut m = Mem::default();
-        m.merge(Some("Corp"), &[ap(1, None, -50, Some(0)), ap(2, Some("Corp"), -60, Some(0))], 1_000);
+        m.merge(
+            Some("Corp"),
+            &[ap(1, None, -50, Some(0)), ap(2, Some("Corp"), -60, Some(0))],
+            1_000,
+        );
         assert_eq!((m.seen(1), m.seen(2)), (None, Some(1_000)));
     }
 
     #[test]
     fn trigger_labels_are_distinct_and_human() {
-        let all = [ProbeTrigger::PostRoam, ProbeTrigger::Connect, ProbeTrigger::Start, ProbeTrigger::Manual];
+        let all = [
+            ProbeTrigger::PostRoam,
+            ProbeTrigger::Connect,
+            ProbeTrigger::Start,
+            ProbeTrigger::Manual,
+        ];
         let labels: Vec<_> = all.iter().map(|t| t.label()).collect();
-        assert_eq!(labels, ["after roam", "after connect", "at start", "manual"]);
+        assert_eq!(
+            labels,
+            ["after roam", "after connect", "at start", "manual"]
+        );
     }
 }

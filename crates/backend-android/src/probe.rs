@@ -24,11 +24,21 @@ use crate::wifi_api::sdk_int;
 #[link(name = "android")]
 unsafe extern "C" {
     fn android_setsocknetwork(network: u64, fd: c_int) -> c_int;
-    fn android_getaddrinfofornetwork(network: u64, node: *const c_char, service: *const c_char, hints: *const libc::addrinfo, res: *mut *mut libc::addrinfo) -> c_int;
+    fn android_getaddrinfofornetwork(
+        network: u64,
+        node: *const c_char,
+        service: *const c_char,
+        hints: *const libc::addrinfo,
+        res: *mut *mut libc::addrinfo,
+    ) -> c_int;
 }
 
 fn connect(addr: SocketAddr, handle: u64) -> io::Result<TcpStream> {
-    let domain = if addr.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 };
+    let domain = if addr.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
     let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     // SAFETY: valid, open socket; the call only attaches it to a network.
     if unsafe { android_setsocknetwork(handle, sock.as_raw_fd()) } != 0 {
@@ -39,14 +49,17 @@ fn connect(addr: SocketAddr, handle: u64) -> io::Result<TcpStream> {
 }
 
 fn resolve(handle: u64, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    let node = CString::new(host).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "host name with a NUL"))?;
+    let node = CString::new(host)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "host name with a NUL"))?;
     // SAFETY: an all-zero `addrinfo` is a valid "no preference" hint; the fields below are set.
     let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
     hints.ai_family = libc::AF_UNSPEC;
     hints.ai_socktype = libc::SOCK_STREAM;
     let mut res: *mut libc::addrinfo = std::ptr::null_mut();
     // SAFETY: valid C string and hints; `res` receives a list that is freed below.
-    let rc = unsafe { android_getaddrinfofornetwork(handle, node.as_ptr(), std::ptr::null(), &hints, &mut res) };
+    let rc = unsafe {
+        android_getaddrinfofornetwork(handle, node.as_ptr(), std::ptr::null(), &hints, &mut res)
+    };
     if rc != 0 {
         return Err(io::Error::other(format!("getaddrinfo failed ({rc})")));
     }
@@ -56,7 +69,11 @@ fn resolve(handle: u64, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         libc::freeaddrinfo(res);
         a
     };
-    if addrs.is_empty() { Err(io::Error::other("no address")) } else { Ok(addrs) }
+    if addrs.is_empty() {
+        Err(io::Error::other("no address"))
+    } else {
+        Ok(addrs)
+    }
 }
 
 pub struct HttpProbe;
@@ -74,10 +91,14 @@ impl ActiveProbe for HttpProbe {
         let Ok(Some(handle)) = handle else {
             // No Wi-Fi network to bind to: report it as a refused connection rather than
             // quietly using another network.
-            return ProbeReport { outcome: ProbeOutcome::TcpRefused { duration_ms: 0 }, dns_ms: None };
+            return ProbeReport {
+                outcome: ProbeOutcome::TcpRefused { duration_ms: 0 },
+                dns_ms: None,
+            };
         };
         let resolver: Resolver = Arc::new(move |host, port| resolve(handle, host, port));
-        let (outcome, dns_ms) = http_probe::run_report_with(&|a| connect(a, handle), Some(&resolver), url);
+        let (outcome, dns_ms) =
+            http_probe::run_report_with(&|a| connect(a, handle), Some(&resolver), url);
         ProbeReport { outcome, dns_ms }
     }
 }

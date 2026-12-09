@@ -45,33 +45,38 @@ pub fn bpf_program() -> Vec<libc::sock_filter> {
     // (code, jt, jf, k) with jt/jf as absolute instruction numbers, made relative below.
     const NO: usize = usize::MAX;
     let p: [(u16, usize, usize, u32); 21] = [
-        /*  0 */ (LD_B_ABS, NO, NO, 0),          // A = version/IHL byte
-        /*  1 */ (RSH_K, NO, NO, 4),             // A = version
-        /*  2 */ (JEQ_K, 3, 12, 4),              // IPv4?
-        /*  3 */ (LD_B_ABS, NO, NO, 9),          // protocol
-        /*  4 */ (JEQ_K, 5, 20, 17),             // UDP?
-        /*  5 */ (LD_H_ABS, NO, NO, 6),          // flags + fragment offset
-        /*  6 */ (JSET_K, 20, 7, 0x1fff),        // fragment ⇒ no UDP header guaranteed
-        /*  7 */ (LDX_MSH, NO, NO, 0),           // X = header length
-        /*  8 */ (LD_H_IND, NO, NO, 0),          // source port
+        /*  0 */ (LD_B_ABS, NO, NO, 0), // A = version/IHL byte
+        /*  1 */ (RSH_K, NO, NO, 4), // A = version
+        /*  2 */ (JEQ_K, 3, 12, 4), // IPv4?
+        /*  3 */ (LD_B_ABS, NO, NO, 9), // protocol
+        /*  4 */ (JEQ_K, 5, 20, 17), // UDP?
+        /*  5 */ (LD_H_ABS, NO, NO, 6), // flags + fragment offset
+        /*  6 */ (JSET_K, 20, 7, 0x1fff), // fragment ⇒ no UDP header guaranteed
+        /*  7 */ (LDX_MSH, NO, NO, 0), // X = header length
+        /*  8 */ (LD_H_IND, NO, NO, 0), // source port
         /*  9 */ (JEQ_K, 19, 10, 53),
-        /* 10 */ (LD_H_IND, NO, NO, 2),          // destination port
+        /* 10 */ (LD_H_IND, NO, NO, 2), // destination port
         /* 11 */ (JEQ_K, 19, 20, 53),
-        /* 12 */ (JEQ_K, 13, 20, 6),             // IPv6?
-        /* 13 */ (LD_B_ABS, NO, NO, 6),          // next header
-        /* 14 */ (JEQ_K, 15, 20, 17),            // UDP (no extension headers)?
-        /* 15 */ (LD_H_ABS, NO, NO, 40),         // source port
+        /* 12 */ (JEQ_K, 13, 20, 6), // IPv6?
+        /* 13 */ (LD_B_ABS, NO, NO, 6), // next header
+        /* 14 */ (JEQ_K, 15, 20, 17), // UDP (no extension headers)?
+        /* 15 */ (LD_H_ABS, NO, NO, 40), // source port
         /* 16 */ (JEQ_K, 19, 17, 53),
-        /* 17 */ (LD_H_ABS, NO, NO, 42),         // destination port
+        /* 17 */ (LD_H_ABS, NO, NO, 42), // destination port
         /* 18 */ (JEQ_K, 19, 20, 53),
-        /* 19 */ (RET_K, NO, NO, 0xffff),        // accept
-        /* 20 */ (RET_K, NO, NO, 0),             // reject
+        /* 19 */ (RET_K, NO, NO, 0xffff), // accept
+        /* 20 */ (RET_K, NO, NO, 0), // reject
     ];
     p.iter()
         .enumerate()
         .map(|(i, &(code, jt, jf, k))| {
             let rel = |t: usize| if t == NO { 0 } else { (t - i - 1) as u8 };
-            libc::sock_filter { code, jt: rel(jt), jf: rel(jf), k }
+            libc::sock_filter {
+                code,
+                jt: rel(jt),
+                jf: rel(jf),
+                k,
+            }
         })
         .collect()
 }
@@ -92,7 +97,12 @@ pub fn parse_packet(pkt: &[u8]) -> Option<DnsPacket> {
     let (src, dst, udp) = match pkt.first()? >> 4 {
         4 => {
             let ihl = (pkt[0] & 0xf) as usize * 4;
-            if ihl < 20 || *pkt.get(9)? != 17 || pkt.get(6..8).is_none_or(|f| u16::from_be_bytes([f[0], f[1]]) & 0x1fff != 0) {
+            if ihl < 20
+                || *pkt.get(9)? != 17
+                || pkt
+                    .get(6..8)
+                    .is_none_or(|f| u16::from_be_bytes([f[0], f[1]]) & 0x1fff != 0)
+            {
                 return None;
             }
             let s = Ipv4Addr::from(<[u8; 4]>::try_from(pkt.get(12..16)?).ok()?);
@@ -112,13 +122,28 @@ pub fn parse_packet(pkt: &[u8]) -> Option<DnsPacket> {
     if udp.len() < 8 + 12 {
         return None;
     }
-    let (sport, dport) = (u16::from_be_bytes([udp[0], udp[1]]), u16::from_be_bytes([udp[2], udp[3]]));
+    let (sport, dport) = (
+        u16::from_be_bytes([udp[0], udp[1]]),
+        u16::from_be_bytes([udp[2], udp[3]]),
+    );
     let dns = &udp[8..];
     let txid = u16::from_be_bytes([dns[0], dns[1]]);
     let qr = dns[2] & 0x80 != 0;
     match (qr, sport, dport) {
-        (false, _, 53) => Some(DnsPacket { client: src, client_port: sport, server: dst, txid, is_response: false }),
-        (true, 53, _) => Some(DnsPacket { client: dst, client_port: dport, server: src, txid, is_response: true }),
+        (false, _, 53) => Some(DnsPacket {
+            client: src,
+            client_port: sport,
+            server: dst,
+            txid,
+            is_response: false,
+        }),
+        (true, 53, _) => Some(DnsPacket {
+            client: dst,
+            client_port: dport,
+            server: src,
+            txid,
+            is_response: true,
+        }),
         _ => None,
     }
 }
@@ -148,7 +173,8 @@ impl Tracker {
         if !p.is_response {
             // A retransmitted query keeps its first timestamp: that is what the user waited.
             if self.pending.len() >= MAX_PENDING {
-                self.pending.retain(|_, t| now.duration_since(*t) < QUERY_TIMEOUT);
+                self.pending
+                    .retain(|_, t| now.duration_since(*t) < QUERY_TIMEOUT);
                 if self.pending.len() >= MAX_PENDING {
                     self.pending.clear();
                 }
@@ -172,18 +198,29 @@ impl Tracker {
     }
 
     pub fn stats(&mut self, now: Instant) -> DnsStats {
-        while self.samples.front().is_some_and(|(t, _)| now.duration_since(*t) > WINDOW) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > WINDOW)
+        {
             self.samples.pop_front();
         }
         let mut v: Vec<f32> = self.samples.iter().map(|(_, ms)| *ms).collect();
-        DnsStats { median_ms: median(&mut v), samples: v.len() as u32 }
+        DnsStats {
+            median_ms: median(&mut v),
+            samples: v.len() as u32,
+        }
     }
 }
 
 // ───────────────────────── Packet socket ─────────────────────────
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r)
+    }
 }
 
 /// Packet socket with the filter attached but **not bound yet** (protocol 0: it receives
@@ -192,11 +229,18 @@ fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
 fn open_unbound() -> io::Result<OwnedFd> {
     // SAFETY: plain syscalls with valid arguments; the fd is owned (RAII) right away.
     let fd = unsafe {
-        let raw = cvt(libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0))?;
+        let raw = cvt(libc::socket(
+            libc::AF_PACKET,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            0,
+        ))?;
         OwnedFd::from_raw_fd(raw)
     };
     let prog = bpf_program();
-    let fprog = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr() as *mut libc::sock_filter };
+    let fprog = libc::sock_fprog {
+        len: prog.len() as u16,
+        filter: prog.as_ptr() as *mut libc::sock_filter,
+    };
     // SAFETY: `fprog` points to `prog`, which outlives the call; the kernel copies the program.
     cvt(unsafe {
         libc::setsockopt(
@@ -208,7 +252,10 @@ fn open_unbound() -> io::Result<OwnedFd> {
         )
     })?;
     // Short timeout: the capture thread notices "stop" quickly and hands the socket back.
-    let tv = libc::timeval { tv_sec: 0, tv_usec: 200_000 };
+    let tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 200_000,
+    };
     // SAFETY: valid pointer/length of a timeval.
     cvt(unsafe {
         libc::setsockopt(
@@ -231,7 +278,11 @@ fn bind_to(fd: &OwnedFd, ifindex: u32) -> io::Result<()> {
     sll.sll_ifindex = ifindex as i32;
     // SAFETY: `sll` is valid for the given length.
     cvt(unsafe {
-        libc::bind(fd.as_raw_fd(), &sll as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t)
+        libc::bind(
+            fd.as_raw_fd(),
+            &sll as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+        )
     })?;
     Ok(())
 }
@@ -262,7 +313,10 @@ static EARLY: Slot = Slot::new();
 
 impl Slot {
     const fn new() -> Self {
-        Self { st: Mutex::new(Early::Unused), back: Condvar::new() }
+        Self {
+            st: Mutex::new(Early::Unused),
+            back: Condvar::new(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Early> {
@@ -289,7 +343,11 @@ impl Slot {
     }
 
     /// A socket for a new monitor; `true` if it is the early one (to be handed back).
-    fn acquire(&self, wait: Duration, open: impl FnOnce() -> io::Result<OwnedFd>) -> io::Result<(OwnedFd, bool)> {
+    fn acquire(
+        &self,
+        wait: Duration,
+        open: impl FnOnce() -> io::Result<OwnedFd>,
+    ) -> io::Result<(OwnedFd, bool)> {
         let deadline = Instant::now() + wait;
         let mut g = self.lock();
         loop {
@@ -307,9 +365,16 @@ impl Slot {
                 Early::Taken => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return Err(io::Error::new(io::ErrorKind::WouldBlock, "the DNS listener is still in use"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "the DNS listener is still in use",
+                        ));
                     }
-                    g = self.back.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+                    g = self
+                        .back
+                        .wait_timeout(g, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
                 }
             }
         }
@@ -353,26 +418,37 @@ impl Monitor {
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
         let (sh, st, al) = (shared.clone(), stop.clone(), alive.clone());
-        let spawned = std::thread::Builder::new().name("dns-monitor".into()).spawn(move || {
-            let mut buf = [0u8; 600]; // headers + start of the DNS message are enough
-            while !st.load(Ordering::Relaxed) {
-                // SAFETY: `buf` is valid for `buf.len()` bytes.
-                let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
-                if n > 0 {
-                    let now = Instant::now();
-                    sh.lock().unwrap_or_else(|e| e.into_inner()).feed(now, &buf[..n as usize]);
-                } else if n < 0 {
-                    let e = io::Error::last_os_error();
-                    if !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) {
-                        break; // e.g. the interface is gone: the owner starts a new monitor
+        let spawned = std::thread::Builder::new()
+            .name("dns-monitor".into())
+            .spawn(move || {
+                let mut buf = [0u8; 600]; // headers + start of the DNS message are enough
+                while !st.load(Ordering::Relaxed) {
+                    // SAFETY: `buf` is valid for `buf.len()` bytes.
+                    let n = unsafe {
+                        libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0)
+                    };
+                    if n > 0 {
+                        let now = Instant::now();
+                        sh.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .feed(now, &buf[..n as usize]);
+                    } else if n < 0 {
+                        let e = io::Error::last_os_error();
+                        if !matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::Interrupted
+                        ) {
+                            break; // e.g. the interface is gone: the owner starts a new monitor
+                        }
                     }
                 }
-            }
-            al.store(false, Ordering::Relaxed);
-            if let Some(h) = home {
-                h.give_back(fd);
-            }
-        });
+                al.store(false, Ordering::Relaxed);
+                if let Some(h) = home {
+                    h.give_back(fd);
+                }
+            });
         if let Err(e) = spawned {
             // The closure (and with it the socket) is gone; an early socket cannot be recovered.
             if let Some(h) = home {
@@ -380,11 +456,18 @@ impl Monitor {
             }
             return Err(e);
         }
-        Ok(Self { shared, stop, alive })
+        Ok(Self {
+            shared,
+            stop,
+            alive,
+        })
     }
 
     pub fn stats(&self) -> DnsStats {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).stats(Instant::now())
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats(Instant::now())
     }
 
     /// `false` once the capture thread has ended (error).
@@ -401,7 +484,10 @@ impl Drop for Monitor {
 
 /// Tooltip text for "cannot listen": what is missing and how to grant it.
 pub fn permission_hint() -> String {
-    let exe = std::env::current_exe().ok().map(|p| p.display().to_string()).unwrap_or_else(|| "<path of wifi-wabbit>".into());
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<path of wifi-wabbit>".into());
     format!(
         "Passive DNS measurement needs the capability CAP_NET_RAW (to listen for DNS packets; nothing is sent). \
          Grant it once with: sudo setcap cap_net_raw+ep {exe} – it is lost whenever the file is replaced (e.g. by a rebuild)."
@@ -416,7 +502,18 @@ mod tests {
 
     fn dns(txid: u16, response: bool) -> Vec<u8> {
         let mut d = txid.to_be_bytes().to_vec();
-        d.extend_from_slice(&[if response { 0x81 } else { 0x01 }, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]);
+        d.extend_from_slice(&[
+            if response { 0x81 } else { 0x01 },
+            0x80,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
         d.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
         d
     }
@@ -461,10 +558,24 @@ mod tests {
     const SERVER: [u8; 4] = [192, 168, 1, 1];
 
     fn query4(txid: u16, sport: u16) -> Vec<u8> {
-        ip4(CLIENT, SERVER, 17, false, 0, &udp(sport, 53, &dns(txid, false)))
+        ip4(
+            CLIENT,
+            SERVER,
+            17,
+            false,
+            0,
+            &udp(sport, 53, &dns(txid, false)),
+        )
     }
     fn response4(txid: u16, sport: u16) -> Vec<u8> {
-        ip4(SERVER, CLIENT, 17, false, 0, &udp(53, sport, &dns(txid, true)))
+        ip4(
+            SERVER,
+            CLIENT,
+            17,
+            false,
+            0,
+            &udp(53, sport, &dns(txid, true)),
+        )
     }
 
     // ── a minimal classic-BPF interpreter: checks the real program without privileges ──
@@ -477,10 +588,30 @@ mod tests {
             let i = &prog[pc];
             pc += 1;
             match i.code {
-                LD_B_ABS => a = match byte(i.k as usize) { Some(v) => v, None => return 0 },
-                LD_H_ABS => a = match half(i.k as usize) { Some(v) => v, None => return 0 },
-                LD_H_IND => a = match half((x + i.k) as usize) { Some(v) => v, None => return 0 },
-                LDX_MSH => x = match byte(i.k as usize) { Some(v) => (v & 0xf) * 4, None => return 0 },
+                LD_B_ABS => {
+                    a = match byte(i.k as usize) {
+                        Some(v) => v,
+                        None => return 0,
+                    }
+                }
+                LD_H_ABS => {
+                    a = match half(i.k as usize) {
+                        Some(v) => v,
+                        None => return 0,
+                    }
+                }
+                LD_H_IND => {
+                    a = match half((x + i.k) as usize) {
+                        Some(v) => v,
+                        None => return 0,
+                    }
+                }
+                LDX_MSH => {
+                    x = match byte(i.k as usize) {
+                        Some(v) => (v & 0xf) * 4,
+                        None => return 0,
+                    }
+                }
                 RSH_K => a >>= i.k,
                 JEQ_K => pc += if a == i.k { i.jt } else { i.jf } as usize,
                 JSET_K => pc += if a & i.k != 0 { i.jt } else { i.jf } as usize,
@@ -497,10 +628,34 @@ mod tests {
         assert_ne!(bpf_run(&f, &query4(1, 40000)), 0);
         assert_ne!(bpf_run(&f, &response4(1, 40000)), 0);
         // IP options move the UDP header: the program must use the real header length.
-        assert_ne!(bpf_run(&f, &ip4(CLIENT, SERVER, 17, true, 0, &udp(40000, 53, &dns(1, false)))), 0);
-        assert_ne!(bpf_run(&f, &ip4(SERVER, CLIENT, 17, true, 0, &udp(53, 40000, &dns(1, true)))), 0);
-        assert_ne!(bpf_run(&f, &ip6("fe80::5", "fe80::1", 17, &udp(40000, 53, &dns(1, false)))), 0);
-        assert_ne!(bpf_run(&f, &ip6("fe80::1", "fe80::5", 17, &udp(53, 40000, &dns(1, true)))), 0);
+        assert_ne!(
+            bpf_run(
+                &f,
+                &ip4(CLIENT, SERVER, 17, true, 0, &udp(40000, 53, &dns(1, false)))
+            ),
+            0
+        );
+        assert_ne!(
+            bpf_run(
+                &f,
+                &ip4(SERVER, CLIENT, 17, true, 0, &udp(53, 40000, &dns(1, true)))
+            ),
+            0
+        );
+        assert_ne!(
+            bpf_run(
+                &f,
+                &ip6("fe80::5", "fe80::1", 17, &udp(40000, 53, &dns(1, false)))
+            ),
+            0
+        );
+        assert_ne!(
+            bpf_run(
+                &f,
+                &ip6("fe80::1", "fe80::5", 17, &udp(53, 40000, &dns(1, true)))
+            ),
+            0
+        );
     }
 
     #[test]
@@ -508,31 +663,122 @@ mod tests {
         let f = bpf_program();
         let d = dns(1, false);
         // other port, TCP, ICMP, fragment (offset ≠ 0), IPv6 with another next header, garbage, empty
-        assert_eq!(bpf_run(&f, &ip4(CLIENT, SERVER, 17, false, 0, &udp(40000, 5353, &d))), 0);
-        assert_eq!(bpf_run(&f, &ip4(CLIENT, SERVER, 6, false, 0, &udp(40000, 53, &d))), 0);
-        assert_eq!(bpf_run(&f, &ip4(CLIENT, SERVER, 1, false, 0, &[8, 0, 0, 0])), 0);
-        assert_eq!(bpf_run(&f, &ip4(CLIENT, SERVER, 17, false, 185, &udp(40000, 53, &d))), 0);
-        assert_eq!(bpf_run(&f, &ip6("fe80::5", "fe80::1", 6, &udp(40000, 53, &d))), 0);
-        assert_eq!(bpf_run(&f, &ip6("fe80::5", "fe80::1", 0, &udp(40000, 53, &d))), 0); // hop-by-hop header first
+        assert_eq!(
+            bpf_run(
+                &f,
+                &ip4(CLIENT, SERVER, 17, false, 0, &udp(40000, 5353, &d))
+            ),
+            0
+        );
+        assert_eq!(
+            bpf_run(&f, &ip4(CLIENT, SERVER, 6, false, 0, &udp(40000, 53, &d))),
+            0
+        );
+        assert_eq!(
+            bpf_run(&f, &ip4(CLIENT, SERVER, 1, false, 0, &[8, 0, 0, 0])),
+            0
+        );
+        assert_eq!(
+            bpf_run(
+                &f,
+                &ip4(CLIENT, SERVER, 17, false, 185, &udp(40000, 53, &d))
+            ),
+            0
+        );
+        assert_eq!(
+            bpf_run(&f, &ip6("fe80::5", "fe80::1", 6, &udp(40000, 53, &d))),
+            0
+        );
+        assert_eq!(
+            bpf_run(&f, &ip6("fe80::5", "fe80::1", 0, &udp(40000, 53, &d))),
+            0
+        ); // hop-by-hop header first
         assert_eq!(bpf_run(&f, &[0x10, 2, 3]), 0);
         assert_eq!(bpf_run(&f, &[]), 0);
         // Unfragmented, but the first fragment (offset 0, MF set) still carries the UDP header: accepted.
-        assert_ne!(bpf_run(&f, &ip4(CLIENT, SERVER, 17, false, 0x2000, &udp(40000, 53, &d))), 0);
+        assert_ne!(
+            bpf_run(
+                &f,
+                &ip4(CLIENT, SERVER, 17, false, 0x2000, &udp(40000, 53, &d))
+            ),
+            0
+        );
     }
 
     #[test]
     fn parses_queries_and_responses_from_both_directions() {
         let q = parse_packet(&query4(0xbeef, 40000)).unwrap();
-        assert_eq!((q.client, q.client_port, q.server, q.txid, q.is_response), (Ipv4Addr::from(CLIENT).into(), 40000, Ipv4Addr::from(SERVER).into(), 0xbeef, false));
+        assert_eq!(
+            (q.client, q.client_port, q.server, q.txid, q.is_response),
+            (
+                Ipv4Addr::from(CLIENT).into(),
+                40000,
+                Ipv4Addr::from(SERVER).into(),
+                0xbeef,
+                false
+            )
+        );
         let r = parse_packet(&response4(0xbeef, 40000)).unwrap();
-        assert_eq!((r.client, r.client_port, r.server, r.txid, r.is_response), (q.client, 40000, q.server, 0xbeef, true));
-        let q6 = parse_packet(&ip6("fe80::5", "fe80::1", 17, &udp(41000, 53, &dns(7, false)))).unwrap();
-        assert_eq!((q6.client, q6.txid), ("fe80::5".parse::<Ipv6Addr>().unwrap().into(), 7));
+        assert_eq!(
+            (r.client, r.client_port, r.server, r.txid, r.is_response),
+            (q.client, 40000, q.server, 0xbeef, true)
+        );
+        let q6 = parse_packet(&ip6(
+            "fe80::5",
+            "fe80::1",
+            17,
+            &udp(41000, 53, &dns(7, false)),
+        ))
+        .unwrap();
+        assert_eq!(
+            (q6.client, q6.txid),
+            ("fe80::5".parse::<Ipv6Addr>().unwrap().into(), 7)
+        );
         // not DNS: wrong ports/direction, too short, fragment
-        assert_eq!(parse_packet(&ip4(CLIENT, SERVER, 17, false, 0, &udp(40000, 5353, &dns(1, false)))), None);
-        assert_eq!(parse_packet(&ip4(SERVER, CLIENT, 17, false, 0, &udp(53, 40000, &dns(1, false)))), None); // "response" without QR bit
-        assert_eq!(parse_packet(&ip4(CLIENT, SERVER, 17, false, 0, &udp(40000, 53, &[1, 2, 3]))), None);
-        assert_eq!(parse_packet(&ip4(CLIENT, SERVER, 17, false, 185, &udp(40000, 53, &dns(1, false)))), None);
+        assert_eq!(
+            parse_packet(&ip4(
+                CLIENT,
+                SERVER,
+                17,
+                false,
+                0,
+                &udp(40000, 5353, &dns(1, false))
+            )),
+            None
+        );
+        assert_eq!(
+            parse_packet(&ip4(
+                SERVER,
+                CLIENT,
+                17,
+                false,
+                0,
+                &udp(53, 40000, &dns(1, false))
+            )),
+            None
+        ); // "response" without QR bit
+        assert_eq!(
+            parse_packet(&ip4(
+                CLIENT,
+                SERVER,
+                17,
+                false,
+                0,
+                &udp(40000, 53, &[1, 2, 3])
+            )),
+            None
+        );
+        assert_eq!(
+            parse_packet(&ip4(
+                CLIENT,
+                SERVER,
+                17,
+                false,
+                185,
+                &udp(40000, 53, &dns(1, false))
+            )),
+            None
+        );
         assert_eq!(parse_packet(&[]), None);
     }
 
@@ -582,7 +828,10 @@ mod tests {
         assert_eq!(t.stats(t0 + Duration::from_secs(9)).samples, 0);
         // …and the same txid can be used again later (fresh query replaces the stale one)
         t.feed(t0 + Duration::from_secs(10), &query4(1, 40000));
-        t.feed(t0 + Duration::from_secs(10) + Duration::from_millis(25), &response4(1, 40000));
+        t.feed(
+            t0 + Duration::from_secs(10) + Duration::from_millis(25),
+            &response4(1, 40000),
+        );
         let s = t.stats(t0 + Duration::from_secs(11));
         assert_eq!(s.samples, 1);
         assert!((s.median_ms.unwrap() - 25.0).abs() < 0.5, "{s:?}");
@@ -604,7 +853,10 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Tracker::default();
         for i in 0..5000u32 {
-            t.feed(t0 + Duration::from_millis(i as u64), &query4(i as u16, 20000 + (i / 100) as u16));
+            t.feed(
+                t0 + Duration::from_millis(i as u64),
+                &query4(i as u16, 20000 + (i / 100) as u16),
+            );
         }
         assert!(t.pending.len() <= MAX_PENDING);
     }
@@ -612,7 +864,10 @@ mod tests {
     #[test]
     fn permission_hint_names_capability_and_command() {
         let h = permission_hint();
-        assert!(h.contains("CAP_NET_RAW") && h.contains("setcap cap_net_raw+ep /"), "{h}");
+        assert!(
+            h.contains("CAP_NET_RAW") && h.contains("setcap cap_net_raw+ep /"),
+            "{h}"
+        );
     }
 
     // ── real kernel on `lo` ──
@@ -623,7 +878,9 @@ mod tests {
     /// Runs three DNS exchanges (server answers after 40 ms) while a monitor created by `make`
     /// (on its own thread, so that capability changes stay local to it) listens on `lo`.
     /// `None` = cannot run here (no port 53 / no packet socket) – the caller skips.
-    fn exchange_on_loopback(make: impl FnOnce(u32) -> io::Result<Monitor> + Send + 'static) -> Option<(DnsStats, bool)> {
+    fn exchange_on_loopback(
+        make: impl FnOnce(u32) -> io::Result<Monitor> + Send + 'static,
+    ) -> Option<(DnsStats, bool)> {
         use std::net::UdpSocket;
         let _port = PORT_53.lock().unwrap_or_else(|e| e.into_inner());
         let server = match UdpSocket::bind("127.0.0.1:53") {
@@ -644,15 +901,22 @@ mod tests {
             Ok::<_, io::Error>((mon.stats(), mon.is_alive()))
         });
         if done_rx.recv_timeout(Duration::from_secs(5)).is_err() {
-            let e = worker.join().unwrap().expect_err("monitor started but never reported");
+            let e = worker
+                .join()
+                .unwrap()
+                .expect_err("monitor started but never reported");
             eprintln!("packet socket not available here, skipped: {e}");
             return None;
         }
         let srv = std::thread::spawn(move || {
-            server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut b = [0u8; 512];
             for _ in 0..3 {
-                let Ok((n, from)) = server.recv_from(&mut b) else { return };
+                let Ok((n, from)) = server.recv_from(&mut b) else {
+                    return;
+                };
                 std::thread::sleep(Duration::from_millis(40));
                 let mut r = b[..n].to_vec();
                 r[2] |= 0x80; // QR
@@ -682,7 +946,9 @@ mod tests {
     /// Real kernel on `lo`: a DNS exchange with a 40 ms server must come out as ≈ 40 ms.
     #[test]
     fn real_kernel_measures_a_delayed_answer_on_loopback() {
-        assert_forty_ms(exchange_on_loopback(|i| Monitor::start_with(open_unbound()?, None, i)));
+        assert_forty_ms(exchange_on_loopback(|i| {
+            Monitor::start_with(open_unbound()?, None, i)
+        }));
     }
 
     /// The point of opening early: after `CAP_NET_RAW` is gone, the socket opened before
@@ -692,7 +958,11 @@ mod tests {
         assert_forty_ms(exchange_on_loopback(|i| {
             let fd = open_unbound()?;
             crate::caps::drop_cap(crate::caps::CAP_NET_RAW)?;
-            assert_eq!(open_unbound().unwrap_err().kind(), io::ErrorKind::PermissionDenied, "capability should be gone");
+            assert_eq!(
+                open_unbound().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "capability should be gone"
+            );
             Monitor::start_with(fd, None, i)
         }));
     }
@@ -709,11 +979,17 @@ mod tests {
         let slot: &'static Slot = Box::leak(Box::new(Slot::new()));
         slot.open_with(|| Ok(some_fd())).unwrap();
         slot.open_with(|| panic!("opened twice")).unwrap(); // idempotent
-        let (fd, early) = slot.acquire(Duration::from_millis(50), || panic!("must use the early socket")).unwrap();
+        let (fd, early) = slot
+            .acquire(Duration::from_millis(50), || {
+                panic!("must use the early socket")
+            })
+            .unwrap();
         assert!(early);
         // second monitor while the first one runs: waits, then reports "in use"
         let t0 = Instant::now();
-        let busy = slot.acquire(Duration::from_millis(100), || panic!("no")).unwrap_err();
+        let busy = slot
+            .acquire(Duration::from_millis(100), || panic!("no"))
+            .unwrap_err();
         assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
         assert!(t0.elapsed() >= Duration::from_millis(90));
         // …but it gets the socket as soon as the first one gives it back
@@ -721,7 +997,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
             slot.give_back(fd);
         });
-        let (_fd, early) = slot.acquire(Duration::from_secs(2), || panic!("no")).unwrap();
+        let (_fd, early) = slot
+            .acquire(Duration::from_secs(2), || panic!("no"))
+            .unwrap();
         assert!(early);
         back.join().unwrap();
     }
@@ -734,9 +1012,20 @@ mod tests {
         assert!(!early_a && !early_b);
         // Refused at start (no capability): stays refused, nobody retries blindly.
         let refused = Slot::new();
-        let e = refused.open_with(|| Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap_err();
+        let e = refused
+            .open_with(|| Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+            .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(refused.acquire(Duration::ZERO, || panic!("no retry")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(refused.open_with(|| panic!("no retry")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            refused
+                .acquire(Duration::ZERO, || panic!("no retry"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            refused.open_with(|| panic!("no retry")).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 }

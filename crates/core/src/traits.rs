@@ -86,7 +86,10 @@ pub trait ActiveProbe: Send + Sync {
     /// Like [`ActiveProbe::probe`], plus the time the name resolution took (where the
     /// probe resolved a host name). Backends that cannot tell keep the default.
     fn probe_report(&self, iface: &str, url: &str) -> ProbeReport {
-        ProbeReport { outcome: self.probe(iface, url), dns_ms: None }
+        ProbeReport {
+            outcome: self.probe(iface, url),
+            dns_ms: None,
+        }
     }
 }
 

@@ -101,7 +101,9 @@ impl Nl80211 {
         }
         let s = GenlSocket::open().map_err(map_err)?;
         let f = s.resolve_family(FAMILY).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => BackendError::Unsupported("nl80211 not available (kernel without cfg80211?)"),
+            io::ErrorKind::NotFound => {
+                BackendError::Unsupported("nl80211 not available (kernel without cfg80211?)")
+            }
             _ => map_err(e),
         })?;
         lock(&self.cache).family = Some(f.clone());
@@ -111,11 +113,15 @@ impl Nl80211 {
     /// One request over a fresh socket (cheap, avoids state).
     fn request(&self, cmd: u8, flags: u16, attrs: &[u8]) -> BResult<Vec<(u8, Vec<u8>)>> {
         let fam = self.family()?;
-        GenlSocket::open().map_err(map_err)?.request(fam.id, flags, cmd, attrs).map_err(map_err)
+        GenlSocket::open()
+            .map_err(map_err)?
+            .request(fam.id, flags, cmd, attrs)
+            .map_err(map_err)
     }
 
     fn ifindex(iface: &str) -> BResult<u32> {
-        sysnet::ifindex(iface).ok_or_else(|| BackendError::Io(format!("Interface '{iface}' not found")))
+        sysnet::ifindex(iface)
+            .ok_or_else(|| BackendError::Io(format!("Interface '{iface}' not found")))
     }
 
     fn interfaces(&self) -> BResult<Vec<Iface>> {
@@ -149,9 +155,17 @@ impl Nl80211 {
         }
         let found = match sysnet::ifindex(iface) {
             Some(ix) => dhcp::find(iface, ix, ipv4, now_ms()),
-            None => dhcp::Found { lease: None, note: format!("Interface '{iface}' not found") },
+            None => dhcp::Found {
+                lease: None,
+                note: format!("Interface '{iface}' not found"),
+            },
         };
-        lock(&self.cache).dhcp = Some((Instant::now(), iface.to_string(), ipv4.to_vec(), found.clone()));
+        lock(&self.cache).dhcp = Some((
+            Instant::now(),
+            iface.to_string(),
+            ipv4.to_vec(),
+            found.clone(),
+        ));
         found
     }
 
@@ -175,7 +189,10 @@ impl Nl80211 {
 
     /// Station info of the currently associated AP (exactly one in managed mode).
     fn current_station(&self, ifindex: u32, bssid: [u8; 6]) -> Option<Station> {
-        self.stations(ifindex).ok()?.into_iter().find(|s| s.mac == bssid)
+        self.stations(ifindex)
+            .ok()?
+            .into_iter()
+            .find(|s| s.mac == bssid)
     }
 }
 
@@ -215,7 +232,13 @@ impl ConnectionMonitor for Nl80211 {
             .ok_or(BackendError::Unsupported("driver reports no signal in dBm"))?;
         let ssid = cur
             .ssid()
-            .or_else(|| self.interfaces().ok()?.into_iter().find(|i| i.ifindex == ifindex)?.ssid)
+            .or_else(|| {
+                self.interfaces()
+                    .ok()?
+                    .into_iter()
+                    .find(|i| i.ifindex == ifindex)?
+                    .ssid
+            })
             .unwrap_or_default();
         let band = Band::from_freq_mhz(cur.freq_mhz);
         Ok(Some(ConnectionInfo {
@@ -236,7 +259,9 @@ impl ConnectionMonitor for Nl80211 {
 
     fn details(&self, iface: &str) -> BResult<NetworkDetails> {
         if !sysnet::valid_iface(iface) {
-            return Err(BackendError::Io(format!("invalid interface name '{iface}'")));
+            return Err(BackendError::Io(format!(
+                "invalid interface name '{iface}'"
+            )));
         }
         let addrs = sysnet::ipv4_addrs(iface);
         let ipv4 = addrs.first().copied();
@@ -249,11 +274,13 @@ impl ConnectionMonitor for Nl80211 {
         let proxy = self.proxy_info();
         // WPAD: only DHCP option 252 is visible. "None" is claimed only where the
         // source says it asked for the option (NetworkManager); otherwise unknown.
-        let wpad = lease.as_ref().and_then(|l| match (&l.wpad, l.wpad_checked) {
-            (Some(url), _) => Some(Some(url.clone())),
-            (None, true) => Some(None),
-            (None, false) => None,
-        });
+        let wpad = lease
+            .as_ref()
+            .and_then(|l| match (&l.wpad, l.wpad_checked) {
+                (Some(url), _) => Some(Some(url.clone())),
+                (None, true) => Some(None),
+                (None, false) => None,
+            });
         Ok(NetworkDetails {
             mac: sysnet::mac(iface).unwrap_or_default(),
             ipv4: addrs.iter().map(|(ip, _)| *ip).collect(),
@@ -277,7 +304,11 @@ impl WifiScanner for Nl80211 {
     /// Passive: kernel cache. Entries without a dBm value are omitted.
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>> {
         let ifindex = Self::ifindex(iface)?;
-        Ok(self.bss_list(ifindex)?.iter().filter_map(Bss::to_ap_entry).collect())
+        Ok(self
+            .bss_list(ifindex)?
+            .iter()
+            .filter_map(Bss::to_ap_entry)
+            .collect())
     }
 }
 
@@ -305,14 +336,19 @@ impl LinkStatsSource for Nl80211 {
 }
 
 fn is_timeout(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
 }
 
 impl EventSource for Nl80211 {
     fn subscribe(&self, iface: &str) -> BResult<Receiver<DiagEvent>> {
         let ifindex = Self::ifindex(iface)?;
         let fam = self.family()?;
-        let group = fam.group(GROUP_MLME).ok_or(BackendError::Unsupported("nl80211 group 'mlme' missing"))?;
+        let group = fam
+            .group(GROUP_MLME)
+            .ok_or(BackendError::Unsupported("nl80211 group 'mlme' missing"))?;
         let sock = GenlSocket::open().map_err(map_err)?;
         sock.add_membership(group).map_err(map_err)?;
         sock.set_timeout(Duration::from_secs(1)).map_err(map_err)?;
@@ -335,7 +371,13 @@ impl EventSource for Nl80211 {
 
 /// Ends when the receiver is gone (at the latest at the next event)
 /// or the socket becomes faulty.
-fn event_loop(sock: GenlSocket, family: u16, ifindex: u32, mut dec: EventDecoder, tx: mpsc::Sender<DiagEvent>) {
+fn event_loop(
+    sock: GenlSocket,
+    family: u16,
+    ifindex: u32,
+    mut dec: EventDecoder,
+    tx: mpsc::Sender<DiagEvent>,
+) {
     let lookup = Nl80211::new(); // only for SSID lookup on connect
     let mut buf = Vec::new();
     loop {
@@ -345,7 +387,9 @@ fn event_loop(sock: GenlSocket, family: u16, ifindex: u32, mut dec: EventDecoder
                     if m.ty != family {
                         continue;
                     }
-                    let Some(g) = netlink::genl(m.payload) else { continue };
+                    let Some(g) = netlink::genl(m.payload) else {
+                        continue;
+                    };
                     for mut ev in dec.feed(now_ms(), g.cmd, g.attrs) {
                         if let DiagEvent::Connect { bssid, ssid, .. } = &mut ev
                             && ssid.is_empty()
@@ -363,7 +407,10 @@ fn event_loop(sock: GenlSocket, family: u16, ifindex: u32, mut dec: EventDecoder
             Err(e) if is_timeout(&e) => {}
             Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => {
                 // The kernel dropped messages: make that visible.
-                let ev = DiagEvent::SupplicantState { ts: now_ms(), state: "Netlink buffer overflow – events may be missing".into() };
+                let ev = DiagEvent::SupplicantState {
+                    ts: now_ms(),
+                    state: "Netlink buffer overflow – events may be missing".into(),
+                };
                 if tx.send(ev).is_err() {
                     return;
                 }
@@ -394,8 +441,12 @@ pub struct EarlyInit {
 pub fn early_init() -> EarlyInit {
     let had = caps::effective(caps::CAP_NET_RAW).unwrap_or(false);
     let dns_listener = dnsmon::early_open().is_ok();
-    let net_raw_dropped = had && caps::kernel_at_least(5, 7) && caps::drop_cap(caps::CAP_NET_RAW).is_ok();
-    EarlyInit { dns_listener, net_raw_dropped }
+    let net_raw_dropped =
+        had && caps::kernel_at_least(5, 7) && caps::drop_cap(caps::CAP_NET_RAW).is_ok();
+    EarlyInit {
+        dns_listener,
+        net_raw_dropped,
+    }
 }
 
 /// Ready-wired sources for the `Monitor`.
@@ -428,7 +479,10 @@ mod tests {
             Err(BackendError::Unsupported(w)) => eprintln!("unsupported: {w}"),
             Err(e) => panic!("unexpected error: {e}"),
         }
-        assert!(matches!(nl.current("no-such-iface"), Err(BackendError::Io(_))));
+        assert!(matches!(
+            nl.current("no-such-iface"),
+            Err(BackendError::Io(_))
+        ));
         assert!(matches!(nl.details("../etc"), Err(BackendError::Io(_))));
     }
 
@@ -440,7 +494,10 @@ mod tests {
         let p = s.performance.sample("lo").unwrap();
         assert!(p.tcp_note.is_some() && p.dns_note.is_some(), "{p:?}");
         assert_ne!(p.dns_note.as_deref(), Some("Simulated values."));
-        assert!(matches!(s.performance.sample("../etc"), Err(BackendError::Io(_))));
+        assert!(matches!(
+            s.performance.sample("../etc"),
+            Err(BackendError::Io(_))
+        ));
     }
 
     #[test]
@@ -460,9 +517,15 @@ mod tests {
         let d = Nl80211::new().details("lo").unwrap();
         assert!(d.ipv4.contains(&Ipv4Addr::LOCALHOST));
         assert_eq!(d.dhcp_enabled, None);
-        assert_eq!((d.dhcp_server, d.lease_obtained, d.lease_expires, d.wpad), (None, None, None, None));
+        assert_eq!(
+            (d.dhcp_server, d.lease_obtained, d.lease_expires, d.wpad),
+            (None, None, None, None)
+        );
         let note = d.dhcp_note.unwrap();
-        assert!(note.starts_with("No DHCP information could be read."), "{note}");
+        assert!(
+            note.starts_with("No DHCP information could be read."),
+            "{note}"
+        );
         assert!(note.contains("kernel address lifetime: none"), "{note}");
         assert!(d.proxy.is_some());
         assert!(d.proxy_note.unwrap().contains("not visible here"));

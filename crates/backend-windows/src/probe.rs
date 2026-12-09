@@ -13,7 +13,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::windows::io::AsRawSocket;
 
 use socket2::{Domain, Protocol, Socket, Type};
-use windows_sys::Win32::Networking::WinSock::{IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET, setsockopt};
+use windows_sys::Win32::Networking::WinSock::{
+    IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET, setsockopt,
+};
 
 use wifi_wabbit_core::http_probe::{self, TIMEOUT};
 use wifi_wabbit_core::models::ProbeOutcome;
@@ -24,11 +26,27 @@ use crate::{iphlp, util};
 pub struct HttpProbe;
 
 fn bind_to_interface(s: &Socket, ipv6: bool, if_index: u32) -> io::Result<()> {
-    let (level, opt) = if ipv6 { (IPPROTO_IPV6, IPV6_UNICAST_IF) } else { (IPPROTO_IP, IP_UNICAST_IF) };
+    let (level, opt) = if ipv6 {
+        (IPPROTO_IPV6, IPV6_UNICAST_IF)
+    } else {
+        (IPPROTO_IP, IP_UNICAST_IF)
+    };
     let value = util::unicast_if_value(ipv6, if_index);
     // SAFETY: valid socket handle; `value` is a 4-byte DWORD that lives across the call.
-    let rc = unsafe { setsockopt(s.as_raw_socket() as SOCKET, level, opt, &value as *const u32 as *const u8, 4) };
-    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    let rc = unsafe {
+        setsockopt(
+            s.as_raw_socket() as SOCKET,
+            level,
+            opt,
+            &value as *const u32 as *const u8,
+            4,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn connect(addr: SocketAddr, if_index: u32) -> io::Result<TcpStream> {
@@ -40,8 +58,12 @@ fn connect(addr: SocketAddr, if_index: u32) -> io::Result<TcpStream> {
 
 fn run_report(iface: &str, url: &str) -> (ProbeOutcome, Option<u32>) {
     // An adapter we cannot resolve is a failure – never a measurement over some other adapter.
-    let Some(guid) = util::guid_from_str(iface) else { return (ProbeOutcome::TcpRefused { duration_ms: 0 }, None) };
-    let Ok(if_index) = iphlp::if_index(&guid) else { return (ProbeOutcome::TcpRefused { duration_ms: 0 }, None) };
+    let Some(guid) = util::guid_from_str(iface) else {
+        return (ProbeOutcome::TcpRefused { duration_ms: 0 }, None);
+    };
+    let Ok(if_index) = iphlp::if_index(&guid) else {
+        return (ProbeOutcome::TcpRefused { duration_ms: 0 }, None);
+    };
     http_probe::run_report(&|addr| connect(addr, if_index), url)
 }
 

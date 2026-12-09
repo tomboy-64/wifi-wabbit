@@ -10,8 +10,8 @@
 use std::collections::VecDeque;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Shape, Stroke,
-    TextStyle, Ui, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect,
+    Response, RichText, Sense, Shape, Stroke, TextStyle, Ui, pos2, vec2,
 };
 use wifi_wabbit_core::models::{Feature, TimestampMs, now_ms};
 use wifi_wabbit_core::monitor::{ProbeState, RSSI_WINDOW_MS};
@@ -56,11 +56,23 @@ pub fn apply(ctx: &egui::Context) {
 
     ctx.global_style_mut(|s| {
         s.text_styles = [
-            (TextStyle::Small, FontId::new(SMALL, FontFamily::Proportional)),
+            (
+                TextStyle::Small,
+                FontId::new(SMALL, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(BODY, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(BODY, FontFamily::Proportional)),
-            (TextStyle::Heading, FontId::new(HEADING, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(MONO, FontFamily::Monospace)),
+            (
+                TextStyle::Button,
+                FontId::new(BODY, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Heading,
+                FontId::new(HEADING, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(MONO, FontFamily::Monospace),
+            ),
         ]
         .into();
         s.spacing.item_spacing = vec2(8.0, 6.0);
@@ -101,11 +113,22 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     const PAD_X: f32 = 7.0;
     const PAD_Y: f32 = 2.0;
     let wrap = (ui.max_rect().width() - 2.0 * PAD_X - 4.0).max(40.0);
-    let galley = ui.painter().layout(text.to_string(), FontId::new(SMALL, FontFamily::Proportional), color, wrap);
+    let galley = ui.painter().layout(
+        text.to_string(),
+        FontId::new(SMALL, FontFamily::Proportional),
+        color,
+        wrap,
+    );
     let size = galley.size() + vec2(2.0 * PAD_X, 2.0 * PAD_Y);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, color), egui::StrokeKind::Inside);
-    ui.painter().galley(rect.min + vec2(PAD_X, PAD_Y), galley, color);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.min + vec2(PAD_X, PAD_Y), galley, color);
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {
@@ -140,7 +163,11 @@ pub struct Row<'a> {
 
 impl<'a> Row<'a> {
     pub fn new(key: &'a str, add: impl FnOnce(&mut Ui) + 'a) -> Self {
-        Self { key, tip: None, add: Box::new(add) }
+        Self {
+            key,
+            tip: None,
+            add: Box::new(add),
+        }
     }
 
     /// Plain (wrapping) text value.
@@ -175,9 +202,22 @@ pub fn hint_label(ui: &mut Ui, key: &str, tip: Option<&str>) {
     let r = ui.label(muted(key));
     if let Some(t) = tip {
         // Underline exactly the text (a label's rect may be wider than its text).
-        let text_w = ui.painter().layout_no_wrap(key.to_string(), FontId::new(BODY, FontFamily::Proportional), MUTED).size().x;
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(
+                key.to_string(),
+                FontId::new(BODY, FontFamily::Proportional),
+                MUTED,
+            )
+            .size()
+            .x;
         let y = r.rect.bottom() - 1.0;
-        ui.painter().extend(Shape::dotted_line(&[pos2(r.rect.left(), y), pos2(r.rect.left() + text_w, y)], MUTED, 3.0, 0.7));
+        ui.painter().extend(Shape::dotted_line(
+            &[pos2(r.rect.left(), y), pos2(r.rect.left() + text_w, y)],
+            MUTED,
+            3.0,
+            0.7,
+        ));
         tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), t);
     }
 }
@@ -187,14 +227,21 @@ pub fn hint_label(ui: &mut Ui, key: &str, tip: Option<&str>) {
 pub fn kv_table(ui: &mut Ui, id: &str, rows: Vec<Row<'_>>) {
     let w = ui.available_width();
     if w >= KV_STACK_BELOW {
-        egui::Grid::new(id).num_columns(2).spacing([16.0, 6.0]).min_row_height(SMALL + 8.0).max_col_width(w * 0.64).show(ui, |ui| {
-            for r in rows {
-                // Top-aligned cells: a multi-line value (DNS servers …) starts level with its key.
-                ui.with_layout(Layout::top_down(Align::Min), |ui| hint_label(ui, r.key, r.tip));
-                ui.with_layout(Layout::top_down(Align::Min), |ui| (r.add)(ui));
-                ui.end_row();
-            }
-        });
+        egui::Grid::new(id)
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .min_row_height(SMALL + 8.0)
+            .max_col_width(w * 0.64)
+            .show(ui, |ui| {
+                for r in rows {
+                    // Top-aligned cells: a multi-line value (DNS servers …) starts level with its key.
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        hint_label(ui, r.key, r.tip)
+                    });
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| (r.add)(ui));
+                    ui.end_row();
+                }
+            });
     } else {
         for r in rows {
             ui.vertical(|ui| {
@@ -260,7 +307,10 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     let p = ui.painter_at(rect);
     let font = FontId::new(SMALL, FontFamily::Proportional);
 
-    let plot = Rect::from_min_max(pos2(rect.left() + 38.0, rect.top() + 4.0), pos2(rect.right() - 4.0, rect.bottom() - 20.0));
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 38.0, rect.top() + 4.0),
+        pos2(rect.right() - 4.0, rect.bottom() - 20.0),
+    );
     p.rect_filled(plot, 4.0, Color32::from_rgb(12, 12, 14));
     let (lo, hi) = (-95.0_f32, -30.0_f32);
     let y_of = |dbm: f32| plot.bottom() - (dbm.clamp(lo, hi) - lo) / (hi - lo) * plot.height();
@@ -273,21 +323,62 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     // dBm axis
     for g in [-40.0_f32, -60.0, -70.0, -90.0] {
         let y = y_of(g);
-        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, CARD_BORDER.gamma_multiply(0.7)));
-        p.text(pos2(plot.left() - 5.0, y), Align2::RIGHT_CENTER, format!("{g:.0}"), font.clone(), MUTED);
+        p.line_segment(
+            [pos2(plot.left(), y), pos2(plot.right(), y)],
+            Stroke::new(1.0, CARD_BORDER.gamma_multiply(0.7)),
+        );
+        p.text(
+            pos2(plot.left() - 5.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{g:.0}"),
+            font.clone(),
+            MUTED,
+        );
     }
     // time axis
     let ty = plot.bottom() + 3.0;
-    p.text(pos2(plot.left(), ty), Align2::LEFT_TOP, "2 min ago", font.clone(), MUTED);
-    p.text(pos2(plot.center().x, ty), Align2::CENTER_TOP, "1 min", font.clone(), MUTED);
-    p.text(pos2(plot.right(), ty), Align2::RIGHT_TOP, "now", font.clone(), MUTED);
+    p.text(
+        pos2(plot.left(), ty),
+        Align2::LEFT_TOP,
+        "2 min ago",
+        font.clone(),
+        MUTED,
+    );
+    p.text(
+        pos2(plot.center().x, ty),
+        Align2::CENTER_TOP,
+        "1 min",
+        font.clone(),
+        MUTED,
+    );
+    p.text(
+        pos2(plot.right(), ty),
+        Align2::RIGHT_TOP,
+        "now",
+        font.clone(),
+        MUTED,
+    );
 
     let now = now_ms();
-    let x_of = |t: TimestampMs| plot.left() + ((t - (now - RSSI_WINDOW_MS)) as f32 / RSSI_WINDOW_MS as f32).clamp(0.0, 1.0) * plot.width();
-    let pts: Vec<_> = data.iter().filter(|(t, _)| now - *t <= RSSI_WINDOW_MS).map(|&(t, v)| pos2(x_of(t), y_of(v as f32))).collect();
+    let x_of = |t: TimestampMs| {
+        plot.left()
+            + ((t - (now - RSSI_WINDOW_MS)) as f32 / RSSI_WINDOW_MS as f32).clamp(0.0, 1.0)
+                * plot.width()
+    };
+    let pts: Vec<_> = data
+        .iter()
+        .filter(|(t, _)| now - *t <= RSSI_WINDOW_MS)
+        .map(|&(t, v)| pos2(x_of(t), y_of(v as f32)))
+        .collect();
 
     if pts.len() < 2 {
-        p.text(plot.center(), Align2::CENTER_CENTER, "waiting for samples …", font, MUTED);
+        p.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            "waiting for samples …",
+            font,
+            MUTED,
+        );
     } else {
         p.add(Shape::line(pts.clone(), Stroke::new(2.0, PASSIVE)));
     }
@@ -295,7 +386,11 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     // Marker + label for the current value
     if let (Some(&pt), Some(&(_, v))) = (pts.last(), data.back()) {
         p.circle_filled(pt, 4.5, rssi_color(v));
-        let g = p.layout_no_wrap(format!("{v} dBm"), FontId::new(SMALL, FontFamily::Proportional), rssi_color(v));
+        let g = p.layout_no_wrap(
+            format!("{v} dBm"),
+            FontId::new(SMALL, FontFamily::Proportional),
+            rssi_color(v),
+        );
         let mut r = Align2::RIGHT_BOTTOM.anchor_size(pos2(pt.x - 8.0, pt.y - 4.0), g.size());
         if r.top() < plot.top() {
             r = r.translate(vec2(0.0, plot.top() - r.top() + 8.0));
@@ -308,10 +403,18 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     let hovered = resp
         .hover_pos()
         .filter(|h| plot.contains(*h))
-        .and_then(|h| data.iter().filter(|(t, _)| now - *t <= RSSI_WINDOW_MS).min_by(|a, b| (x_of(a.0) - h.x).abs().total_cmp(&(x_of(b.0) - h.x).abs())).copied());
+        .and_then(|h| {
+            data.iter()
+                .filter(|(t, _)| now - *t <= RSSI_WINDOW_MS)
+                .min_by(|a, b| (x_of(a.0) - h.x).abs().total_cmp(&(x_of(b.0) - h.x).abs()))
+                .copied()
+        });
     if let Some((t, v)) = hovered {
         let (x, y) = (x_of(t), y_of(v as f32));
-        p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, TEXT.gamma_multiply(0.5)));
+        p.line_segment(
+            [pos2(x, plot.top()), pos2(x, plot.bottom())],
+            Stroke::new(1.0, TEXT.gamma_multiply(0.5)),
+        );
         p.circle_stroke(pos2(x, y), 5.0, Stroke::new(1.5, TEXT));
     }
     let max = (ui.ctx().content_rect().width() - 32.0).clamp(160.0, 380.0);
@@ -319,7 +422,11 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
         ui.set_max_width(max);
         if let Some((t, v)) = hovered {
             let ago = (now - t).max(0) / 1000;
-            ui.label(RichText::new(format!("{v} dBm · {} · {ago} s ago", rssi_quality(v))).strong().color(rssi_color(v)));
+            ui.label(
+                RichText::new(format!("{v} dBm · {} · {ago} s ago", rssi_quality(v)))
+                    .strong()
+                    .color(rssi_color(v)),
+            );
             ui.separator();
         }
         ui.add(egui::Label::new(RSSI_TIP).wrap());
@@ -329,15 +436,38 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
 /// k/v/r chip. Honestly three-valued: measured / inference / not measurable.
 pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, extra: Option<&str>) {
     let (text, color, tip) = match f {
-        Feature::Supported => (letter.to_string(), OK, "supported – read directly from the IEs"),
-        Feature::NotSupported => (format!("{letter}\u{2212}"), MUTED, "not offered – read directly from the IEs"),
-        Feature::Inferred(true) => (format!("~{letter}"), WARN, "INFERENCE: probably used (not a measurement)"),
-        Feature::Inferred(false) => (format!("~{letter}\u{2212}"), MUTED, "INFERENCE: probably not used (not a measurement)"),
-        Feature::NotMeasurable => (format!("{letter}?"), MUTED, "not measurable on this platform / with this data"),
+        Feature::Supported => (
+            letter.to_string(),
+            OK,
+            "supported – read directly from the IEs",
+        ),
+        Feature::NotSupported => (
+            format!("{letter}\u{2212}"),
+            MUTED,
+            "not offered – read directly from the IEs",
+        ),
+        Feature::Inferred(true) => (
+            format!("~{letter}"),
+            WARN,
+            "INFERENCE: probably used (not a measurement)",
+        ),
+        Feature::Inferred(false) => (
+            format!("~{letter}\u{2212}"),
+            MUTED,
+            "INFERENCE: probably not used (not a measurement)",
+        ),
+        Feature::NotMeasurable => (
+            format!("{letter}?"),
+            MUTED,
+            "not measurable on this platform / with this data",
+        ),
     };
     let tip = match extra {
         Some(e) => format!("{tip}\n{e}"),
         None => tip.to_string(),
     };
-    tip_ui(ui.label(RichText::new(text).monospace().strong().color(color)), &tip);
+    tip_ui(
+        ui.label(RichText::new(text).monospace().strong().color(color)),
+        &tip,
+    );
 }

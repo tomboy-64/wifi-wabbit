@@ -90,9 +90,24 @@ fn columns_for(width: f32) -> usize {
 fn layout(cols: usize) -> (&'static [Card], &'static [&'static [Card]]) {
     use Card::*;
     match cols {
-        1 => (&[], &[&[Connection, Profile, Timeline, Findings, OwnAps, OtherAps, Probe]]),
-        2 => (&[Timeline], &[&[Connection, Findings, Probe], &[Profile, OwnAps, OtherAps]]),
-        _ => (&[Timeline], &[&[Connection, Findings], &[Profile, Probe], &[OwnAps, OtherAps]]),
+        1 => (
+            &[],
+            &[&[
+                Connection, Profile, Timeline, Findings, OwnAps, OtherAps, Probe,
+            ]],
+        ),
+        2 => (
+            &[Timeline],
+            &[&[Connection, Findings, Probe], &[Profile, OwnAps, OtherAps]],
+        ),
+        _ => (
+            &[Timeline],
+            &[
+                &[Connection, Findings],
+                &[Profile, Probe],
+                &[OwnAps, OtherAps],
+            ],
+        ),
     }
 }
 
@@ -109,8 +124,16 @@ impl WabbitApp {
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         let monitor = Monitor::spawn(sources, log_dir, waker);
-        let url_edit = monitor.settings.lock().map(|s| s.probe_url.clone()).unwrap_or_default();
-        Self { monitor, url_edit, jump: None }
+        let url_edit = monitor
+            .settings
+            .lock()
+            .map(|s| s.probe_url.clone())
+            .unwrap_or_default();
+        Self {
+            monitor,
+            url_edit,
+            jump: None,
+        }
     }
 
     fn settings(&self) -> SharedSettings {
@@ -118,14 +141,23 @@ impl WabbitApp {
     }
 
     fn with_settings<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> R {
-        f(&mut self.monitor.settings.lock().unwrap_or_else(|e| e.into_inner()))
+        f(&mut self
+            .monitor
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()))
     }
 
     fn header(&mut self, ui: &mut egui::Ui, st: &UiState) {
         let cfg = self.with_settings(|s| s.clone());
         let ctx = ui.ctx().clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("wifi-wabbit").strong().size(theme::HEADING).color(PASSIVE));
+            ui.label(
+                RichText::new("wifi-wabbit")
+                    .strong()
+                    .size(theme::HEADING)
+                    .color(PASSIVE),
+            );
             ui.label(theme::muted(concat!("v", env!("CARGO_PKG_VERSION"))).small());
 
             // 2 · Adapter selection and isolation
@@ -136,16 +168,30 @@ impl WabbitApp {
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| "Select adapter".into());
             let combo_w = (ui.available_width() - 16.0).clamp(150.0, 300.0);
-            egui::ComboBox::from_id_salt("adapter").selected_text(current).width(combo_w).show_ui(ui, |ui| {
-                for a in &st.adapters {
-                    let mut sel = cfg.adapter_id.clone();
-                    if ui.selectable_value(&mut sel, Some(a.id.clone()), format!("{}  ({})", a.name, a.id)).clicked() {
-                        self.with_settings(|s| s.adapter_id = sel.clone());
+            egui::ComboBox::from_id_salt("adapter")
+                .selected_text(current)
+                .width(combo_w)
+                .show_ui(ui, |ui| {
+                    for a in &st.adapters {
+                        let mut sel = cfg.adapter_id.clone();
+                        if ui
+                            .selectable_value(
+                                &mut sel,
+                                Some(a.id.clone()),
+                                format!("{}  ({})", a.name, a.id),
+                            )
+                            .clicked()
+                        {
+                            self.with_settings(|s| s.adapter_id = sel.clone());
+                        }
                     }
-                }
-            });
+                });
 
-            let rec_label = if cfg.recording { RichText::new("Stop").color(BAD) } else { RichText::new("Record") };
+            let rec_label = if cfg.recording {
+                RichText::new("Stop").color(BAD)
+            } else {
+                RichText::new("Record")
+            };
             if ui.button(rec_label).clicked() {
                 self.with_settings(|s| s.recording = !s.recording);
             }
@@ -155,7 +201,11 @@ impl WabbitApp {
                 egui::gui_zoom::zoom_out(&ctx);
             }
             let zoom = format!("{:.0} %", ctx.zoom_factor() * 100.0);
-            if ui.button(zoom).on_hover_text("Text size – click to reset to 100 %").clicked() {
+            if ui
+                .button(zoom)
+                .on_hover_text("Text size – click to reset to 100 %")
+                .clicked()
+            {
                 ctx.set_zoom_factor(1.0);
             }
             if ui.button("A+").on_hover_text("Larger text").clicked() {
@@ -175,8 +225,13 @@ impl WabbitApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for (sec, label) in Section::ALL {
-                let accent = if sec == Section::Active { ACTIVE } else { PASSIVE };
-                let button = egui::Button::new(RichText::new(label).strong().color(accent)).min_size(egui::vec2(0.0, 34.0));
+                let accent = if sec == Section::Active {
+                    ACTIVE
+                } else {
+                    PASSIVE
+                };
+                let button = egui::Button::new(RichText::new(label).strong().color(accent))
+                    .min_size(egui::vec2(0.0, 34.0));
                 if ui.add(button).clicked() {
                     self.jump = Some(sec);
                 }
@@ -256,7 +311,12 @@ impl WabbitApp {
 impl eframe::App for WabbitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let st: UiState = self.monitor.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let st: UiState = self
+            .monitor
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let screen = ctx.content_rect();
         let cols = columns_for(screen.width());
         let compact = screen.height() < COMPACT_HEIGHT;
@@ -274,23 +334,28 @@ impl eframe::App for WabbitApp {
         }
         if dock_log {
             let rec = self.with_settings(|s| s.recording);
-            egui::Panel::bottom("log_panel").resizable(true).default_size(150.0).show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Log & recording").strong());
-                    panels::recording_info(ui, &st, rec);
+            egui::Panel::bottom("log_panel")
+                .resizable(true)
+                .default_size(150.0)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Log & recording").strong());
+                        panels::recording_info(ui, &st, rec);
+                    });
+                    panels::log(ui, &st, f32::INFINITY);
                 });
-                panels::log(ui, &st, f32::INFINITY);
-            });
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if compact {
-                    self.header(ui, &st);
-                    ui.separator();
-                }
-                self.page(ui, &st, cols, dock_log);
-            });
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if compact {
+                        self.header(ui, &st);
+                        ui.separator();
+                    }
+                    self.page(ui, &st, cols, dock_log);
+                });
         });
 
         // Safety net in case the worker ticks slower than expected.
@@ -319,10 +384,20 @@ mod tests {
         use Card::*;
         for cols in 1..=3 {
             let (top, columns) = layout(cols);
-            let mut drawn: Vec<Card> = top.iter().copied().chain(columns.iter().flat_map(|c| c.iter().copied())).collect();
+            let mut drawn: Vec<Card> = top
+                .iter()
+                .copied()
+                .chain(columns.iter().flat_map(|c| c.iter().copied()))
+                .collect();
             drawn.push(Log); // drawn after the columns (or docked)
-            for card in [Timeline, Connection, Profile, Findings, Probe, OwnAps, OtherAps, Log] {
-                assert_eq!(drawn.iter().filter(|&&c| c == card).count(), 1, "{cols} columns");
+            for card in [
+                Timeline, Connection, Profile, Findings, Probe, OwnAps, OtherAps, Log,
+            ] {
+                assert_eq!(
+                    drawn.iter().filter(|&&c| c == card).count(),
+                    1,
+                    "{cols} columns"
+                );
             }
             assert_eq!(drawn.len(), 8);
         }

@@ -32,18 +32,25 @@ pub struct RawBss {
 /// Splits the block into entries. `block` is what `WlanGetNetworkBssList` returned
 /// (`dwTotalSize` bytes, or less if the caller could not know the size).
 pub fn split(block: &[u8]) -> Vec<RawBss> {
-    let Some(total) = u32_at(block, 0) else { return Vec::new() };
-    let Some(count) = u32_at(block, 4) else { return Vec::new() };
+    let Some(total) = u32_at(block, 0) else {
+        return Vec::new();
+    };
+    let Some(count) = u32_at(block, 4) else {
+        return Vec::new();
+    };
     // Trust the smaller of "what the header claims" and "what we actually have".
     let block = &block[..block.len().min(total as usize)];
     let esz = size_of::<WLAN_BSS_ENTRY>();
     let mut out = Vec::new();
     for i in 0..(count as usize).min(MAX_ENTRIES) {
         let start = HEADER + i * esz;
-        let Some(raw) = block.get(start..start + esz) else { break };
+        let Some(raw) = block.get(start..start + esz) else {
+            break;
+        };
         // SAFETY: `raw` is exactly `size_of::<WLAN_BSS_ENTRY>()` bytes; the struct is plain data
         // (integers and arrays), every bit pattern is valid, and `read_unaligned` needs no alignment.
-        let entry: WLAN_BSS_ENTRY = unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const WLAN_BSS_ENTRY) };
+        let entry: WLAN_BSS_ENTRY =
+            unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const WLAN_BSS_ENTRY) };
         let ies = (|| {
             let (off, len) = (entry.ulIeOffset as usize, entry.ulIeSize as usize);
             if len == 0 {
@@ -52,7 +59,10 @@ pub fn split(block: &[u8]) -> Vec<RawBss> {
             let from = start.checked_add(off)?;
             block.get(from..from.checked_add(len)?)
         })();
-        out.push(RawBss { entry, ies: ies.map(<[u8]>::to_vec).unwrap_or_default() });
+        out.push(RawBss {
+            entry,
+            ies: ies.map(<[u8]>::to_vec).unwrap_or_default(),
+        });
     }
     out
 }
@@ -74,7 +84,8 @@ impl RawBss {
             return None; // 0 dBm / 0 Hz is "not filled in", not a measurement
         }
         let band = Band::from_freq_mhz(freq_mhz);
-        let ssid = ssid_to_string(&e.dot11Ssid).or_else(|| wifi_wabbit_core::ie_parser::parse_ssid(&self.ies));
+        let ssid = ssid_to_string(&e.dot11Ssid)
+            .or_else(|| wifi_wabbit_core::ie_parser::parse_ssid(&self.ies));
         // What the AP advertises in its IEs; the PHY type Windows derived is the fallback when
         // the IEs are missing (then k/v/r stay "not measurable" – see `parse_capabilities`).
         let standard = match (parse_standard(&self.ies), phy_standard(e.dot11BssPhyType)) {
@@ -97,15 +108,20 @@ impl RawBss {
 }
 
 pub fn to_ap_entries(block: &[u8], now_unix_ms: i64) -> Vec<ApEntry> {
-    split(block).iter().filter_map(|b| b.to_ap_entry(now_unix_ms)).collect()
+    split(block)
+        .iter()
+        .filter_map(|b| b.to_ap_entry(now_unix_ms))
+        .collect()
 }
 
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)] // building FFI structs field by field is clearer here
 pub mod tests {
     use super::*;
-    use windows_sys::Win32::NetworkManagement::WiFi::{DOT11_SSID, dot11_phy_type_he, dot11_phy_type_ofdm};
     use wifi_wabbit_core::models::Feature;
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        DOT11_SSID, dot11_phy_type_he, dot11_phy_type_ofdm,
+    };
 
     pub fn tlv(id: u8, body: &[u8]) -> Vec<u8> {
         let mut v = vec![id, body.len() as u8];
@@ -141,7 +157,10 @@ pub mod tests {
             let start = HEADER + i * esz;
             let mut e = WLAN_BSS_ENTRY::default();
             e.dot11Bssid = s.bssid;
-            e.dot11Ssid = DOT11_SSID { uSSIDLength: s.ssid.len() as u32, ucSSID: [0; 32] };
+            e.dot11Ssid = DOT11_SSID {
+                uSSIDLength: s.ssid.len() as u32,
+                ucSSID: [0; 32],
+            };
             e.dot11Ssid.ucSSID[..s.ssid.len()].copy_from_slice(s.ssid);
             e.lRssi = s.rssi;
             e.ulChCenterFrequency = s.khz;
@@ -152,7 +171,13 @@ pub mod tests {
             e.ulIeSize = s.ies.len() as u32;
             ie_area.extend_from_slice(&s.ies);
             // SAFETY: copying a plain-data struct into a byte buffer of exactly its size.
-            unsafe { std::ptr::copy_nonoverlapping(&e as *const _ as *const u8, b[start..].as_mut_ptr(), esz) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &e as *const _ as *const u8,
+                    b[start..].as_mut_ptr(),
+                    esz,
+                )
+            };
         }
         b.extend_from_slice(&ie_area);
         let total = b.len() as u32;
@@ -172,14 +197,33 @@ pub mod tests {
     #[test]
     fn entries_ies_and_capabilities_come_through() {
         let b = block(&[
-            Spec { bssid: AP1, ssid: b"Corp", rssi: -63, khz: 5_500_000, phy: dot11_phy_type_ofdm, host_ts: ft_ago(3_000), ies: ies_corp() },
-            Spec { bssid: AP2, ssid: b"", rssi: -80, khz: 2_437_000, phy: dot11_phy_type_he, host_ts: 0, ies: vec![] },
+            Spec {
+                bssid: AP1,
+                ssid: b"Corp",
+                rssi: -63,
+                khz: 5_500_000,
+                phy: dot11_phy_type_ofdm,
+                host_ts: ft_ago(3_000),
+                ies: ies_corp(),
+            },
+            Spec {
+                bssid: AP2,
+                ssid: b"",
+                rssi: -80,
+                khz: 2_437_000,
+                phy: dot11_phy_type_he,
+                host_ts: 0,
+                ies: vec![],
+            },
         ]);
         let v = to_ap_entries(&b, NOW);
         assert_eq!(v.len(), 2);
         let a = &v[0];
         assert_eq!(a.ssid.as_deref(), Some("Corp"));
-        assert_eq!((a.rssi_dbm, a.channel, a.band, a.freq_mhz), (-63, 100, Band::Ghz5, 5500));
+        assert_eq!(
+            (a.rssi_dbm, a.channel, a.band, a.freq_mhz),
+            (-63, 100, Band::Ghz5, 5500)
+        );
         assert_eq!(a.standard, WifiStandard::Wifi5);
         assert_eq!(a.caps.k, Feature::Supported);
         assert_eq!(a.caps.v, Feature::Supported);
@@ -188,22 +232,56 @@ pub mod tests {
         let h = &v[1];
         // hidden SSID, no IEs: k/v/r are "not measurable", the generation comes from the PHY type
         assert_eq!(h.ssid, None);
-        assert_eq!((h.channel, h.band, h.standard), (6, Band::Ghz2_4, WifiStandard::Wifi6));
-        assert_eq!((h.caps.k, h.caps.v, h.caps.r), (Feature::NotMeasurable, Feature::NotMeasurable, Feature::NotMeasurable));
+        assert_eq!(
+            (h.channel, h.band, h.standard),
+            (6, Band::Ghz2_4, WifiStandard::Wifi6)
+        );
+        assert_eq!(
+            (h.caps.k, h.caps.v, h.caps.r),
+            (
+                Feature::NotMeasurable,
+                Feature::NotMeasurable,
+                Feature::NotMeasurable
+            )
+        );
         assert_eq!(h.seen_ms_ago, None);
     }
 
     #[test]
     fn a_hidden_ssid_in_the_entry_is_read_from_the_beacon_ies() {
-        let b = block(&[Spec { bssid: AP1, ssid: b"", rssi: -60, khz: 2_412_000, phy: 0, host_ts: 0, ies: tlv(0, b"FromIe") }]);
+        let b = block(&[Spec {
+            bssid: AP1,
+            ssid: b"",
+            rssi: -60,
+            khz: 2_412_000,
+            phy: 0,
+            host_ts: 0,
+            ies: tlv(0, b"FromIe"),
+        }]);
         assert_eq!(to_ap_entries(&b, NOW)[0].ssid.as_deref(), Some("FromIe"));
     }
 
     #[test]
     fn entries_without_signal_or_frequency_are_skipped_not_invented() {
         let b = block(&[
-            Spec { bssid: AP1, ssid: b"a", rssi: 0, khz: 2_412_000, phy: 0, host_ts: 0, ies: vec![] },
-            Spec { bssid: AP2, ssid: b"b", rssi: -50, khz: 0, phy: 0, host_ts: 0, ies: vec![] },
+            Spec {
+                bssid: AP1,
+                ssid: b"a",
+                rssi: 0,
+                khz: 2_412_000,
+                phy: 0,
+                host_ts: 0,
+                ies: vec![],
+            },
+            Spec {
+                bssid: AP2,
+                ssid: b"b",
+                rssi: -50,
+                khz: 0,
+                phy: 0,
+                host_ts: 0,
+                ies: vec![],
+            },
         ]);
         assert!(to_ap_entries(&b, NOW).is_empty());
     }
@@ -211,8 +289,24 @@ pub mod tests {
     #[test]
     fn damaged_blocks_never_read_out_of_bounds() {
         let good = block(&[
-            Spec { bssid: AP1, ssid: b"Corp", rssi: -63, khz: 5_500_000, phy: 0, host_ts: 0, ies: ies_corp() },
-            Spec { bssid: AP2, ssid: b"Two", rssi: -70, khz: 5_180_000, phy: 0, host_ts: 0, ies: ies_corp() },
+            Spec {
+                bssid: AP1,
+                ssid: b"Corp",
+                rssi: -63,
+                khz: 5_500_000,
+                phy: 0,
+                host_ts: 0,
+                ies: ies_corp(),
+            },
+            Spec {
+                bssid: AP2,
+                ssid: b"Two",
+                rssi: -70,
+                khz: 5_180_000,
+                phy: 0,
+                host_ts: 0,
+                ies: ies_corp(),
+            },
         ]);
         // every possible truncation: no panic, never more than two entries
         for cut in 0..good.len() {

@@ -20,11 +20,20 @@ mod tests {
 
     #[test]
     fn credentials_are_masked() {
-        assert_eq!(mask_userinfo("http://alice:s3cret@proxy.example:3128"), "http://***@proxy.example:3128");
-        assert_eq!(mask_userinfo("http://proxy.example:3128"), "http://proxy.example:3128");
+        assert_eq!(
+            mask_userinfo("http://alice:s3cret@proxy.example:3128"),
+            "http://***@proxy.example:3128"
+        );
+        assert_eq!(
+            mask_userinfo("http://proxy.example:3128"),
+            "http://proxy.example:3128"
+        );
         assert_eq!(mask_userinfo("proxy.example:3128"), "proxy.example:3128");
         // an '@' in the path is not userinfo
         assert_eq!(mask_userinfo("http://proxy/pac@v2"), "http://proxy/pac@v2");
-        assert_eq!(mask_userinfo("socks5://u:p@h:1080/"), "socks5://***@h:1080/");
+        assert_eq!(
+            mask_userinfo("socks5://u:p@h:1080/"),
+            "socks5://***@h:1080/"
+        );
     }
 }

@@ -73,7 +73,11 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let m = v.len() / 2;
-    Some(if v.len() % 2 == 0 { (v[m - 1] + v[m]) / 2.0 } else { v[m] })
+    Some(if v.len().is_multiple_of(2) {
+        (v[m - 1] + v[m]) / 2.0
+    } else {
+        v[m]
+    })
 }
 
 fn delta(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -98,7 +102,11 @@ impl Correlator {
         while self.rssi.front().is_some_and(|(t, _)| now - t > keep) {
             self.rssi.pop_front();
         }
-        while self.roam_durations.front().is_some_and(|(t, _)| now - t > keep) {
+        while self
+            .roam_durations
+            .front()
+            .is_some_and(|(t, _)| now - t > keep)
+        {
             self.roam_durations.pop_front();
         }
     }
@@ -160,7 +168,8 @@ impl Correlator {
         if let Some(ms) = duration_ms {
             let hist: Vec<f64> = self.roam_durations.iter().map(|(_, d)| *d as f64).collect();
             if let Some(med) = median(hist) {
-                let limit = (med * self.cfg.roam_duration_factor).max(self.cfg.roam_duration_min_ms);
+                let limit =
+                    (med * self.cfg.roam_duration_factor).max(self.cfg.roam_duration_min_ms);
                 if ms as f64 > limit {
                     anomalies.push(Anomaly {
                         ts,
@@ -173,16 +182,16 @@ impl Correlator {
             }
             self.roam_durations.push_back((ts, ms));
         }
-        if let (Some(r), Some(base)) = (rssi_before, self.rssi_baseline()) {
-            if base - r as f64 >= self.cfg.rssi_drop_db {
-                anomalies.push(Anomaly {
-                    ts,
-                    metric: "rssi_dbm",
-                    value: r as f64,
-                    baseline: base,
-                    text: format!("RSSI before roam {r} dBm, median {base:.0} dBm"),
-                });
-            }
+        if let (Some(r), Some(base)) = (rssi_before, self.rssi_baseline())
+            && base - r as f64 >= self.cfg.rssi_drop_db
+        {
+            anomalies.push(Anomaly {
+                ts,
+                metric: "rssi_dbm",
+                value: r as f64,
+                baseline: base,
+                text: format!("RSSI before roam {r} dBm, median {base:.0} dBm"),
+            });
         }
 
         (
@@ -277,7 +286,10 @@ mod tests {
         let (ev, _) = c.on_roam(10_000, A, B, None, Some(500));
         assert_eq!(ev.retries_before, None);
         assert_eq!(ev.beacon_loss_before, None);
-        assert!(ev.finding.starts_with("Roam without counter data available"));
+        assert!(
+            ev.finding
+                .starts_with("Roam without counter data available")
+        );
     }
 
     #[test]
@@ -285,7 +297,10 @@ mod tests {
         let mut c = Correlator::new(CorrelatorConfig::default());
         assert_eq!(c.on_roam(1, A, B, None, Some(60)).0.inferred_ft, Some(true));
         assert_eq!(c.on_roam(2, A, B, None, Some(150)).0.inferred_ft, None);
-        assert_eq!(c.on_roam(3, A, B, None, Some(450)).0.inferred_ft, Some(false));
+        assert_eq!(
+            c.on_roam(3, A, B, None, Some(450)).0.inferred_ft,
+            Some(false)
+        );
         assert_eq!(c.on_roam(4, A, B, None, None).0.inferred_ft, None);
     }
 

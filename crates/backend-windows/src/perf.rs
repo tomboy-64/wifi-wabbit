@@ -131,7 +131,11 @@ impl Perf {
         }
         match &st.dns_state {
             DnsState::Listening => {
-                let s = st.dns_tracker.lock().unwrap_or_else(|e| e.into_inner()).stats(now);
+                let s = st
+                    .dns_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stats(now);
                 out.dns_samples = Some(s.samples);
                 out.dns_latency_ms = s.median_ms;
                 out.dns_note = Some(notes::dns_note(&s));
@@ -150,7 +154,9 @@ impl Perf {
 impl PerformanceSource for Perf {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample> {
         if util::guid_from_str(iface).is_none() {
-            return Err(BackendError::Io(format!("invalid adapter id '{iface}' (expected an interface GUID)")));
+            return Err(BackendError::Io(format!(
+                "invalid adapter id '{iface}' (expected an interface GUID)"
+            )));
         }
         let mut st = self.lock();
         let now = Instant::now();

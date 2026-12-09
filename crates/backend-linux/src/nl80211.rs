@@ -95,7 +95,9 @@ pub fn parse_iface(a: &[u8]) -> Option<Iface> {
         name: find(a, ATTR_IFNAME)?.cstr()?,
         iftype: find(a, ATTR_IFTYPE).and_then(|x| x.u32()).unwrap_or(0),
         mac: find(a, ATTR_MAC).and_then(|x| x.mac()),
-        ssid: find(a, ATTR_SSID).map(|x| String::from_utf8_lossy(x.data).into_owned()).filter(|s| !s.is_empty()),
+        ssid: find(a, ATTR_SSID)
+            .map(|x| String::from_utf8_lossy(x.data).into_owned())
+            .filter(|s| !s.is_empty()),
     })
 }
 
@@ -125,7 +127,11 @@ impl Bss {
     /// if both exist and differ. Capability IEs (RRM,
     /// Ext. Caps, MDE, RSN) are contained in both – we take what is there.
     pub fn best_ies(&self) -> &[u8] {
-        if self.ies.is_empty() { &self.beacon_ies } else { &self.ies }
+        if self.ies.is_empty() {
+            &self.beacon_ies
+        } else {
+            &self.ies
+        }
     }
 
     pub fn ssid(&self) -> Option<String> {
@@ -164,8 +170,12 @@ pub fn parse_bss(a: &[u8]) -> Option<Bss> {
         signal_unspec: find(n, BSS_SIGNAL_UNSPEC).and_then(|x| x.u8()),
         status: find(n, BSS_STATUS).and_then(|x| x.u32()),
         seen_ms_ago: find(n, BSS_SEEN_MS_AGO).and_then(|x| x.u32()),
-        ies: find(n, BSS_INFORMATION_ELEMENTS).map(|x| x.data.to_vec()).unwrap_or_default(),
-        beacon_ies: find(n, BSS_BEACON_IES).map(|x| x.data.to_vec()).unwrap_or_default(),
+        ies: find(n, BSS_INFORMATION_ELEMENTS)
+            .map(|x| x.data.to_vec())
+            .unwrap_or_default(),
+        beacon_ies: find(n, BSS_BEACON_IES)
+            .map(|x| x.data.to_vec())
+            .unwrap_or_default(),
     })
 }
 
@@ -191,14 +201,22 @@ fn rate_mbps(a: Attr<'_>) -> Option<f32> {
         .iter()
         .find(|x| x.ty == RATE_BITRATE32)
         .and_then(|x| x.u32())
-        .or_else(|| r.iter().find(|x| x.ty == RATE_BITRATE).and_then(|x| x.u16()).map(u32::from))?;
+        .or_else(|| {
+            r.iter()
+                .find(|x| x.ty == RATE_BITRATE)
+                .and_then(|x| x.u16())
+                .map(u32::from)
+        })?;
     Some(v as f32 / 10.0)
 }
 
 pub fn parse_station(a: &[u8]) -> Option<Station> {
     let mac = find(a, ATTR_MAC)?.mac()?;
     let info = find(a, ATTR_STA_INFO)?;
-    let mut s = Station { mac, ..Default::default() };
+    let mut s = Station {
+        mac,
+        ..Default::default()
+    };
     for x in info.nested() {
         match x.ty {
             STA_SIGNAL => s.signal_dbm = x.i8().map(i16::from),
@@ -263,12 +281,22 @@ pub struct EventDecoder {
 }
 
 fn ieee_reason(v: u16) -> ReasonCode {
-    ReasonCode { domain: ReasonDomain::Ieee80211, value: v as u32 }
+    ReasonCode {
+        domain: ReasonDomain::Ieee80211,
+        value: v as u32,
+    }
 }
 
 impl EventDecoder {
     pub fn new(ifindex: u32) -> Self {
-        Self { ifindex, assoc: None, assoc_ts: None, ssid: String::new(), leave: None, auth: None }
+        Self {
+            ifindex,
+            assoc: None,
+            assoc_ts: None,
+            ssid: String::new(),
+            leave: None,
+            auth: None,
+        }
     }
 
     /// Initial state on subscribing (currently associated AP, if any).
@@ -277,8 +305,18 @@ impl EventDecoder {
         self.ssid = ssid;
     }
 
-    fn on_associated(&mut self, ts: i64, new: Bssid, ssid: Option<String>, out: &mut Vec<DiagEvent>) {
-        let phase = self.auth.take().filter(|(_, b)| *b == new).map(|(t, _)| (ts - t).max(0));
+    fn on_associated(
+        &mut self,
+        ts: i64,
+        new: Bssid,
+        ssid: Option<String>,
+        out: &mut Vec<DiagEvent>,
+    ) {
+        let phase = self
+            .auth
+            .take()
+            .filter(|(_, b)| *b == new)
+            .map(|(t, _)| (ts - t).max(0));
         if let Some(s) = ssid.filter(|s| !s.is_empty()) {
             self.ssid = s;
         }
@@ -295,7 +333,11 @@ impl EventDecoder {
                 reason: recent.and_then(|(_, _, r)| r),
                 duration_ms: None,
             }),
-            _ => out.push(DiagEvent::Connect { ts, bssid: new, ssid: self.ssid.clone() }),
+            _ => out.push(DiagEvent::Connect {
+                ts,
+                bssid: new,
+                ssid: self.ssid.clone(),
+            }),
         }
         if let Some(p) = phase {
             out.push(DiagEvent::SupplicantState {
@@ -308,10 +350,21 @@ impl EventDecoder {
         self.leave = None;
     }
 
-    fn on_leave(&mut self, ts: i64, reason: Option<u16>, locally: Option<bool>, out: &mut Vec<DiagEvent>) {
+    fn on_leave(
+        &mut self,
+        ts: i64,
+        reason: Option<u16>,
+        locally: Option<bool>,
+        out: &mut Vec<DiagEvent>,
+    ) {
         let Some(b) = self.assoc.take() else { return };
         let reason = reason.map(ieee_reason);
-        out.push(DiagEvent::Disconnect { ts, bssid: Some(b), reason, locally_generated: locally });
+        out.push(DiagEvent::Disconnect {
+            ts,
+            bssid: Some(b),
+            reason,
+            locally_generated: locally,
+        });
         self.leave = Some((ts, b, reason));
         self.assoc_ts = None;
     }
@@ -381,7 +434,9 @@ impl EventDecoder {
             }
             CMD_PORT_AUTHORIZED => {
                 if mac().is_some() && mac() == self.assoc {
-                    let since = self.assoc_ts.map(|t| format!(" ({} ms after association)", (ts - t).max(0)));
+                    let since = self
+                        .assoc_ts
+                        .map(|t| format!(" ({} ms after association)", (ts - t).max(0)));
                     out.push(DiagEvent::SupplicantState {
                         ts,
                         state: format!("Port authorized{}", since.unwrap_or_default()),
@@ -417,7 +472,13 @@ mod tests {
         v
     }
 
-    fn bss_msg(bssid: [u8; 6], freq: u32, mbm: Option<i32>, status: Option<u32>, ies: &[u8]) -> Vec<u8> {
+    fn bss_msg(
+        bssid: [u8; 6],
+        freq: u32,
+        mbm: Option<i32>,
+        status: Option<u32>,
+        ies: &[u8],
+    ) -> Vec<u8> {
         let mut n = Vec::new();
         put_attr(&mut n, BSS_BSSID, &bssid);
         put_u32(&mut n, BSS_FREQUENCY, freq);
@@ -591,7 +652,13 @@ mod tests {
         let out = d.feed(1_030, CMD_ASSOCIATE, &assoc);
         assert_eq!(
             out[0],
-            DiagEvent::Roam { ts: 1_030, from: Bssid(AP1), to: Bssid(AP2), reason: None, duration_ms: None }
+            DiagEvent::Roam {
+                ts: 1_030,
+                from: Bssid(AP1),
+                to: Bssid(AP2),
+                reason: None,
+                duration_ms: None
+            }
         );
         match &out[1] {
             DiagEvent::SupplicantState { state, .. } => assert!(state.contains("30 ms"), "{state}"),
@@ -640,7 +707,13 @@ mod tests {
         // sender ≠ BSSID ⇒ sent by the client
         let f = mgmt([0x0a; 6], AP1, &3u16.to_le_bytes());
         let out = d.feed(1, CMD_DEAUTHENTICATE, &ev(vec![(ATTR_FRAME, f)]));
-        assert!(matches!(out[0], DiagEvent::Disconnect { locally_generated: Some(true), .. }));
+        assert!(matches!(
+            out[0],
+            DiagEvent::Disconnect {
+                locally_generated: Some(true),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -649,12 +722,29 @@ mod tests {
         d.seed(Bssid(AP1), "Corp".into());
         let dc = ev(vec![(ATTR_REASON_CODE, 3u16.to_ne_bytes().to_vec())]); // local: no BY_AP flag
         let out = d.feed(0, CMD_DISCONNECT, &dc);
-        assert!(matches!(out[0], DiagEvent::Disconnect { locally_generated: Some(true), .. }));
+        assert!(matches!(
+            out[0],
+            DiagEvent::Disconnect {
+                locally_generated: Some(true),
+                ..
+            }
+        ));
         let mut req = Vec::new();
         req.extend(tlv(0, b"Corp"));
-        let c = ev(vec![(ATTR_MAC, AP2.to_vec()), (ATTR_STATUS_CODE, 0u16.to_ne_bytes().to_vec()), (ATTR_REQ_IE, req)]);
+        let c = ev(vec![
+            (ATTR_MAC, AP2.to_vec()),
+            (ATTR_STATUS_CODE, 0u16.to_ne_bytes().to_vec()),
+            (ATTR_REQ_IE, req),
+        ]);
         let out = d.feed(60_000, CMD_CONNECT, &c);
-        assert_eq!(out, vec![DiagEvent::Connect { ts: 60_000, bssid: Bssid(AP2), ssid: "Corp".into() }]);
+        assert_eq!(
+            out,
+            vec![DiagEvent::Connect {
+                ts: 60_000,
+                bssid: Bssid(AP2),
+                ssid: "Corp".into()
+            }]
+        );
     }
 
     #[test]
@@ -682,7 +772,13 @@ mod tests {
         let mut d = EventDecoder::new(IFX);
         d.seed(Bssid(AP1), "Corp".into());
         let out = d.feed(7, CMD_ROAM, &ev(vec![(ATTR_MAC, AP2.to_vec())]));
-        assert!(matches!(out[0], DiagEvent::Roam { duration_ms: None, .. }));
+        assert!(matches!(
+            out[0],
+            DiagEvent::Roam {
+                duration_ms: None,
+                ..
+            }
+        ));
         let out = d.feed(8, CMD_ASSOCIATE, &ev(vec![(ATTR_FRAME, assoc_resp(17))]));
         match &out[0] {
             DiagEvent::SupplicantState { state, .. } => assert!(state.contains("17")),
@@ -698,7 +794,10 @@ mod tests {
         put_attr(&mut cqm, CQM_BEACON_LOSS_EVENT, &[]);
         let mut a = ev(vec![]);
         put_nested(&mut a, ATTR_CQM, &cqm);
-        assert_eq!(d.feed(3, CMD_NOTIFY_CQM, &a), vec![DiagEvent::BeaconLoss { ts: 3 }]);
+        assert_eq!(
+            d.feed(3, CMD_NOTIFY_CQM, &a),
+            vec![DiagEvent::BeaconLoss { ts: 3 }]
+        );
         // RSSI threshold event (attribute 3) is not a beacon loss
         let mut other = Vec::new();
         put_u32(&mut other, 3, 1);
@@ -722,7 +821,11 @@ mod tests {
         let mut d = EventDecoder::new(IFX);
         d.seed(Bssid(AP1), "Corp".into());
         d.feed(100, CMD_ROAM, &ev(vec![(ATTR_MAC, AP2.to_vec())]));
-        let out = d.feed(160, CMD_PORT_AUTHORIZED, &ev(vec![(ATTR_MAC, AP2.to_vec())]));
+        let out = d.feed(
+            160,
+            CMD_PORT_AUTHORIZED,
+            &ev(vec![(ATTR_MAC, AP2.to_vec())]),
+        );
         match &out[0] {
             DiagEvent::SupplicantState { state, .. } => assert!(state.contains("60 ms"), "{state}"),
             e => panic!("{e:?}"),

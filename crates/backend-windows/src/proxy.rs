@@ -39,13 +39,20 @@ fn nonempty(s: &Option<String>) -> Option<&str> {
 
 /// `http=a:80;https=b:80` or `a:80` → same, with credentials masked in every entry.
 pub fn mask_list(list: &str) -> String {
-    list.split([';', ' ']).filter(|e| !e.is_empty()).map(|e| match e.split_once('=') {
-        Some((scheme, url)) => format!("{scheme}={}", mask_userinfo(url)),
-        None => mask_userinfo(e),
-    }).collect::<Vec<_>>().join("; ")
+    list.split([';', ' '])
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.split_once('=') {
+            Some((scheme, url)) => format!("{scheme}={}", mask_userinfo(url)),
+            None => mask_userinfo(e),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
-pub fn summarize(ie: Result<IeConfig, String>, winhttp: Result<WinHttpDefault, String>) -> ProxyInfo {
+pub fn summarize(
+    ie: Result<IeConfig, String>,
+    winhttp: Result<WinHttpDefault, String>,
+) -> ProxyInfo {
     let mut found: Vec<String> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let mut complete = true;
@@ -62,18 +69,40 @@ pub fn summarize(ie: Result<IeConfig, String>, winhttp: Result<WinHttpDefault, S
                 found.push("automatic proxy detection (WPAD): on".into());
             }
             let mut what = vec![
-                format!("manual proxy {}", if nonempty(&c.proxy).is_some() { "set" } else { "not set" }),
-                format!("PAC script {}", if nonempty(&c.pac_url).is_some() { "set" } else { "not set" }),
-                format!("automatic detection {}", if c.auto_detect { "on" } else { "off" }),
+                format!(
+                    "manual proxy {}",
+                    if nonempty(&c.proxy).is_some() {
+                        "set"
+                    } else {
+                        "not set"
+                    }
+                ),
+                format!(
+                    "PAC script {}",
+                    if nonempty(&c.pac_url).is_some() {
+                        "set"
+                    } else {
+                        "not set"
+                    }
+                ),
+                format!(
+                    "automatic detection {}",
+                    if c.auto_detect { "on" } else { "off" }
+                ),
             ];
             if let Some(b) = nonempty(&c.bypass) {
                 what.push(format!("bypass list: {b}"));
             }
-            lines.push(format!("user settings (Internet Options): {}", what.join(", ")));
+            lines.push(format!(
+                "user settings (Internet Options): {}",
+                what.join(", ")
+            ));
         }
         Err(e) => {
             complete = false;
-            lines.push(format!("user settings (Internet Options): could not be read ({e})"));
+            lines.push(format!(
+                "user settings (Internet Options): could not be read ({e})"
+            ));
         }
     }
     match &winhttp {
@@ -86,7 +115,9 @@ pub fn summarize(ie: Result<IeConfig, String>, winhttp: Result<WinHttpDefault, S
         },
         Err(e) => {
             complete = false;
-            lines.push(format!("system-wide WinHTTP proxy: could not be read ({e})"));
+            lines.push(format!(
+                "system-wide WinHTTP proxy: could not be read ({e})"
+            ));
         }
     }
 
@@ -100,7 +131,11 @@ pub fn summarize(ie: Result<IeConfig, String>, winhttp: Result<WinHttpDefault, S
         note: format!(
             "Checked:\n{}\nNot visible: the script that automatic detection would find (needs an active DHCP/DNS lookup) and proxies \
              that an application configures for itself.",
-            lines.iter().map(|l| format!("• {l}")).collect::<Vec<_>>().join("\n")
+            lines
+                .iter()
+                .map(|l| format!("• {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         ),
     }
 }
@@ -110,28 +145,56 @@ mod tests {
     use super::*;
 
     fn ie(proxy: Option<&str>, pac: Option<&str>, auto: bool) -> IeConfig {
-        IeConfig { auto_detect: auto, pac_url: pac.map(Into::into), proxy: proxy.map(Into::into), bypass: None }
+        IeConfig {
+            auto_detect: auto,
+            pac_url: pac.map(Into::into),
+            proxy: proxy.map(Into::into),
+            bypass: None,
+        }
     }
 
     #[test]
     fn nothing_configured_is_none_not_unknown() {
         let r = summarize(Ok(ie(None, None, false)), Ok(WinHttpDefault::default()));
         assert_eq!(r.proxy, Some(None));
-        assert!(r.note.contains("automatic detection off") && r.note.contains("direct access"), "{}", r.note);
+        assert!(
+            r.note.contains("automatic detection off") && r.note.contains("direct access"),
+            "{}",
+            r.note
+        );
         // empty strings count as not set
-        let r = summarize(Ok(ie(Some("  "), Some(""), false)), Ok(WinHttpDefault { proxy: Some(String::new()), bypass: None }));
+        let r = summarize(
+            Ok(ie(Some("  "), Some(""), false)),
+            Ok(WinHttpDefault {
+                proxy: Some(String::new()),
+                bypass: None,
+            }),
+        );
         assert_eq!(r.proxy, Some(None));
     }
 
     #[test]
     fn everything_that_is_configured_is_listed_and_credentials_are_masked() {
         let r = summarize(
-            Ok(ie(Some("http=alice:pw@px.example:8080;https=px.example:8443"), Some("http://pac.example/proxy.pac"), true)),
-            Ok(WinHttpDefault { proxy: Some("sys.example:3128".into()), bypass: None }),
+            Ok(ie(
+                Some("http=alice:pw@px.example:8080;https=px.example:8443"),
+                Some("http://pac.example/proxy.pac"),
+                true,
+            )),
+            Ok(WinHttpDefault {
+                proxy: Some("sys.example:3128".into()),
+                bypass: None,
+            }),
         );
         let p = r.proxy.unwrap().unwrap();
-        assert!(p.contains("manual proxy: http=***@px.example:8080; https=px.example:8443"), "{p}");
-        assert!(p.contains("PAC script: http://pac.example/proxy.pac"), "{p}");
+        assert!(
+            p.contains("manual proxy: http=***@px.example:8080; https=px.example:8443"),
+            "{p}"
+        );
+        assert!(
+            p.contains("PAC script: http://pac.example/proxy.pac"),
+            "{p}"
+        );
         assert!(p.contains("automatic proxy detection (WPAD): on"), "{p}");
         assert!(p.contains("WinHTTP (system-wide): sys.example:3128"), "{p}");
         assert!(!p.contains("alice") && !r.note.contains("alice") && !r.note.contains("pw@"));
@@ -144,7 +207,13 @@ mod tests {
         assert_eq!(r.proxy, None);
         assert!(r.note.contains("could not be read (error 5)"));
         // one place failed, the other found something: that is still true
-        let r = summarize(Err("error 5".into()), Ok(WinHttpDefault { proxy: Some("p:1".into()), bypass: None }));
+        let r = summarize(
+            Err("error 5".into()),
+            Ok(WinHttpDefault {
+                proxy: Some("p:1".into()),
+                bypass: None,
+            }),
+        );
         assert_eq!(r.proxy, Some(Some("WinHTTP (system-wide): p:1".into())));
         // both failed
         assert_eq!(summarize(Err("a".into()), Err("b".into())).proxy, None);
@@ -152,7 +221,10 @@ mod tests {
 
     #[test]
     fn bypass_list_is_context_only() {
-        let c = IeConfig { bypass: Some("*.corp;<local>".into()), ..ie(None, None, false) };
+        let c = IeConfig {
+            bypass: Some("*.corp;<local>".into()),
+            ..ie(None, None, false)
+        };
         let r = summarize(Ok(c), Ok(WinHttpDefault::default()));
         assert_eq!(r.proxy, Some(None));
         assert!(r.note.contains("bypass list: *.corp;<local>"));

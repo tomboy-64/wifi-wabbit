@@ -20,7 +20,9 @@ fn sys(iface: &str, rest: &str) -> Option<String> {
     if !valid_iface(iface) {
         return None;
     }
-    std::fs::read_to_string(Path::new("/sys/class/net").join(iface).join(rest)).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(Path::new("/sys/class/net").join(iface).join(rest))
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 pub fn ifindex(iface: &str) -> Option<u32> {
@@ -40,13 +42,22 @@ pub fn driver(iface: &str) -> Option<String> {
     if !valid_iface(iface) {
         return None;
     }
-    let p = std::fs::read_link(Path::new("/sys/class/net").join(iface).join("device/driver")).ok()?;
+    let p = std::fs::read_link(
+        Path::new("/sys/class/net")
+            .join(iface)
+            .join("device/driver"),
+    )
+    .ok()?;
     p.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 /// USB stick? The resolved `device` path then contains `/usb<N>/`.
 pub fn kind_from_device_path(p: &str) -> AdapterKind {
-    if p.contains("/usb") { AdapterKind::UsbExternal } else { AdapterKind::Internal }
+    if p.contains("/usb") {
+        AdapterKind::UsbExternal
+    } else {
+        AdapterKind::Internal
+    }
 }
 
 pub fn adapter_kind(iface: &str) -> AdapterKind {
@@ -70,9 +81,11 @@ pub fn parse_proc_route(text: &str, iface: &str) -> Vec<IpAddr> {
         if f.len() < 4 || f[0] != iface {
             continue;
         }
-        let (Ok(dest), Ok(gw), Ok(flags)) =
-            (u32::from_str_radix(f[1], 16), u32::from_str_radix(f[2], 16), u32::from_str_radix(f[3], 16))
-        else {
+        let (Ok(dest), Ok(gw), Ok(flags)) = (
+            u32::from_str_radix(f[1], 16),
+            u32::from_str_radix(f[2], 16),
+            u32::from_str_radix(f[3], 16),
+        ) else {
             continue;
         };
         if dest == 0 && flags & 0x2 != 0 && gw != 0 {
@@ -114,11 +127,15 @@ pub fn parse_resolv(text: &str) -> Vec<IpAddr> {
 }
 
 pub fn gateways(iface: &str) -> Vec<IpAddr> {
-    std::fs::read_to_string("/proc/net/route").map(|t| parse_proc_route(&t, iface)).unwrap_or_default()
+    std::fs::read_to_string("/proc/net/route")
+        .map(|t| parse_proc_route(&t, iface))
+        .unwrap_or_default()
 }
 
 pub fn ipv6_addrs(iface: &str) -> Vec<Ipv6Addr> {
-    std::fs::read_to_string("/proc/net/if_inet6").map(|t| parse_if_inet6(&t, iface)).unwrap_or_default()
+    std::fs::read_to_string("/proc/net/if_inet6")
+        .map(|t| parse_if_inet6(&t, iface))
+        .unwrap_or_default()
 }
 
 /// System-wide DNS servers. If `/etc/resolv.conf` points only to a local
@@ -126,8 +143,11 @@ pub fn ipv6_addrs(iface: &str) -> Vec<Ipv6Addr> {
 /// `/run/systemd/resolve/resolv.conf` are used instead – if present.
 /// Per-interface DNS (resolved/NetworkManager) is therefore **not** covered.
 pub fn dns_servers() -> Vec<IpAddr> {
-    let main = std::fs::read_to_string("/etc/resolv.conf").map(|t| parse_resolv(&t)).unwrap_or_default();
-    if !main.is_empty() && main.iter().all(|ip| ip.is_loopback())
+    let main = std::fs::read_to_string("/etc/resolv.conf")
+        .map(|t| parse_resolv(&t))
+        .unwrap_or_default();
+    if !main.is_empty()
+        && main.iter().all(|ip| ip.is_loopback())
         && let Ok(t) = std::fs::read_to_string("/run/systemd/resolve/resolv.conf")
     {
         let up = parse_resolv(&t);
@@ -156,11 +176,19 @@ pub fn ipv4_addrs(iface: &str) -> Vec<(Ipv4Addr, Ipv4Addr)> {
                 && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET
                 && CStr::from_ptr(ifa.ifa_name).to_bytes() == iface.as_bytes()
             {
-                let ip = u32::from_be((*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr);
+                let ip = u32::from_be(
+                    (*(ifa.ifa_addr as *const libc::sockaddr_in))
+                        .sin_addr
+                        .s_addr,
+                );
                 let mask = if ifa.ifa_netmask.is_null() {
                     0
                 } else {
-                    u32::from_be((*(ifa.ifa_netmask as *const libc::sockaddr_in)).sin_addr.s_addr)
+                    u32::from_be(
+                        (*(ifa.ifa_netmask as *const libc::sockaddr_in))
+                            .sin_addr
+                            .s_addr,
+                    )
                 };
                 found.push((Ipv4Addr::from(ip), Ipv4Addr::from(mask)));
             }
@@ -184,7 +212,10 @@ mod tests {
     fn ipv4_adressen_loopback() {
         // `lo` always carries 127.0.0.1/8; an unknown interface has none.
         let lo = ipv4_addrs("lo");
-        assert!(lo.contains(&(Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(255, 0, 0, 0))), "{lo:?}");
+        assert!(
+            lo.contains(&(Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(255, 0, 0, 0))),
+            "{lo:?}"
+        );
         assert_eq!(ipv4_of("lo"), lo.first().copied());
         assert!(ipv4_addrs("does-not-exist0").is_empty());
     }
@@ -194,7 +225,16 @@ mod tests {
         assert!(valid_iface("wlan0"));
         assert!(valid_iface("wlp3s0"));
         assert!(valid_iface("wlx00c0ca123456"));
-        for bad in ["", ".", "..", "../etc", "a/b", "wlan0\0", "this_name_is_way_too_long", "a b"] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../etc",
+            "a/b",
+            "wlan0\0",
+            "this_name_is_way_too_long",
+            "a b",
+        ] {
             assert!(!valid_iface(bad), "{bad:?}");
         }
         assert_eq!(stat("../../etc", "x"), None);
@@ -208,8 +248,14 @@ mod tests {
                  eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
         // Only on little-endian hosts does 0100A8C0 correspond to the address 192.168.0.1
         if cfg!(target_endian = "little") {
-            assert_eq!(parse_proc_route(t, "wlan0"), vec![IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1))]);
-            assert_eq!(parse_proc_route(t, "eth0"), vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
+            assert_eq!(
+                parse_proc_route(t, "wlan0"),
+                vec![IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1))]
+            );
+            assert_eq!(
+                parse_proc_route(t, "eth0"),
+                vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]
+            );
         }
         assert!(parse_proc_route(t, "wlan1").is_empty());
         assert!(parse_proc_route("", "wlan0").is_empty());
@@ -239,14 +285,28 @@ mod tests {
     #[test]
     fn usb_erkennung_aus_geraetepfad() {
         use AdapterKind::*;
-        assert_eq!(kind_from_device_path("/sys/devices/pci0000:00/0000:00:14.3"), Internal);
-        assert_eq!(kind_from_device_path("/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0"), UsbExternal);
-        assert_eq!(kind_from_device_path("/sys/devices/platform/soc/fe300000.mmcnr/mmc_host/mmc1/mmc1:0001/mmc1:0001:1"), Internal);
+        assert_eq!(
+            kind_from_device_path("/sys/devices/pci0000:00/0000:00:14.3"),
+            Internal
+        );
+        assert_eq!(
+            kind_from_device_path("/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0"),
+            UsbExternal
+        );
+        assert_eq!(
+            kind_from_device_path(
+                "/sys/devices/platform/soc/fe300000.mmcnr/mmc_host/mmc1/mmc1:0001/mmc1:0001:1"
+            ),
+            Internal
+        );
     }
 
     #[test]
     fn loopback_aus_dem_echten_system() {
-        assert_eq!(ipv4_of("lo"), Some((Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0))));
+        assert_eq!(
+            ipv4_of("lo"),
+            Some((Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)))
+        );
         assert_eq!(ipv4_of("no-such-iface"), None);
         assert!(stat("lo", "rx_bytes").is_some());
         assert_eq!(ifindex("lo"), Some(1));

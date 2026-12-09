@@ -73,28 +73,48 @@ impl Tracker {
             let mut last_change = now.checked_sub(WINDOW).unwrap_or(now); // unknown until a change is seen
             if let Some(p) = self.prev.get(&c.key) {
                 d_ret = d_ret.saturating_add(c.retrans.wrapping_sub(p.retrans));
-                d_seg = d_seg.saturating_add(c.segs_out.saturating_sub(p.segs).min(u32::MAX as u64) as u32);
-                last_change = if c.rtt_samples != p.samples { now } else { p.last_change };
+                d_seg = d_seg
+                    .saturating_add(c.segs_out.saturating_sub(p.segs).min(u32::MAX as u64) as u32);
+                last_change = if c.rtt_samples != p.samples {
+                    now
+                } else {
+                    p.last_change
+                };
             }
             if let Some(r) = c.rtt_ms.filter(|r| *r > 0.0)
                 && now.duration_since(last_change) < WINDOW
             {
                 rtts.push(r);
             }
-            cur.insert(c.key, Prev { retrans: c.retrans, segs: c.segs_out, samples: c.rtt_samples, last_change });
+            cur.insert(
+                c.key,
+                Prev {
+                    retrans: c.retrans,
+                    segs: c.segs_out,
+                    samples: c.rtt_samples,
+                    last_change,
+                },
+            );
         }
         self.prev = cur;
         if d_ret > 0 || d_seg > 0 {
             self.ring.push_back((now, d_ret, d_seg));
         }
-        while self.ring.front().is_some_and(|(t, ..)| now.duration_since(*t) > WINDOW) {
+        while self
+            .ring
+            .front()
+            .is_some_and(|(t, ..)| now.duration_since(*t) > WINDOW)
+        {
             self.ring.pop_front();
         }
         let (window_retrans, window_segments) =
-            self.ring.iter().fold((0u32, 0u32), |(r, g), (_, dr, dg)| (r.saturating_add(*dr), g.saturating_add(*dg)));
+            self.ring.iter().fold((0u32, 0u32), |(r, g), (_, dr, dg)| {
+                (r.saturating_add(*dr), g.saturating_add(*dg))
+            });
         TcpStats {
             rtt_ms: median(&mut rtts),
-            retrans_pct: (window_segments >= MIN_SEGMENTS).then(|| (window_retrans as f32 / window_segments as f32 * 100.0).min(100.0)),
+            retrans_pct: (window_segments >= MIN_SEGMENTS)
+                .then(|| (window_retrans as f32 / window_segments as f32 * 100.0).min(100.0)),
             active: rtts.len() as u32,
             window_segments,
             window_retrans,
@@ -119,17 +139,31 @@ mod tests {
     use super::*;
 
     fn key(lport: u16) -> ConnKey {
-        (IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7)), lport, IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443)
+        (
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7)),
+            lport,
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            443,
+        )
     }
 
     fn conn(lport: u16, rtt: f32, samples: u32, retrans: u32, segs: u64) -> Conn {
-        Conn { key: key(lport), rtt_ms: (rtt > 0.0).then_some(rtt), rtt_samples: samples, retrans, segs_out: segs }
+        Conn {
+            key: key(lport),
+            rtt_ms: (rtt > 0.0).then_some(rtt),
+            rtt_samples: samples,
+            retrans,
+            segs_out: segs,
+        }
     }
 
     #[test]
     fn row_fields_are_converted_from_network_order() {
         // 192.168.1.7 stored the way Windows hands it out: bytes C0 A8 01 07 in memory
-        assert_eq!(ipv4_from_row(u32::from_le_bytes([192, 168, 1, 7])), Ipv4Addr::new(192, 168, 1, 7));
+        assert_eq!(
+            ipv4_from_row(u32::from_le_bytes([192, 168, 1, 7])),
+            Ipv4Addr::new(192, 168, 1, 7)
+        );
         // port 443 = 0x01BB, network order in memory: BB? no – 01 BB
         assert_eq!(port_from_row(u32::from_le_bytes([0x01, 0xBB, 0, 0])), 443);
         assert_eq!(port_from_row(u32::from_le_bytes([0x00, 0x50, 0, 0])), 80);
@@ -171,7 +205,14 @@ mod tests {
     fn median_over_connections_and_connections_without_rtt_are_left_out() {
         let t0 = Instant::now();
         let mut t = Tracker::default();
-        let mk = |n: u32| vec![conn(1, 10.0, n, 0, 0), conn(2, 30.0, n, 0, 0), conn(3, 20.0, n, 0, 0), conn(4, 0.0, n, 0, 0)];
+        let mk = |n: u32| {
+            vec![
+                conn(1, 10.0, n, 0, 0),
+                conn(2, 30.0, n, 0, 0),
+                conn(3, 20.0, n, 0, 0),
+                conn(4, 0.0, n, 0, 0),
+            ]
+        };
         t.update(t0, &mk(1));
         let s = t.update(t0 + Duration::from_secs(1), &mk(2));
         assert_eq!((s.active, s.rtt_ms), (3, Some(20.0)));
@@ -187,6 +228,9 @@ mod tests {
         assert_eq!(s.window_segments, 0);
         assert_eq!(s.window_retrans, 0);
         t.reset();
-        assert_eq!(t.update(t0 + Duration::from_secs(2), &[]), TcpStats::default());
+        assert_eq!(
+            t.update(t0 + Duration::from_secs(2), &[]),
+            TcpStats::default()
+        );
     }
 }

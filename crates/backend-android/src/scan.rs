@@ -36,7 +36,9 @@ impl RawScan {
         let freq_mhz = self.freq_mhz as u32;
         let band = Band::from_freq_mhz(freq_mhz);
         let blob = assemble(&self.ies);
-        let ssid = Some(self.ssid.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| parse_ssid(&blob));
+        let ssid = Some(self.ssid.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| parse_ssid(&blob));
         // What the AP advertises in its IEs; Android's own classification fills in when the IEs
         // are missing (then k/v/r stay "not measurable" – see `parse_capabilities`).
         let from_ies = parse_standard(&blob);
@@ -45,7 +47,11 @@ impl RawScan {
             (s, Some(a)) => s.max(a),
             (s, None) => s,
         };
-        let caps = if blob.is_empty() { NetworkCapabilities::default() } else { parse_capabilities(&blob) };
+        let caps = if blob.is_empty() {
+            NetworkCapabilities::default()
+        } else {
+            parse_capabilities(&blob)
+        };
         Some(ApEntry {
             bssid,
             ssid,
@@ -61,7 +67,10 @@ impl RawScan {
 }
 
 pub fn to_ap_entries(raw: &[RawScan], now_us: i64) -> Vec<ApEntry> {
-    raw.iter().take(MAX_ENTRIES).filter_map(|r| r.to_ap_entry(now_us)).collect()
+    raw.iter()
+        .take(MAX_ENTRIES)
+        .filter_map(|r| r.to_ap_entry(now_us))
+        .collect()
 }
 
 #[cfg(test)]
@@ -70,7 +79,11 @@ mod tests {
     use wifi_wabbit_core::models::{Bssid, Feature};
 
     fn ie(id: i32, id_ext: i32, bytes: &[u8]) -> RawIe {
-        RawIe { id, id_ext, bytes: bytes.to_vec() }
+        RawIe {
+            id,
+            id_ext,
+            bytes: bytes.to_vec(),
+        }
     }
 
     fn scan() -> RawScan {
@@ -89,7 +102,10 @@ mod tests {
     fn plain_entry() {
         let a = scan().to_ap_entry(100_500_000).unwrap();
         assert_eq!(a.bssid, Bssid([0, 0x11, 0x22, 0x33, 0x44, 0x55]));
-        assert_eq!((a.ssid.as_deref(), a.rssi_dbm, a.channel, a.band), (Some("Office"), -58, 36, Band::Ghz5));
+        assert_eq!(
+            (a.ssid.as_deref(), a.rssi_dbm, a.channel, a.band),
+            (Some("Office"), -58, 36, Band::Ghz5)
+        );
         assert_eq!(a.seen_ms_ago, Some(1500));
         assert_eq!(a.standard, WifiStandard::Legacy, "nothing says otherwise");
     }
@@ -97,7 +113,14 @@ mod tests {
     #[test]
     fn no_ies_means_capabilities_are_not_measurable() {
         let a = scan().to_ap_entry(100_000_000).unwrap();
-        assert_eq!((a.caps.k, a.caps.v, a.caps.r), (Feature::NotMeasurable, Feature::NotMeasurable, Feature::NotMeasurable));
+        assert_eq!(
+            (a.caps.k, a.caps.v, a.caps.r),
+            (
+                Feature::NotMeasurable,
+                Feature::NotMeasurable,
+                Feature::NotMeasurable
+            )
+        );
     }
 
     #[test]
@@ -106,7 +129,12 @@ mod tests {
         // RM Enabled Capabilities (70): neighbor-report bit; Extended Capabilities (127): BSS transition bit (19)
         let mut ext = vec![0u8; 3];
         ext[2] = 0b0000_1000;
-        s.ies = vec![ie(0, 0, b"Office"), ie(70, 0, &[0b0000_0010, 0, 0, 0, 0]), ie(127, 0, &ext), ie(45, 0, &[0; 26])];
+        s.ies = vec![
+            ie(0, 0, b"Office"),
+            ie(70, 0, &[0b0000_0010, 0, 0, 0, 0]),
+            ie(127, 0, &ext),
+            ie(45, 0, &[0; 26]),
+        ];
         let a = s.to_ap_entry(100_000_000).unwrap();
         assert_eq!(a.caps.k, Feature::Supported);
         assert_eq!(a.caps.v, Feature::Supported);
@@ -119,17 +147,27 @@ mod tests {
         s.ssid = String::new();
         assert_eq!(s.to_ap_entry(100_000_000).unwrap().ssid, None);
         s.ies = vec![ie(0, 0, b"Revealed")];
-        assert_eq!(s.to_ap_entry(100_000_000).unwrap().ssid.as_deref(), Some("Revealed"));
+        assert_eq!(
+            s.to_ap_entry(100_000_000).unwrap().ssid.as_deref(),
+            Some("Revealed")
+        );
     }
 
     #[test]
     fn androids_standard_fills_in_only_when_the_ies_say_less() {
         let mut s = scan();
         s.standard = 6;
-        assert_eq!(s.to_ap_entry(100_000_000).unwrap().standard, WifiStandard::Wifi6);
+        assert_eq!(
+            s.to_ap_entry(100_000_000).unwrap().standard,
+            WifiStandard::Wifi6
+        );
         s.ies = vec![ie(191, 0, &[0; 12])];
         s.standard = 4;
-        assert_eq!(s.to_ap_entry(100_000_000).unwrap().standard, WifiStandard::Wifi5, "the higher of the two");
+        assert_eq!(
+            s.to_ap_entry(100_000_000).unwrap().standard,
+            WifiStandard::Wifi5,
+            "the higher of the two"
+        );
     }
 
     #[test]

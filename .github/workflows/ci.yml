@@ -1,0 +1,338 @@
+name: CI
+
+# sanity ─┬─► test-linux     build-linux      Everything below "sanity" starts at the same
+#         ├─► test-windows   build-windows   moment, each job on its own runner. Builds do
+#         └─► test-android   build-android   not wait for the tests (that is the time saving);
+#                    └────────┬────────┘     the release needs all six to be green.
+#                             └─► release    (only for tags v*)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch/PR cancels the older run; tag runs are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"          # CI starts clean anyway; incremental data only bloats the cache
+  CARGO_PROFILE_DEV_DEBUG: "0"    # no debug info in test builds: quicker to compile/link, smaller cache
+  RUST_BACKTRACE: "1"
+  # Overrides rust-toolchain.toml. That file also pulls the Android targets and rust-src
+  # on first use, which the Linux and Windows jobs do not need. Each job installs exactly
+  # what it uses (.github/actions/setup-rust).
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  # ── 1. Preliminary checks: no compilation, so the verdict is there in well under a minute ──
+  sanity:
+    name: Sanity checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.sanity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt
+
+      - name: Version, READMEs, crates, stray key files
+        id: sanity
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: scripts/sanity.sh "$TAG"
+
+      - name: Cargo.lock is up to date
+        run: cargo update --workspace --locked
+
+      - name: Formatting (rustfmt)
+        run: cargo fmt --all --check
+
+      - name: Shell scripts (shellcheck)
+        run: |
+          command -v shellcheck > /dev/null || sudo apt-get install -y -qq shellcheck
+          shellcheck scripts/*.sh
+
+      - name: Workflow files (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+  # ── 2. Tests per variant (Clippy with -D warnings + unit/integration tests) ──
+  test-linux:
+    name: Tests – Linux
+    needs: sanity
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: test-linux
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      # Core, UI, simulation, Linux backend, desktop app. The Windows/Android backends have their own jobs.
+      - name: Clippy
+        run: >
+          cargo clippy --locked --all-targets
+          --workspace --exclude wifi-wabbit-backend-windows --exclude wifi-wabbit-backend-android --exclude wifi-wabbit-android
+          -- -D warnings
+      - name: Tests
+        run: >
+          cargo test --locked
+          --workspace --exclude wifi-wabbit-backend-windows --exclude wifi-wabbit-backend-android --exclude wifi-wabbit-android
+
+  test-windows:
+    name: Tests – Windows
+    needs: sanity
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: test-windows
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      # Only the Windows backend (+ core) is built here. It is the one place where the
+      # cfg(windows) FFI code is compiled and run natively; the UI is tested on Linux.
+      - name: Clippy
+        run: cargo clippy --locked -p wifi-wabbit-core -p wifi-wabbit-backend-windows --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked -p wifi-wabbit-core -p wifi-wabbit-backend-windows
+
+  test-android:
+    name: Tests – Android
+    needs: sanity
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+          cache-key: test-android
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      # The JNI/NDK code only exists for the Android target: lint it there. No NDK needed, nothing is linked.
+      - name: Clippy (target aarch64-linux-android)
+        run: cargo clippy --locked -p wifi-wabbit-backend-android -p wifi-wabbit-android --target aarch64-linux-android --all-targets -- -D warnings
+      # The parsing/decision modules are plain Rust and run on the host.
+      - name: Tests (host)
+        run: cargo test --locked -p wifi-wabbit-backend-android
+
+  # ── 3. Release builds – in parallel with the tests, one runner per variant ──
+  build-linux:
+    name: Build – Linux
+    needs: sanity
+    # Oldest runner image still offered: the binary only needs its glibc (2.35), so it runs on more distros.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: build-linux
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      - name: Build
+        run: cargo build --release --locked -p wifi-wabbit
+      - name: Package
+        env:
+          VERSION: ${{ needs.sanity.outputs.version }}
+        run: |
+          name="wifi-wabbit-${VERSION}-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/wifi-wabbit README.md README-de.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/${name:?}"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  build-windows:
+    name: Build – Windows
+    needs: sanity
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: build-windows
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+      - name: Build
+        run: cargo build --release --locked -p wifi-wabbit
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.sanity.outputs.version }}
+        run: |
+          $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item target/release/wifi-wabbit.exe, README.md, README-de.md "dist/$name"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  build-android:
+    name: Build – Android
+    needs: sanity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_APK2_VERSION: "1.5.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android
+          cache-key: build-android
+          save-cache: ${{ github.ref_name == github.event.repository.default_branch }}
+
+      - name: cargo-apk2 (cached)
+        id: apk2
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-apk2
+          key: cargo-apk2-${{ env.CARGO_APK2_VERSION }}-${{ runner.os }}
+      - name: cargo-apk2 (install)
+        if: steps.apk2.outputs.cache-hit != 'true'
+        run: cargo install cargo-apk2 --version "$CARGO_APK2_VERSION" --locked
+
+      # SDK/NDK versions come from scripts/build-apk.sh, the same file that is used locally.
+      # The runner image brings SDK, NDK and JDK; sdkmanager only adds what is missing.
+      - name: Android SDK/NDK
+        run: |
+          [[ -w $ANDROID_HOME ]] || sudo chown -R "$USER" "$ANDROID_HOME"
+          yes | scripts/build-apk.sh setup > /dev/null
+          ndk_version=$(sed -n 's/^NDK_VERSION=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          ndk="$ANDROID_HOME/ndk/$ndk_version"
+          {
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "NDK_HOME=$ndk"
+          } >> "$GITHUB_ENV"
+
+      # With the repository secrets ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD the APK carries your
+      # release signature. Without them (forks, first try) a throw-away key is made: fine for testing,
+      # but a phone will refuse to update an app signed with another key.
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          ks="$RUNNER_TEMP/release.jks"
+          if [[ -n $KS_B64 && -n $KS_PASS ]]; then
+            base64 -d <<<"$KS_B64" > "$ks"
+            echo "KEY_KIND=release" >> "$GITHUB_ENV"
+          else
+            KS_PASS=$(openssl rand -hex 16)
+            echo "::add-mask::$KS_PASS"
+            keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KS_PASS" -dname "CN=wifi-wabbit CI (temporary key)" 2> /dev/null
+            echo "KEY_KIND=temporary" >> "$GITHUB_ENV"
+            echo "::warning title=Android signing::No keystore secret set - the APK is signed with a temporary key."
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$ks" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          find target -type d -name apk -prune -exec rm -rf {} + 2> /dev/null || true
+          scripts/build-apk.sh release
+
+      - name: Check and name the APK
+        env:
+          VERSION: ${{ needs.sanity.outputs.version }}
+        run: |
+          mapfile -t apks < <(find target -path '*/apk/*.apk')
+          [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK, found: ${apks[*]:-none}"; exit 1; }
+          build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "${apks[0]}" | head -n 3
+          suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
+          mkdir -p dist
+          cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # ── 4. Gate for branch protection: one name that stands for "everything is green" ──
+  all-green:
+    name: All green
+    if: always()
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          [[ $RESULTS =~ (failure|cancelled|skipped) ]] && exit 1
+          exit 0
+
+  # ── 5. Tags v*: publish the files of the three builds ──
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.sanity.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          if compgen -G '*-testkey.apk' > /dev/null; then
+            echo "::warning title=Android signing::The APK in this release is signed with a temporary key (secrets missing)."
+          fi
+          sha256sum -- * | tee SHA256SUMS
+      - name: Create or update the release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "wifi-wabbit $VERSION" --generate-notes
+          fi

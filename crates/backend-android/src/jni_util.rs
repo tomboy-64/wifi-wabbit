@@ -61,7 +61,11 @@ pub fn with_env<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> JResult<R>) -> JResu
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }?;
     let mut guard = vm.attach_current_thread()?;
     let registered = ACTIVITY.load(Ordering::Acquire);
-    let raw = if registered != 0 { registered as *mut c_void } else { ctx.context() };
+    let raw = if registered != 0 {
+        registered as *mut c_void
+    } else {
+        ctx.context()
+    };
     // SAFETY: a global reference that android-activity owns (activity or application); it is
     // only borrowed here and never deleted.
     let activity = unsafe { JObject::from_raw(raw.cast()) };
@@ -75,7 +79,9 @@ fn take_exception(env: &mut JNIEnv, fallback: String) -> JErr {
     }
     let ex = env.exception_occurred();
     let _ = env.exception_clear();
-    let Ok(ex) = ex else { return JErr::Java("Java exception".into()) };
+    let Ok(ex) = ex else {
+        return JErr::Java("Java exception".into());
+    };
     let text = env
         .call_method(&ex, "toString", "()Ljava/lang/String;", &[])
         .ok()
@@ -96,25 +102,55 @@ fn fix<T>(env: &mut JNIEnv, r: Result<T, Error>) -> JResult<T> {
     r.map_err(|e| take_exception(env, e.to_string()))
 }
 
-pub fn call<'l>(env: &mut JNIEnv<'l>, obj: &JObject, name: &str, sig: &str, args: &[JValue]) -> JResult<JValueOwned<'l>> {
+pub fn call<'l>(
+    env: &mut JNIEnv<'l>,
+    obj: &JObject,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<JValueOwned<'l>> {
     let r = env.call_method(obj, name, sig, args);
     fix(env, r)
 }
 
-pub fn call_obj<'l>(env: &mut JNIEnv<'l>, obj: &JObject, name: &str, sig: &str, args: &[JValue]) -> JResult<JObject<'l>> {
+pub fn call_obj<'l>(
+    env: &mut JNIEnv<'l>,
+    obj: &JObject,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<JObject<'l>> {
     let v = call(env, obj, name, sig, args)?;
     Ok(v.l()?)
 }
 
-pub fn call_int(env: &mut JNIEnv, obj: &JObject, name: &str, sig: &str, args: &[JValue]) -> JResult<i32> {
+pub fn call_int(
+    env: &mut JNIEnv,
+    obj: &JObject,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<i32> {
     Ok(call(env, obj, name, sig, args)?.i()?)
 }
 
-pub fn call_bool(env: &mut JNIEnv, obj: &JObject, name: &str, sig: &str, args: &[JValue]) -> JResult<bool> {
+pub fn call_bool(
+    env: &mut JNIEnv,
+    obj: &JObject,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<bool> {
     Ok(call(env, obj, name, sig, args)?.z()?)
 }
 
-pub fn call_long(env: &mut JNIEnv, obj: &JObject, name: &str, sig: &str, args: &[JValue]) -> JResult<i64> {
+pub fn call_long(
+    env: &mut JNIEnv,
+    obj: &JObject,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<i64> {
     Ok(call(env, obj, name, sig, args)?.j()?)
 }
 
@@ -164,17 +200,33 @@ pub fn call_string(env: &mut JNIEnv, obj: &JObject, name: &str) -> JResult<Optio
 /// `Context.getSystemService(name)`.
 pub fn system_service<'l>(env: &mut JNIEnv<'l>, ctx: &JObject, name: &str) -> JResult<JObject<'l>> {
     let n = env.new_string(name)?;
-    call_obj(env, ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&n)])
+    call_obj(
+        env,
+        ctx,
+        "getSystemService",
+        "(Ljava/lang/String;)Ljava/lang/Object;",
+        &[JValue::Object(&n)],
+    )
 }
 
 /// `activity.getApplicationContext()` – the context system services should be taken from.
 pub fn app_context<'l>(env: &mut JNIEnv<'l>, activity: &JObject) -> JResult<JObject<'l>> {
-    call_obj(env, activity, "getApplicationContext", "()Landroid/content/Context;", &[])
+    call_obj(
+        env,
+        activity,
+        "getApplicationContext",
+        "()Landroid/content/Context;",
+        &[],
+    )
 }
 
 /// Visits the elements of a `java.util.List` (at most [`MAX_LIST`]), each in its own local frame.
 /// An element that fails is skipped; the walk continues.
-pub fn each<R>(env: &mut JNIEnv, list: &JObject, mut f: impl FnMut(&mut JNIEnv, &JObject) -> JResult<R>) -> JResult<Vec<R>> {
+pub fn each<R>(
+    env: &mut JNIEnv,
+    list: &JObject,
+    mut f: impl FnMut(&mut JNIEnv, &JObject) -> JResult<R>,
+) -> JResult<Vec<R>> {
     if list.is_null() {
         return Ok(Vec::new());
     }
@@ -194,7 +246,11 @@ pub fn each<R>(env: &mut JNIEnv, list: &JObject, mut f: impl FnMut(&mut JNIEnv, 
 }
 
 /// Visits the elements of an object array (at most [`MAX_LIST`]), each in its own local frame.
-pub fn each_in_array<R>(env: &mut JNIEnv, arr: &JObjectArray, mut f: impl FnMut(&mut JNIEnv, &JObject) -> JResult<Option<R>>) -> JResult<Option<R>> {
+pub fn each_in_array<R>(
+    env: &mut JNIEnv,
+    arr: &JObjectArray,
+    mut f: impl FnMut(&mut JNIEnv, &JObject) -> JResult<Option<R>>,
+) -> JResult<Option<R>> {
     let n = env.get_array_length(arr)?.clamp(0, MAX_LIST);
     for i in 0..n {
         let found = env.with_local_frame(48, |env| -> JResult<Option<R>> {
@@ -218,7 +274,13 @@ pub fn byte_buffer(env: &mut JNIEnv, bb: &JObject) -> JResult<Vec<u8>> {
     }
     let n = call_int(env, bb, "remaining", "()I", &[])?.clamp(0, 4096);
     let arr = env.new_byte_array(n)?;
-    call(env, bb, "get", "([B)Ljava/nio/ByteBuffer;", &[JValue::Object(&arr)])?;
+    call(
+        env,
+        bb,
+        "get",
+        "([B)Ljava/nio/ByteBuffer;",
+        &[JValue::Object(&arr)],
+    )?;
     let r = env.convert_byte_array(&arr);
     fix(env, r)
 }

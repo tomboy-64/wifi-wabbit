@@ -1,7 +1,9 @@
 //! Small conversions between what Windows hands out and what the core models use.
 //! Pure functions – tested on every host.
 
-use windows_sys::Win32::NetworkManagement::WiFi::{DOT11_SSID, dot11_phy_type_eht, dot11_phy_type_he, dot11_phy_type_ht, dot11_phy_type_vht};
+use windows_sys::Win32::NetworkManagement::WiFi::{
+    DOT11_SSID, dot11_phy_type_eht, dot11_phy_type_he, dot11_phy_type_ht, dot11_phy_type_vht,
+};
 use windows_sys::core::GUID;
 
 use wifi_wabbit_core::models::WifiStandard;
@@ -13,7 +15,17 @@ use wifi_wabbit_core::models::WifiStandard;
 pub fn guid_to_string(g: &GUID) -> String {
     format!(
         "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        g.data1, g.data2, g.data3, g.data4[0], g.data4[1], g.data4[2], g.data4[3], g.data4[4], g.data4[5], g.data4[6], g.data4[7]
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7]
     )
 }
 
@@ -21,7 +33,9 @@ pub fn guid_to_string(g: &GUID) -> String {
 pub fn guid_from_str(s: &str) -> Option<GUID> {
     let t = s.trim().trim_start_matches('{').trim_end_matches('}');
     let parts: Vec<&str> = t.split('-').collect();
-    let [a, b, c, d, e] = parts[..] else { return None };
+    let [a, b, c, d, e] = parts[..] else {
+        return None;
+    };
     if (a.len(), b.len(), c.len(), d.len(), e.len()) != (8, 4, 4, 4, 12) {
         return None;
     }
@@ -65,12 +79,18 @@ pub unsafe fn wide_ptr_to_string(p: *const u16) -> Option<String> {
         }
     }
     // SAFETY: `n` elements were just read successfully.
-    Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }))
+    Some(String::from_utf16_lossy(unsafe {
+        std::slice::from_raw_parts(p, n)
+    }))
 }
 
 /// NUL-terminated ANSI (`[i8; N]` as in `IP_ADAPTER_INFO`).
 pub fn c_chars_to_string(c: &[i8]) -> String {
-    let bytes: Vec<u8> = c.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
+    let bytes: Vec<u8> = c
+        .iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| b as u8)
+        .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -85,7 +105,10 @@ pub fn ssid_to_string(s: &DOT11_SSID) -> Option<String> {
 }
 
 pub fn fmt_mac(m: &[u8]) -> String {
-    m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+    m.iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 // ───────────────────────── Radio ─────────────────────────
@@ -147,7 +170,9 @@ pub fn age_ms(host_timestamp: u64, now_unix_ms: i64) -> Option<u32> {
     if host_timestamp < FILETIME_Y2000 {
         return None;
     }
-    let now_ft = (now_unix_ms.max(0) as u64).checked_mul(10_000)?.checked_add(FILETIME_UNIX_EPOCH)?;
+    let now_ft = (now_unix_ms.max(0) as u64)
+        .checked_mul(10_000)?
+        .checked_add(FILETIME_UNIX_EPOCH)?;
     let diff_ms = now_ft.checked_sub(host_timestamp)? / 10_000;
     (diff_ms <= MAX_PLAUSIBLE_AGE_MS).then_some(diff_ms as u32)
 }
@@ -166,7 +191,11 @@ pub fn median(v: &mut [f32]) -> Option<f32> {
     }
     v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
-    Some(if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 })
+    Some(if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    })
 }
 
 #[cfg(test)]
@@ -181,8 +210,17 @@ mod tests {
         assert_eq!(g.data4, [0x9A, 0x0C, 0x03, 0x05, 0xE8, 0x2C, 0x33, 0x01]);
         assert_eq!(guid_to_string(&g), s);
         // lower case and without braces are accepted, output is always the canonical spelling
-        assert_eq!(guid_to_string(&guid_from_str("3f2504e0-4f89-11d3-9a0c-0305e82c3301").unwrap()), s);
-        for bad in ["", "wlan0", "{3F2504E0-4F89-11D3-9A0C}", "{3F2504E0-4F89-11D3-9A0C-0305E82C33ZZ}", "{3F2504E0-4F89-11D3-9A0C-0305E82C330}"] {
+        assert_eq!(
+            guid_to_string(&guid_from_str("3f2504e0-4f89-11d3-9a0c-0305e82c3301").unwrap()),
+            s
+        );
+        for bad in [
+            "",
+            "wlan0",
+            "{3F2504E0-4F89-11D3-9A0C}",
+            "{3F2504E0-4F89-11D3-9A0C-0305E82C33ZZ}",
+            "{3F2504E0-4F89-11D3-9A0C-0305E82C330}",
+        ] {
             assert!(guid_from_str(bad).is_none(), "{bad:?}");
         }
     }
@@ -199,21 +237,48 @@ mod tests {
         assert_eq!(wide_to_string(&full), "abc"); // no terminator at all
         let z: Vec<u16> = "Büro\0".encode_utf16().collect();
         // SAFETY: `z` is NUL-terminated and alive.
-        assert_eq!(unsafe { wide_ptr_to_string(z.as_ptr()) }.as_deref(), Some("Büro"));
+        assert_eq!(
+            unsafe { wide_ptr_to_string(z.as_ptr()) }.as_deref(),
+            Some("Büro")
+        );
         // SAFETY: null is allowed.
         assert_eq!(unsafe { wide_ptr_to_string(std::ptr::null()) }, None);
     }
 
     #[test]
     fn ssid_hidden_and_utf8() {
-        let mut s = DOT11_SSID { uSSIDLength: 4, ucSSID: [0; 32] };
+        let mut s = DOT11_SSID {
+            uSSIDLength: 4,
+            ucSSID: [0; 32],
+        };
         s.ucSSID[..4].copy_from_slice(b"Corp");
         assert_eq!(ssid_to_string(&s).as_deref(), Some("Corp"));
-        assert_eq!(ssid_to_string(&DOT11_SSID { uSSIDLength: 0, ucSSID: [0; 32] }), None);
-        assert_eq!(ssid_to_string(&DOT11_SSID { uSSIDLength: 3, ucSSID: [0; 32] }), None); // only NULs
+        assert_eq!(
+            ssid_to_string(&DOT11_SSID {
+                uSSIDLength: 0,
+                ucSSID: [0; 32]
+            }),
+            None
+        );
+        assert_eq!(
+            ssid_to_string(&DOT11_SSID {
+                uSSIDLength: 3,
+                ucSSID: [0; 32]
+            }),
+            None
+        ); // only NULs
         // a length beyond the array must not panic
-        assert!(ssid_to_string(&DOT11_SSID { uSSIDLength: 99, ucSSID: [b'x'; 32] }).is_some_and(|t| t.len() == 32));
-        assert_eq!(c_chars_to_string(&[b'{' as i8, b'A' as i8, 0, b'Z' as i8]), "{A");
+        assert!(
+            ssid_to_string(&DOT11_SSID {
+                uSSIDLength: 99,
+                ucSSID: [b'x'; 32]
+            })
+            .is_some_and(|t| t.len() == 32)
+        );
+        assert_eq!(
+            c_chars_to_string(&[b'{' as i8, b'A' as i8, 0, b'Z' as i8]),
+            "{A"
+        );
     }
 
     #[test]
@@ -236,7 +301,15 @@ mod tests {
         assert_eq!(freq_of_channel(36), Some(5180));
         assert_eq!(freq_of_channel(0), None);
         assert_eq!(freq_of_channel(500), None);
-        assert_eq!((quality_to_dbm(0), quality_to_dbm(100), quality_to_dbm(60), quality_to_dbm(250)), (-100, -50, -70, -50));
+        assert_eq!(
+            (
+                quality_to_dbm(0),
+                quality_to_dbm(100),
+                quality_to_dbm(60),
+                quality_to_dbm(250)
+            ),
+            (-100, -50, -70, -50)
+        );
     }
 
     #[test]

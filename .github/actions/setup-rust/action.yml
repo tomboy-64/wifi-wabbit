@@ -1,0 +1,40 @@
+name: Set up Rust
+description: Stable toolchain with exactly the given components/targets, plus the cargo cache.
+
+inputs:
+  components:
+    description: Comma-separated rustup components (e.g. "clippy")
+    default: ""
+  targets:
+    description: Comma-separated rustup targets (e.g. "aarch64-linux-android")
+    default: ""
+  cache-key:
+    description: Cache name per job; empty = no cache
+    default: ""
+  save-cache:
+    description: '"true" writes the cache after the job (default branch only, see ci.yml)'
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Toolchain
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        args=(--profile minimal --no-self-update)
+        if [[ -n $COMPONENTS ]]; then args+=(--component "$COMPONENTS"); fi
+        if [[ -n $TARGETS ]]; then args+=(--target "$TARGETS"); fi
+        rustup toolchain install stable "${args[@]}"
+        rustc --version
+        cargo --version
+
+    - name: Cache
+      if: inputs.cache-key != ''
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
+        cache-on-failure: true

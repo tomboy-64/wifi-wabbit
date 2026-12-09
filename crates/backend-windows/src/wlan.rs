@@ -11,10 +11,12 @@ use std::sync::mpsc::Sender;
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_INVALID_STATE, HANDLE};
 use windows_sys::Win32::NetworkManagement::WiFi::{
-    L2_NOTIFICATION_DATA, WLAN_API_VERSION_2_0, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_BSS_LIST,
-    WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle, WlanEnumInterfaces,
-    WlanFreeMemory, WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification, dot11_BSS_type_any,
-    wlan_interface_state_connected, wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection, wlan_intf_opcode_rssi,
+    L2_NOTIFICATION_DATA, WLAN_API_VERSION_2_0, WLAN_BSS_LIST, WLAN_CONNECTION_ATTRIBUTES,
+    WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCE_ACM,
+    WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle,
+    WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface,
+    WlanRegisterNotification, dot11_BSS_type_any, wlan_interface_state_connected,
+    wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection, wlan_intf_opcode_rssi,
 };
 use windows_sys::core::GUID;
 
@@ -70,7 +72,11 @@ pub fn interfaces(h: &Handle) -> Result<Vec<Iface>, u32> {
             let first = (*list).InterfaceInfo.as_ptr();
             for i in 0..n {
                 let info: WLAN_INTERFACE_INFO = std::ptr::read_unaligned(first.add(i));
-                out.push(Iface { guid: info.InterfaceGuid, id: guid_to_string(&info.InterfaceGuid), description: wide_to_string(&info.strInterfaceDescription) });
+                out.push(Iface {
+                    guid: info.InterfaceGuid,
+                    id: guid_to_string(&info.InterfaceGuid),
+                    description: wide_to_string(&info.strInterfaceDescription),
+                });
             }
             WlanFreeMemory(list as *const c_void);
         }
@@ -84,7 +90,17 @@ fn query<T: Copy>(h: &Handle, guid: &GUID, opcode: i32) -> Result<T, u32> {
     let mut data: *mut c_void = null_mut();
     let mut value_type = 0i32;
     // SAFETY: valid handle, GUID and out-pointers.
-    let rc = unsafe { WlanQueryInterface(h.0, guid, opcode, null(), &mut size, &mut data, &mut value_type) };
+    let rc = unsafe {
+        WlanQueryInterface(
+            h.0,
+            guid,
+            opcode,
+            null(),
+            &mut size,
+            &mut data,
+            &mut value_type,
+        )
+    };
     if rc != 0 {
         return Err(rc);
     }
@@ -102,7 +118,10 @@ fn query<T: Copy>(h: &Handle, guid: &GUID, opcode: i32) -> Result<T, u32> {
 }
 
 /// `Ok(None)` = not connected.
-pub fn current_connection(h: &Handle, guid: &GUID) -> Result<Option<WLAN_CONNECTION_ATTRIBUTES>, u32> {
+pub fn current_connection(
+    h: &Handle,
+    guid: &GUID,
+) -> Result<Option<WLAN_CONNECTION_ATTRIBUTES>, u32> {
     match query::<WLAN_CONNECTION_ATTRIBUTES>(h, guid, wlan_intf_opcode_current_connection) {
         Ok(a) if a.isState == wlan_interface_state_connected => Ok(Some(a)),
         Ok(_) => Ok(None),
@@ -113,18 +132,24 @@ pub fn current_connection(h: &Handle, guid: &GUID) -> Result<Option<WLAN_CONNECT
 
 /// RSSI of the connected AP in dBm, if the driver reports it.
 pub fn rssi(h: &Handle, guid: &GUID) -> Option<i32> {
-    query::<i32>(h, guid, wlan_intf_opcode_rssi).ok().filter(|v| *v < 0)
+    query::<i32>(h, guid, wlan_intf_opcode_rssi)
+        .ok()
+        .filter(|v| *v < 0)
 }
 
 pub fn channel_number(h: &Handle, guid: &GUID) -> Option<u32> {
-    query::<u32>(h, guid, wlan_intf_opcode_channel_number).ok().filter(|c| *c > 0)
+    query::<u32>(h, guid, wlan_intf_opcode_channel_number)
+        .ok()
+        .filter(|c| *c > 0)
 }
 
 /// The BSS list Windows has cached, as one block (see `bss::split`). No scan is triggered.
 pub fn bss_block(h: &Handle, guid: &GUID) -> Result<Vec<u8>, u32> {
     let mut list: *mut WLAN_BSS_LIST = null_mut();
     // SAFETY: valid handle, GUID and out-pointer; null SSID = all networks.
-    let rc = unsafe { WlanGetNetworkBssList(h.0, guid, null(), dot11_BSS_type_any, 0, null(), &mut list) };
+    let rc = unsafe {
+        WlanGetNetworkBssList(h.0, guid, null(), dot11_BSS_type_any, 0, null(), &mut list)
+    };
     if rc != 0 {
         return Err(rc);
     }
@@ -178,7 +203,11 @@ unsafe extern "system" fn on_notification(data: *mut L2_NOTIFICATION_DATA, ctx: 
     };
     // Nothing else happens in the callback: the OS asks for short callbacks, and calling back
     // into the WLAN API from here can dead-lock. The receiving thread does the real work.
-    let _ = ctx.tx.send(RawNotif { source: n.NotificationSource, code: n.NotificationCode, data: payload });
+    let _ = ctx.tx.send(RawNotif {
+        source: n.NotificationSource,
+        code: n.NotificationCode,
+        data: payload,
+    });
 }
 
 /// A registration for connection-manager and media-specific notifications of one adapter.
@@ -218,7 +247,17 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         let mut prev = 0u32;
         // SAFETY: valid handle; passing "no source" unregisters.
-        unsafe { WlanRegisterNotification(self.handle.0, WLAN_NOTIFICATION_SOURCE_NONE, 1, None, null(), null(), &mut prev) };
+        unsafe {
+            WlanRegisterNotification(
+                self.handle.0,
+                WLAN_NOTIFICATION_SOURCE_NONE,
+                1,
+                None,
+                null(),
+                null(),
+                &mut prev,
+            )
+        };
         // `handle` closes itself afterwards.
     }
 }

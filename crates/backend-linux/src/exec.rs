@@ -100,7 +100,10 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> Result<String, Ex
     if o.success() {
         Ok(o.stdout)
     } else {
-        Err(ExecError::Failed(format!("exit status {}", o.code.map_or("?".to_string(), |c| c.to_string()))))
+        Err(ExecError::Failed(format!(
+            "exit status {}",
+            o.code.map_or("?".to_string(), |c| c.to_string())
+        )))
     }
 }
 
@@ -110,33 +113,72 @@ mod tests {
 
     #[test]
     fn captures_output_and_exit_status() {
-        assert_eq!(run("sh", &["-c", "echo hi"], DEFAULT_TIMEOUT).unwrap().trim(), "hi");
-        assert_eq!(run("sh", &["-c", "exit 3"], DEFAULT_TIMEOUT), Err(ExecError::Failed("exit status 3".into())));
-        assert_eq!(run("definitely-not-a-program-xyz", &[], DEFAULT_TIMEOUT), Err(ExecError::NotInstalled));
+        assert_eq!(
+            run("sh", &["-c", "echo hi"], DEFAULT_TIMEOUT)
+                .unwrap()
+                .trim(),
+            "hi"
+        );
+        assert_eq!(
+            run("sh", &["-c", "exit 3"], DEFAULT_TIMEOUT),
+            Err(ExecError::Failed("exit status 3".into()))
+        );
+        assert_eq!(
+            run("definitely-not-a-program-xyz", &[], DEFAULT_TIMEOUT),
+            Err(ExecError::NotInstalled)
+        );
     }
 
     #[test]
     fn run_full_returns_code_and_stderr_instead_of_failing() {
-        let o = run_full("sh", &["-c", "echo out; echo problem >&2; exit 126"], DEFAULT_TIMEOUT).unwrap();
-        assert_eq!((o.code, o.stdout.trim(), o.stderr.trim()), (Some(126), "out", "problem"));
+        let o = run_full(
+            "sh",
+            &["-c", "echo out; echo problem >&2; exit 126"],
+            DEFAULT_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(
+            (o.code, o.stdout.trim(), o.stderr.trim()),
+            (Some(126), "out", "problem")
+        );
         assert!(!o.success());
-        assert!(run_full("sh", &["-c", "exit 0"], DEFAULT_TIMEOUT).unwrap().success());
-        assert_eq!(run_full("definitely-not-a-program-xyz", &[], DEFAULT_TIMEOUT), Err(ExecError::NotInstalled));
+        assert!(
+            run_full("sh", &["-c", "exit 0"], DEFAULT_TIMEOUT)
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            run_full("definitely-not-a-program-xyz", &[], DEFAULT_TIMEOUT),
+            Err(ExecError::NotInstalled)
+        );
         // a signal has no exit code
-        assert_eq!(run_full("sh", &["-c", "kill -9 $$"], DEFAULT_TIMEOUT).unwrap().code, None);
+        assert_eq!(
+            run_full("sh", &["-c", "kill -9 $$"], DEFAULT_TIMEOUT)
+                .unwrap()
+                .code,
+            None
+        );
     }
 
     #[test]
     fn large_output_does_not_deadlock() {
         // 1 MiB > pipe buffer: would hang forever if stdout were only read after exit
-        let out = run("sh", &["-c", "head -c 1048576 /dev/zero | tr '\\0' 'x'"], Duration::from_secs(10)).unwrap();
+        let out = run(
+            "sh",
+            &["-c", "head -c 1048576 /dev/zero | tr '\\0' 'x'"],
+            Duration::from_secs(10),
+        )
+        .unwrap();
         assert_eq!(out.len(), 1_048_576);
     }
 
     #[test]
     fn timeout_kills_the_child() {
         let t0 = Instant::now();
-        assert_eq!(run("sleep", &["5"], Duration::from_millis(150)), Err(ExecError::Timeout));
+        assert_eq!(
+            run("sleep", &["5"], Duration::from_millis(150)),
+            Err(ExecError::Timeout)
+        );
         assert!(t0.elapsed() < Duration::from_secs(3));
     }
 }

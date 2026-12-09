@@ -51,7 +51,11 @@ impl Perf {
     }
 
     pub fn with_interval(min_interval: Duration) -> Self {
-        Self { min_interval, started: SystemTime::now(), st: Mutex::new(State::default()) }
+        Self {
+            min_interval,
+            started: SystemTime::now(),
+            st: Mutex::new(State::default()),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -68,8 +72,14 @@ pub fn tcp_note(iface: &str, s: &TcpStats) -> String {
         );
     }
     let ratio = match (s.retrans_pct, s.window_segments) {
-        (Some(_), g) => format!("{} of {g} segments sent in the last 10 s were retransmissions", s.window_retrans),
-        (None, g) => format!("only {g} segments were sent in the last 10 s – too few for a percentage (needs {})", sockdiag::MIN_SEGMENTS),
+        (Some(_), g) => format!(
+            "{} of {g} segments sent in the last 10 s were retransmissions",
+            s.window_retrans
+        ),
+        (None, g) => format!(
+            "only {g} segments were sent in the last 10 s – too few for a percentage (needs {})",
+            sockdiag::MIN_SEGMENTS
+        ),
     };
     format!(
         "Median smoothed round-trip time of {} established TCP connection(s) on {iface} that received an ACK in the last 10 s \
@@ -97,13 +107,20 @@ pub fn dns_note(iface: &str, s: &DnsStats) -> String {
 impl PerformanceSource for Perf {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample> {
         if !sysnet::valid_iface(iface) {
-            return Err(BackendError::Io(format!("invalid interface name '{iface}'")));
+            return Err(BackendError::Io(format!(
+                "invalid interface name '{iface}'"
+            )));
         }
-        let ifindex = sysnet::ifindex(iface).ok_or_else(|| BackendError::Io(format!("interface '{iface}' not found")))?;
+        let ifindex = sysnet::ifindex(iface)
+            .ok_or_else(|| BackendError::Io(format!("interface '{iface}' not found")))?;
         let mut st = self.lock();
         if st.iface != iface || st.ifindex != ifindex {
             // Another adapter (or the same name re-created): old history and listener are void.
-            *st = State { iface: iface.to_string(), ifindex, ..State::default() };
+            *st = State {
+                iface: iface.to_string(),
+                ifindex,
+                ..State::default()
+            };
         }
         let now = Instant::now();
         if let Some((t, s)) = &st.last
@@ -129,16 +146,27 @@ impl PerformanceSource for Perf {
             }
             Err(e) => {
                 st.tcp.reset();
-                out.tcp_note = Some(format!("The kernel's socket list (sock_diag) could not be read: {e}."));
+                out.tcp_note = Some(format!(
+                    "The kernel's socket list (sock_diag) could not be read: {e}."
+                ));
             }
         }
 
         // ── DNS ──
         if st.dns.as_ref().is_some_and(|m| !m.is_alive()) {
             st.dns = None;
-            st.dns_failed = Some((now, "The DNS listener stopped (interface gone?); trying again shortly.".into(), false));
+            st.dns_failed = Some((
+                now,
+                "The DNS listener stopped (interface gone?); trying again shortly.".into(),
+                false,
+            ));
         }
-        if st.dns.is_none() && st.dns_failed.as_ref().is_none_or(|(t, ..)| now.duration_since(*t) >= DNS_RETRY) {
+        if st.dns.is_none()
+            && st
+                .dns_failed
+                .as_ref()
+                .is_none_or(|(t, ..)| now.duration_since(*t) >= DNS_RETRY)
+        {
             match dnsmon::Monitor::start(ifindex) {
                 Ok(m) => {
                     st.dns = Some(m);
@@ -146,7 +174,11 @@ impl PerformanceSource for Perf {
                 }
                 Err(e) => {
                     let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
-                    let why = if denied { dnsmon::permission_hint() } else { format!("The DNS listener could not be started: {e}.") };
+                    let why = if denied {
+                        dnsmon::permission_hint()
+                    } else {
+                        format!("The DNS listener could not be started: {e}.")
+                    };
                     st.dns_failed = Some((now, why, denied));
                 }
             }
@@ -188,24 +220,58 @@ mod tests {
     use super::*;
 
     fn tcp(active: u32, retrans: Option<f32>, seg: u32, ret: u32) -> TcpStats {
-        TcpStats { rtt_ms: (active > 0).then_some(20.0), retrans_pct: retrans, active, window_segments: seg, window_retrans: ret }
+        TcpStats {
+            rtt_ms: (active > 0).then_some(20.0),
+            retrans_pct: retrans,
+            active,
+            window_segments: seg,
+            window_retrans: ret,
+        }
     }
 
     #[test]
     fn tcp_note_says_what_the_numbers_are_based_on() {
         let n = tcp_note("wlan0", &tcp(3, Some(2.0), 200, 4));
-        assert!(n.contains("3 established TCP connection(s) on wlan0") && n.contains("4 of 200 segments"), "{n}");
+        assert!(
+            n.contains("3 established TCP connection(s) on wlan0")
+                && n.contains("4 of 200 segments"),
+            "{n}"
+        );
         let n = tcp_note("wlan0", &tcp(1, None, 7, 0));
-        assert!(n.contains("only 7 segments") && n.contains("needs 20"), "{n}");
+        assert!(
+            n.contains("only 7 segments") && n.contains("needs 20"),
+            "{n}"
+        );
         let n = tcp_note("wlan0", &tcp(0, None, 0, 0));
-        assert!(n.starts_with("No established TCP connection on wlan0 received an ACK"), "{n}");
+        assert!(
+            n.starts_with("No established TCP connection on wlan0 received an ACK"),
+            "{n}"
+        );
     }
 
     #[test]
     fn dns_note_distinguishes_silence_from_data() {
-        assert!(dns_note("wlan0", &DnsStats { median_ms: None, samples: 0 }).contains("no unencrypted DNS query"));
-        let n = dns_note("wlan0", &DnsStats { median_ms: Some(12.0), samples: 9 });
-        assert!(n.contains("9 DNS answer(s) seen on wlan0") && n.contains("nothing is sent"), "{n}");
+        assert!(
+            dns_note(
+                "wlan0",
+                &DnsStats {
+                    median_ms: None,
+                    samples: 0
+                }
+            )
+            .contains("no unencrypted DNS query")
+        );
+        let n = dns_note(
+            "wlan0",
+            &DnsStats {
+                median_ms: Some(12.0),
+                samples: 9,
+            },
+        );
+        assert!(
+            n.contains("9 DNS answer(s) seen on wlan0") && n.contains("nothing is sent"),
+            "{n}"
+        );
     }
 
     #[test]
@@ -245,18 +311,34 @@ mod tests {
             match s.tcp_active {
                 Some(n) => {
                     assert!(n >= 1, "{s:?}");
-                    assert!(s.tcp_rtt_ms.is_some_and(|r| (0.0..1000.0).contains(&r)), "{s:?}");
+                    assert!(
+                        s.tcp_rtt_ms.is_some_and(|r| (0.0..1000.0).contains(&r)),
+                        "{s:?}"
+                    );
                 }
-                None => assert!(s.tcp_note.as_deref().is_some_and(|n| n.contains("sock_diag")), "{s:?}"),
+                None => assert!(
+                    s.tcp_note
+                        .as_deref()
+                        .is_some_and(|n| n.contains("sock_diag")),
+                    "{s:?}"
+                ),
             }
             assert!(s.tcp_note.is_some());
             // DNS: either listening (count + note) or an explanation – never a bare nothing.
             assert!(s.dns_note.is_some(), "{s:?}");
-            assert_eq!(s.dns_samples.is_some(), s.dns_latency_ms.is_some() || s.dns_samples == Some(0));
+            assert_eq!(
+                s.dns_samples.is_some(),
+                s.dns_latency_ms.is_some() || s.dns_samples == Some(0)
+            );
         }
         // 60 more round trips ⇒ ≥ 60 new segments in the window ⇒ a percentage exists (0 % on loopback).
         if second.tcp_active.is_some() {
-            assert!(second.tcp_retrans_pct.is_some_and(|r| (0.0..=100.0).contains(&r)), "{second:?}");
+            assert!(
+                second
+                    .tcp_retrans_pct
+                    .is_some_and(|r| (0.0..=100.0).contains(&r)),
+                "{second:?}"
+            );
         }
         drop(c);
         srv.join().unwrap();

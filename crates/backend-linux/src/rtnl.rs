@@ -57,12 +57,26 @@ pub fn parse_newaddr(payload: &[u8]) -> Option<Addr4> {
     let mut tstamp = None;
     for a in attrs(list) {
         match a.ty {
-            IFA_LOCAL => local = a.data.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(Ipv4Addr::from),
-            IFA_ADDRESS => address = a.data.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(Ipv4Addr::from),
+            IFA_LOCAL => {
+                local = a
+                    .data
+                    .get(..4)
+                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    .map(Ipv4Addr::from)
+            }
+            IFA_ADDRESS => {
+                address = a
+                    .data
+                    .get(..4)
+                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    .map(Ipv4Addr::from)
+            }
             IFA_FLAGS => flags = a.u32().unwrap_or(hdr_flags),
             IFA_CACHEINFO if a.data.len() >= 16 => {
                 // struct ifa_cacheinfo { prefered, valid, cstamp, tstamp }
-                let word = |i: usize| u32::from_ne_bytes(a.data[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+                let word = |i: usize| {
+                    u32::from_ne_bytes(a.data[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+                };
                 valid = Some(word(1));
                 tstamp = Some(word(3));
             }
@@ -73,18 +87,30 @@ pub fn parse_newaddr(payload: &[u8]) -> Option<Addr4> {
     let addr = local.or(address)?;
     // A finite lifetime is what a lease-managing client sets; 0xffffffff = forever.
     let valid_secs = valid.filter(|v| *v != INFINITY_LIFE_TIME);
-    Some(Addr4 { ifindex, addr, secondary: flags & IFA_F_SECONDARY != 0, valid_secs, tstamp_cs: tstamp })
+    Some(Addr4 {
+        ifindex,
+        addr,
+        secondary: flags & IFA_F_SECONDARY != 0,
+        valid_secs,
+        tstamp_cs: tstamp,
+    })
 }
 
 /// All messages of a dump reply → addresses.
 pub fn parse_dump(buf: &[u8]) -> Vec<Addr4> {
-    messages(buf).filter(|m| m.ty == RTM_NEWADDR).filter_map(|m| parse_newaddr(m.payload)).collect()
+    messages(buf)
+        .filter(|m| m.ty == RTM_NEWADDR)
+        .filter_map(|m| parse_newaddr(m.payload))
+        .collect()
 }
 
 /// Time since boot in 1/100 s (same clock family as the kernel's address timestamps).
 #[cfg(target_os = "linux")]
 pub fn uptime_cs() -> Option<u64> {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: valid pointer to a timespec, CLOCK_MONOTONIC is always supported.
     let r = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     (r == 0).then(|| ts.tv_sec as u64 * 100 + ts.tv_nsec as u64 / 10_000_000)
@@ -95,8 +121,16 @@ pub fn uptime_cs() -> Option<u64> {
 pub fn dump_ipv4() -> std::io::Result<Vec<Addr4>> {
     const RTM_GETADDR: u16 = 22;
     // ifaddrmsg(family = AF_INET), rest zero
-    let msgs = crate::netlink::dump_raw(libc::NETLINK_ROUTE, RTM_GETADDR, &[AF_INET, 0, 0, 0, 0, 0, 0, 0])?;
-    Ok(msgs.iter().filter(|(ty, _)| *ty == RTM_NEWADDR).filter_map(|(_, p)| parse_newaddr(p)).collect())
+    let msgs = crate::netlink::dump_raw(
+        libc::NETLINK_ROUTE,
+        RTM_GETADDR,
+        &[AF_INET, 0, 0, 0, 0, 0, 0, 0],
+    )?;
+    Ok(msgs
+        .iter()
+        .filter(|(ty, _)| *ty == RTM_NEWADDR)
+        .filter_map(|(_, p)| parse_newaddr(p))
+        .collect())
 }
 
 #[cfg(test)]
@@ -152,7 +186,11 @@ mod tests {
 
     #[test]
     fn secondary_flag_and_garbage() {
-        assert!(parse_newaddr(&newaddr(2, [10, 0, 0, 3], 100, 5, IFA_F_SECONDARY)).unwrap().secondary);
+        assert!(
+            parse_newaddr(&newaddr(2, [10, 0, 0, 3], 100, 5, IFA_F_SECONDARY))
+                .unwrap()
+                .secondary
+        );
         assert!(parse_newaddr(&[]).is_none());
         assert!(parse_newaddr(&[10, 0, 0, 0, 0, 0, 0, 0]).is_none()); // AF_INET6 = 10
         // header without any attribute: no address
@@ -173,7 +211,10 @@ mod tests {
     #[test]
     fn real_kernel_knows_loopback() {
         let all = dump_ipv4().expect("RTM_GETADDR dump");
-        let lo = all.iter().find(|a| a.addr == Ipv4Addr::LOCALHOST).expect("127.0.0.1 on lo");
+        let lo = all
+            .iter()
+            .find(|a| a.addr == Ipv4Addr::LOCALHOST)
+            .expect("127.0.0.1 on lo");
         assert_eq!(lo.valid_secs, None); // loopback is permanent
         assert!(uptime_cs().unwrap() > 0);
     }

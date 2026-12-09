@@ -5,15 +5,19 @@ use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_DATA, ERROR_SUCCESS, GetLastError, GlobalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_DATA, ERROR_SUCCESS, GetLastError,
+    GlobalFree,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToIndex, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST,
-    GetAdaptersAddresses, GetAdaptersInfo, GetIfEntry2, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_INFO, MIB_IF_ROW2,
+    ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToIndex, GAA_FLAG_INCLUDE_GATEWAYS,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetAdaptersInfo,
+    GetIfEntry2, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_INFO, MIB_IF_ROW2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpGetDefaultProxyConfiguration,
-    WinHttpGetIEProxyConfigForCurrentUser,
+    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO,
+    WinHttpGetDefaultProxyConfiguration, WinHttpGetIEProxyConfigForCurrentUser,
 };
 use windows_sys::core::GUID;
 
@@ -41,7 +45,15 @@ fn with_buffer(mut call: impl FnMut(*mut u8, &mut u32) -> u32) -> Result<Vec<u64
 pub fn adapters() -> Result<Vec<AdapterNet>, u32> {
     let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     // SAFETY: `buf` is a valid, large-enough, aligned buffer for the call.
-    let buf = match with_buffer(|b, size| unsafe { GetAdaptersAddresses(AF_UNSPEC, flags, null_mut(), b as *mut IP_ADAPTER_ADDRESSES_LH, size) }) {
+    let buf = match with_buffer(|b, size| unsafe {
+        GetAdaptersAddresses(
+            AF_UNSPEC,
+            flags,
+            null_mut(),
+            b as *mut IP_ADAPTER_ADDRESSES_LH,
+            size,
+        )
+    }) {
         Ok(b) => b,
         Err(ERROR_NO_DATA) => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -53,11 +65,12 @@ pub fn adapters() -> Result<Vec<AdapterNet>, u32> {
 /// DHCP lease of the adapter (IPv4). `Ok(None)` = the adapter is not in the list.
 pub fn lease(guid: &str) -> Result<Option<Lease>, u32> {
     // SAFETY: valid, aligned, large-enough buffer.
-    let buf = match with_buffer(|b, size| unsafe { GetAdaptersInfo(b as *mut IP_ADAPTER_INFO, size) }) {
-        Ok(b) => b,
-        Err(ERROR_NO_DATA) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    let buf =
+        match with_buffer(|b, size| unsafe { GetAdaptersInfo(b as *mut IP_ADAPTER_INFO, size) }) {
+            Ok(b) => b,
+            Err(ERROR_NO_DATA) => return Ok(None),
+            Err(e) => return Err(e),
+        };
     // SAFETY: the buffer holds the list the API just wrote and outlives the parse.
     Ok(unsafe { netinfo::parse_adapter_info(buf.as_ptr() as *const IP_ADAPTER_INFO, guid) })
 }
@@ -155,8 +168,16 @@ pub fn winhttp_default_proxy() -> Result<WinHttpDefault, String> {
     // SAFETY: NUL-terminated or null.
     let r = unsafe {
         WinHttpDefault {
-            proxy: if named { wide_ptr_to_string(i.lpszProxy) } else { None },
-            bypass: if named { wide_ptr_to_string(i.lpszProxyBypass) } else { None },
+            proxy: if named {
+                wide_ptr_to_string(i.lpszProxy)
+            } else {
+                None
+            },
+            bypass: if named {
+                wide_ptr_to_string(i.lpszProxyBypass)
+            } else {
+                None
+            },
         }
     };
     free(i.lpszProxy);

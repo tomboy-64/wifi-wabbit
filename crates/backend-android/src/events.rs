@@ -44,12 +44,20 @@ impl Decoder {
             && ts - l.ts >= GAP_MS
         {
             let l = self.left.take().unwrap();
-            out.push(DiagEvent::Disconnect { ts: l.ts, bssid: Some(l.bssid), reason: None, locally_generated: None });
+            out.push(DiagEvent::Disconnect {
+                ts: l.ts,
+                bssid: Some(l.bssid),
+                reason: None,
+                locally_generated: None,
+            });
         }
 
         let name = state.name().to_string();
         if self.last_name.as_deref().is_some_and(|p| p != name) && name != "COMPLETED" {
-            out.push(DiagEvent::SupplicantState { ts, state: format!("Supplicant state: {name}") });
+            out.push(DiagEvent::SupplicantState {
+                ts,
+                state: format!("Supplicant state: {name}"),
+            });
         }
         self.last_name = Some(name);
 
@@ -60,15 +68,31 @@ impl Decoder {
                     // came back after a short drop
                     (Some(gone), _) => {
                         if gone.bssid != l.bssid {
-                            out.push(DiagEvent::Roam { ts, from: gone.bssid, to: l.bssid, reason: None, duration_ms: None });
+                            out.push(DiagEvent::Roam {
+                                ts,
+                                from: gone.bssid,
+                                to: l.bssid,
+                                reason: None,
+                                duration_ms: None,
+                            });
                         }
                     }
                     // still associated, but to another access point
                     (None, Some((b, _))) if b != l.bssid => {
-                        out.push(DiagEvent::Roam { ts, from: b, to: l.bssid, reason: None, duration_ms: None });
+                        out.push(DiagEvent::Roam {
+                            ts,
+                            from: b,
+                            to: l.bssid,
+                            reason: None,
+                            duration_ms: None,
+                        });
                     }
                     (None, Some(_)) => {}
-                    (None, None) => out.push(DiagEvent::Connect { ts, bssid: l.bssid, ssid: ssid.clone() }),
+                    (None, None) => out.push(DiagEvent::Connect {
+                        ts,
+                        bssid: l.bssid,
+                        ssid: ssid.clone(),
+                    }),
                 }
                 self.cur = Some((l.bssid, ssid));
             }
@@ -93,7 +117,15 @@ mod tests {
     const B: Bssid = Bssid([0, 1, 2, 3, 4, 0xbb]);
 
     fn on(b: Bssid) -> WifiState {
-        WifiState::Connected(Link { ssid: Some("Office".into()), bssid: b, rssi_dbm: Some(-60), freq_mhz: Some(5180), standard: None, tx_mbps: None, rx_mbps: None })
+        WifiState::Connected(Link {
+            ssid: Some("Office".into()),
+            bssid: b,
+            rssi_dbm: Some(-60),
+            freq_mhz: Some(5180),
+            standard: None,
+            tx_mbps: None,
+            rx_mbps: None,
+        })
     }
     fn off() -> WifiState {
         WifiState::Disconnected("DISCONNECTED".into())
@@ -118,7 +150,16 @@ mod tests {
         let mut d = Decoder::default();
         d.seed(A, "Office".into());
         let ev = d.observe(1000, &on(B));
-        assert_eq!(ev, [DiagEvent::Roam { ts: 1000, from: A, to: B, reason: None, duration_ms: None }]);
+        assert_eq!(
+            ev,
+            [DiagEvent::Roam {
+                ts: 1000,
+                from: A,
+                to: B,
+                reason: None,
+                duration_ms: None
+            }]
+        );
         assert!(d.observe(1250, &on(B)).is_empty());
     }
 
@@ -129,9 +170,22 @@ mod tests {
         assert!(d.observe(-250, &on(A)).is_empty());
         let ev = d.observe(0, &WifiState::Connecting("ASSOCIATING".into()));
         assert_eq!(kinds(&ev), ["supplicant_state"]);
-        assert!(d.observe(250, &WifiState::Connecting("FOUR_WAY_HANDSHAKE".into())).len() == 1);
+        assert!(
+            d.observe(250, &WifiState::Connecting("FOUR_WAY_HANDSHAKE".into()))
+                .len()
+                == 1
+        );
         let ev = d.observe(500, &on(B));
-        assert_eq!(ev, [DiagEvent::Roam { ts: 500, from: A, to: B, reason: None, duration_ms: None }]);
+        assert_eq!(
+            ev,
+            [DiagEvent::Roam {
+                ts: 500,
+                from: A,
+                to: B,
+                reason: None,
+                duration_ms: None
+            }]
+        );
     }
 
     #[test]
@@ -140,7 +194,13 @@ mod tests {
         d.seed(A, "Office".into());
         d.observe(0, &off());
         let ev = d.observe(750, &on(A));
-        assert!(!ev.iter().any(|e| matches!(e, DiagEvent::Roam { .. } | DiagEvent::Disconnect { .. } | DiagEvent::Connect { .. })), "{ev:?}");
+        assert!(
+            !ev.iter().any(|e| matches!(
+                e,
+                DiagEvent::Roam { .. } | DiagEvent::Disconnect { .. } | DiagEvent::Connect { .. }
+            )),
+            "{ev:?}"
+        );
     }
 
     #[test]
@@ -150,7 +210,15 @@ mod tests {
         d.observe(10_000, &off());
         assert!(d.observe(11_000, &off()).is_empty());
         let ev = d.observe(11_600, &off());
-        assert_eq!(ev, [DiagEvent::Disconnect { ts: 10_000, bssid: Some(A), reason: None, locally_generated: None }]);
+        assert_eq!(
+            ev,
+            [DiagEvent::Disconnect {
+                ts: 10_000,
+                bssid: Some(A),
+                reason: None,
+                locally_generated: None
+            }]
+        );
         assert!(d.observe(12_000, &off()).is_empty(), "reported once");
         assert_eq!(kinds(&d.observe(20_000, &on(B))), ["connect"]);
     }
@@ -167,18 +235,40 @@ mod tests {
     #[test]
     fn supplicant_state_changes_are_logged_but_not_completed() {
         let mut d = Decoder::default();
-        assert!(d.observe(0, &off()).is_empty(), "the first observation is not a change");
+        assert!(
+            d.observe(0, &off()).is_empty(),
+            "the first observation is not a change"
+        );
         let ev = d.observe(250, &WifiState::Connecting("ASSOCIATING".into()));
-        assert!(matches!(&ev[..], [DiagEvent::SupplicantState { state, .. }] if state.contains("ASSOCIATING")), "{ev:?}");
-        assert!(d.observe(500, &WifiState::Connecting("ASSOCIATING".into())).is_empty(), "same state: nothing new");
-        assert_eq!(kinds(&d.observe(750, &on(A))), ["connect"], "COMPLETED is the connect itself");
+        assert!(
+            matches!(&ev[..], [DiagEvent::SupplicantState { state, .. }] if state.contains("ASSOCIATING")),
+            "{ev:?}"
+        );
+        assert!(
+            d.observe(500, &WifiState::Connecting("ASSOCIATING".into()))
+                .is_empty(),
+            "same state: nothing new"
+        );
+        assert_eq!(
+            kinds(&d.observe(750, &on(A))),
+            ["connect"],
+            "COMPLETED is the connect itself"
+        );
     }
 
     #[test]
     fn hidden_values_decide_nothing() {
         let mut d = Decoder::default();
         d.seed(A, "Office".into());
-        assert!(d.observe(0, &WifiState::Hidden { rssi_dbm: Some(-60) }).is_empty());
+        assert!(
+            d.observe(
+                0,
+                &WifiState::Hidden {
+                    rssi_dbm: Some(-60)
+                }
+            )
+            .is_empty()
+        );
         assert!(d.observe(250, &on(A)).is_empty());
     }
 }

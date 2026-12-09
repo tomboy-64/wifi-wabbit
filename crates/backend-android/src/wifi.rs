@@ -5,7 +5,10 @@ use std::net::Ipv4Addr;
 
 use wifi_wabbit_core::models::{ApEntry, Band, Bssid, ConnectionInfo, WifiStandard};
 
-use crate::util::{clean_ssid, is_placeholder_bssid, mbps, parse_bssid, signal_pct, standard_from_android, valid_freq, valid_rssi};
+use crate::util::{
+    clean_ssid, is_placeholder_bssid, mbps, parse_bssid, signal_pct, standard_from_android,
+    valid_freq, valid_rssi,
+};
 
 /// The fields of one `android.net.wifi.WifiInfo` that are used.
 #[derive(Clone, Debug, Default)]
@@ -46,7 +49,9 @@ pub enum WifiState {
     Connected(Link),
     /// Connected, but Android hides the name and the BSSID from this app (no precise-location
     /// permission, or location services off). Only the signal is still given.
-    Hidden { rssi_dbm: Option<i16> },
+    Hidden {
+        rssi_dbm: Option<i16>,
+    },
     /// On the way: associating, authenticating, 4-way handshake …
     Connecting(String),
     /// Not connected; the supplicant state says why (DISCONNECTED, INACTIVE, SCANNING …).
@@ -67,9 +72,15 @@ pub fn interpret(raw: &RawWifi) -> WifiState {
     let state = raw.supplicant.trim().to_ascii_uppercase();
     match state.as_str() {
         "COMPLETED" => {
-            let bssid = raw.bssid.as_deref().and_then(parse_bssid).filter(|b| !is_placeholder_bssid(b));
+            let bssid = raw
+                .bssid
+                .as_deref()
+                .and_then(parse_bssid)
+                .filter(|b| !is_placeholder_bssid(b));
             let Some(bssid) = bssid else {
-                return WifiState::Hidden { rssi_dbm: valid_rssi(raw.rssi) };
+                return WifiState::Hidden {
+                    rssi_dbm: valid_rssi(raw.rssi),
+                };
             };
             WifiState::Connected(Link {
                 ssid: clean_ssid(&raw.ssid),
@@ -82,7 +93,8 @@ pub fn interpret(raw: &RawWifi) -> WifiState {
                 rx_mbps: mbps(raw.rx_speed),
             })
         }
-        "ASSOCIATING" | "ASSOCIATED" | "AUTHENTICATING" | "FOUR_WAY_HANDSHAKE" | "GROUP_HANDSHAKE" => WifiState::Connecting(state),
+        "ASSOCIATING" | "ASSOCIATED" | "AUTHENTICATING" | "FOUR_WAY_HANDSHAKE"
+        | "GROUP_HANDSHAKE" => WifiState::Connecting(state),
         "" => WifiState::Disconnected("UNKNOWN".into()),
         _ => WifiState::Disconnected(state),
     }
@@ -93,7 +105,11 @@ impl Link {
     /// from the scan entry of the same access point if there is one; without either, `None` –
     /// nothing is guessed. The standard falls back to "a/b/g" only as the model's lowest value
     /// when neither Android nor the access point's IEs say anything.
-    pub fn to_connection(&self, ipv4: Option<Ipv4Addr>, scan: Option<&ApEntry>) -> Option<ConnectionInfo> {
+    pub fn to_connection(
+        &self,
+        ipv4: Option<Ipv4Addr>,
+        scan: Option<&ApEntry>,
+    ) -> Option<ConnectionInfo> {
         let rssi = self.rssi_dbm.or(scan.map(|a| a.rssi_dbm))?;
         let freq_mhz = self.freq_mhz.or(scan.map(|a| a.freq_mhz))?;
         let band = Band::from_freq_mhz(freq_mhz);
@@ -103,7 +119,11 @@ impl Link {
             (None, None) => WifiStandard::Legacy,
         };
         Some(ConnectionInfo {
-            ssid: self.ssid.clone().or_else(|| scan.and_then(|a| a.ssid.clone())).unwrap_or_default(),
+            ssid: self
+                .ssid
+                .clone()
+                .or_else(|| scan.and_then(|a| a.ssid.clone()))
+                .unwrap_or_default(),
             bssid: self.bssid,
             ipv4,
             rssi_dbm: rssi,
@@ -146,9 +166,17 @@ mod tests {
 
     #[test]
     fn a_complete_connection() {
-        let c = link(&connected()).to_connection(Some(Ipv4Addr::new(10, 0, 0, 5)), None).unwrap();
-        assert_eq!((c.ssid.as_str(), c.rssi_dbm, c.signal_pct, c.channel, c.band), ("Office", -57, 86, 36, Band::Ghz5));
-        assert_eq!((c.tx_mbps, c.rx_mbps, c.standard), (Some(866.0), Some(780.0), WifiStandard::Wifi5));
+        let c = link(&connected())
+            .to_connection(Some(Ipv4Addr::new(10, 0, 0, 5)), None)
+            .unwrap();
+        assert_eq!(
+            (c.ssid.as_str(), c.rssi_dbm, c.signal_pct, c.channel, c.band),
+            ("Office", -57, 86, 36, Band::Ghz5)
+        );
+        assert_eq!(
+            (c.tx_mbps, c.rx_mbps, c.standard),
+            (Some(866.0), Some(780.0), WifiStandard::Wifi5)
+        );
         assert_eq!(c.ipv4, Some(Ipv4Addr::new(10, 0, 0, 5)));
     }
 
@@ -159,7 +187,10 @@ mod tests {
         raw.rx_speed = -1;
         raw.standard = 0;
         let l = link(&raw);
-        assert_eq!((l.tx_mbps, l.rx_mbps, l.standard), (Some(400.0), None, None));
+        assert_eq!(
+            (l.tx_mbps, l.rx_mbps, l.standard),
+            (Some(400.0), None, None)
+        );
     }
 
     #[test]
@@ -167,9 +198,19 @@ mod tests {
         let mut raw = connected();
         raw.ssid = "<unknown ssid>".into();
         raw.bssid = Some("02:00:00:00:00:00".into());
-        assert_eq!(interpret(&raw), WifiState::Hidden { rssi_dbm: Some(-57) });
+        assert_eq!(
+            interpret(&raw),
+            WifiState::Hidden {
+                rssi_dbm: Some(-57)
+            }
+        );
         raw.bssid = None;
-        assert_eq!(interpret(&raw), WifiState::Hidden { rssi_dbm: Some(-57) });
+        assert_eq!(
+            interpret(&raw),
+            WifiState::Hidden {
+                rssi_dbm: Some(-57)
+            }
+        );
     }
 
     #[test]
@@ -184,11 +225,22 @@ mod tests {
     #[test]
     fn supplicant_states() {
         let mut raw = connected();
-        for (name, connecting) in [("ASSOCIATING", true), ("FOUR_WAY_HANDSHAKE", true), ("authenticating", true), ("DISCONNECTED", false), ("SCANNING", false), ("INACTIVE", false), ("INTERFACE_DISABLED", false)] {
+        for (name, connecting) in [
+            ("ASSOCIATING", true),
+            ("FOUR_WAY_HANDSHAKE", true),
+            ("authenticating", true),
+            ("DISCONNECTED", false),
+            ("SCANNING", false),
+            ("INACTIVE", false),
+            ("INTERFACE_DISABLED", false),
+        ] {
             raw.supplicant = name.into();
             let s = interpret(&raw);
             assert_eq!(matches!(s, WifiState::Connecting(_)), connecting, "{name}");
-            assert!(matches!(s, WifiState::Connecting(_) | WifiState::Disconnected(_)));
+            assert!(matches!(
+                s,
+                WifiState::Connecting(_) | WifiState::Disconnected(_)
+            ));
             assert_eq!(s.name(), name.to_ascii_uppercase());
         }
         raw.supplicant = String::new();
@@ -202,7 +254,10 @@ mod tests {
         raw.freq_mhz = -1;
         raw.standard = 0;
         let l = link(&raw);
-        assert!(l.to_connection(None, None).is_none(), "no signal and no frequency anywhere: nothing is invented");
+        assert!(
+            l.to_connection(None, None).is_none(),
+            "no signal and no frequency anywhere: nothing is invented"
+        );
         let scan = ApEntry {
             bssid: l.bssid,
             ssid: Some("Office".into()),
@@ -215,13 +270,19 @@ mod tests {
             seen_ms_ago: Some(2000),
         };
         let c = l.to_connection(None, Some(&scan)).unwrap();
-        assert_eq!((c.rssi_dbm, c.freq_mhz, c.standard), (-61, 5180, WifiStandard::Wifi6));
+        assert_eq!(
+            (c.rssi_dbm, c.freq_mhz, c.standard),
+            (-61, 5180, WifiStandard::Wifi6)
+        );
     }
 
     #[test]
     fn the_standard_is_a_g_only_when_nothing_says_otherwise() {
         let mut raw = connected();
         raw.standard = 0;
-        assert_eq!(link(&raw).to_connection(None, None).unwrap().standard, WifiStandard::Legacy);
+        assert_eq!(
+            link(&raw).to_connection(None, None).unwrap().standard,
+            WifiStandard::Legacy
+        );
     }
 }

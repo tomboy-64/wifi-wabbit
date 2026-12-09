@@ -5,7 +5,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_SERVICE_NOT_ACTIVE};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_SERVICE_NOT_ACTIVE,
+};
 use windows_sys::core::GUID;
 
 use wifi_wabbit_core::events::DiagEvent;
@@ -38,19 +40,28 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn win_err(code: u32) -> BackendError {
     match code {
-        ERROR_SERVICE_NOT_ACTIVE => BackendError::Unsupported("the Windows WLAN AutoConfig service is not running (no Wi-Fi adapter, or the service is stopped)"),
+        ERROR_SERVICE_NOT_ACTIVE => BackendError::Unsupported(
+            "the Windows WLAN AutoConfig service is not running (no Wi-Fi adapter, or the service is stopped)",
+        ),
         ERROR_ACCESS_DENIED => BackendError::PermissionDenied("access denied by Windows".into()),
         c => BackendError::Io(format!("Windows error {c}")),
     }
 }
 
 fn parse_guid(iface: &str) -> BResult<GUID> {
-    guid_from_str(iface).ok_or_else(|| BackendError::Io(format!("invalid adapter id '{iface}' (expected an interface GUID)")))
+    guid_from_str(iface).ok_or_else(|| {
+        BackendError::Io(format!(
+            "invalid adapter id '{iface}' (expected an interface GUID)"
+        ))
+    })
 }
 
 impl Windows {
     pub fn new() -> Self {
-        Self { wlan: Mutex::new(None), net: Mutex::new(None) }
+        Self {
+            wlan: Mutex::new(None),
+            net: Mutex::new(None),
+        }
     }
 
     /// Runs `f` on the shared Native Wifi handle (opened on first use, reopened once if the
@@ -92,9 +103,14 @@ impl Windows {
 
     /// BSSID and SSID of the AP the adapter is connected to right now.
     fn ap_now(&self, guid: &GUID) -> Option<(Bssid, String)> {
-        let a = self.with_wlan(|h| wlan::current_connection(h, guid)).ok()??;
+        let a = self
+            .with_wlan(|h| wlan::current_connection(h, guid))
+            .ok()??;
         let assoc = a.wlanAssociationAttributes;
-        Some((Bssid(assoc.dot11Bssid), ssid_to_string(&assoc.dot11Ssid).unwrap_or_default()))
+        Some((
+            Bssid(assoc.dot11Bssid),
+            ssid_to_string(&assoc.dot11Ssid).unwrap_or_default(),
+        ))
     }
 
     /// Like [`Windows::ap_now`], but Windows may need a moment after a notification.
@@ -119,13 +135,20 @@ impl AdapterSource for Windows {
             .into_iter()
             .map(|i| {
                 let net = nets.iter().find(|n| n.matches(&i.id));
-                let name = match net.map(|n| n.friendly_name.as_str()).filter(|f| !f.is_empty()) {
+                let name = match net
+                    .map(|n| n.friendly_name.as_str())
+                    .filter(|f| !f.is_empty())
+                {
                     Some(f) if !i.description.is_empty() => format!("{f} ({})", i.description),
                     Some(f) => f.to_string(),
                     None => i.description.clone(),
                 };
                 AdapterInfo {
-                    kind: if i.description.to_ascii_lowercase().contains("usb") { AdapterKind::UsbExternal } else { AdapterKind::Unknown },
+                    kind: if i.description.to_ascii_lowercase().contains("usb") {
+                        AdapterKind::UsbExternal
+                    } else {
+                        AdapterKind::Unknown
+                    },
                     mac: net.map(|n| n.mac.clone()).unwrap_or_default(),
                     id: i.id,
                     name,
@@ -138,7 +161,9 @@ impl AdapterSource for Windows {
 impl ConnectionMonitor for Windows {
     fn current(&self, iface: &str) -> BResult<Option<ConnectionInfo>> {
         let guid = parse_guid(iface)?;
-        let Some(attrs) = self.with_wlan(|h| wlan::current_connection(h, &guid))? else { return Ok(None) };
+        let Some(attrs) = self.with_wlan(|h| wlan::current_connection(h, &guid))? else {
+            return Ok(None);
+        };
         let assoc = attrs.wlanAssociationAttributes;
         let bssid = Bssid(assoc.dot11Bssid);
 
@@ -160,7 +185,12 @@ impl ConnectionMonitor for Windows {
             .as_ref()
             .map(|b| b.freq_mhz())
             .filter(|f| *f > 0)
-            .or_else(|| self.with_wlan(|h| Ok(wlan::channel_number(h, &guid))).ok().flatten().and_then(util::freq_of_channel))
+            .or_else(|| {
+                self.with_wlan(|h| Ok(wlan::channel_number(h, &guid)))
+                    .ok()
+                    .flatten()
+                    .and_then(util::freq_of_channel)
+            })
             .unwrap_or(0);
         let band = Band::from_freq_mhz(freq_mhz);
         let standard = util::phy_standard(assoc.dot11PhyType)
@@ -185,12 +215,19 @@ impl ConnectionMonitor for Windows {
 
     fn details(&self, iface: &str) -> BResult<NetworkDetails> {
         let guid = parse_guid(iface)?;
-        let net = self.nets()?.into_iter().find(|n| n.matches(iface)).ok_or_else(|| BackendError::Io(format!("adapter {iface} not found")))?;
+        let net = self
+            .nets()?
+            .into_iter()
+            .find(|n| n.matches(iface))
+            .ok_or_else(|| BackendError::Io(format!("adapter {iface} not found")))?;
         let lease = iphlp::lease(&util::guid_to_string(&guid)).ok().flatten();
         let p = proxy::summarize(iphlp::ie_proxy(), iphlp::winhttp_default_proxy());
 
         // DHCP is known for certain here: either the DHCP client owns the address or it is static.
-        let dhcp_enabled = lease.as_ref().map(|l| l.dhcp_enabled).unwrap_or(net.dhcp_enabled);
+        let dhcp_enabled = lease
+            .as_ref()
+            .map(|l| l.dhcp_enabled)
+            .unwrap_or(net.dhcp_enabled);
         let dhcp_note = match (&lease, dhcp_enabled) {
             (Some(l), true) if l.obtained.is_some() => {
                 "DHCP values from the Windows IP Helper (GetAdaptersInfo / GetAdaptersAddresses).".to_string()
@@ -208,7 +245,11 @@ impl ConnectionMonitor for Windows {
             ipv6: net.ipv6.clone(),
             subnet_mask: net.ipv4.first().map(|(_, p)| prefix_to_mask(*p)),
             dhcp_enabled: Some(dhcp_enabled),
-            dhcp_server: if dhcp_enabled { lease.as_ref().and_then(|l| l.server).or(net.dhcp_server) } else { None },
+            dhcp_server: if dhcp_enabled {
+                lease.as_ref().and_then(|l| l.server).or(net.dhcp_server)
+            } else {
+                None
+            },
             lease_obtained: lease.as_ref().and_then(|l| l.obtained),
             lease_expires: lease.as_ref().and_then(|l| l.expires),
             gateways: net.gateways.clone(),
@@ -269,7 +310,9 @@ impl EventSource for Windows {
                         Ok(raw) => {
                             let ts = now_ms();
                             match notif::decode(raw.source, raw.code, &raw.data) {
-                                Some(n) => dec.feed(ts, n, &mut || lookup.ap_after_notification(&guid)),
+                                Some(n) => {
+                                    dec.feed(ts, n, &mut || lookup.ap_after_notification(&guid))
+                                }
                                 None => dec.tick(ts),
                             }
                         }

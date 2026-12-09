@@ -15,15 +15,25 @@ pub unsafe fn collect(head: *const libc::addrinfo, port: u16) -> Vec<SocketAddr>
         let ai = unsafe { &*p };
         if !ai.ai_addr.is_null() {
             match ai.ai_family {
-                libc::AF_INET if ai.ai_addrlen as usize >= std::mem::size_of::<libc::sockaddr_in>() => {
+                libc::AF_INET
+                    if ai.ai_addrlen as usize >= std::mem::size_of::<libc::sockaddr_in>() =>
+                {
                     // SAFETY: family and length say this is a `sockaddr_in`.
                     let a = unsafe { &*(ai.ai_addr as *const libc::sockaddr_in) };
-                    out.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr))), port));
+                    out.push(SocketAddr::new(
+                        IpAddr::V4(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr))),
+                        port,
+                    ));
                 }
-                libc::AF_INET6 if ai.ai_addrlen as usize >= std::mem::size_of::<libc::sockaddr_in6>() => {
+                libc::AF_INET6
+                    if ai.ai_addrlen as usize >= std::mem::size_of::<libc::sockaddr_in6>() =>
+                {
                     // SAFETY: family and length say this is a `sockaddr_in6`.
                     let a = unsafe { &*(ai.ai_addr as *const libc::sockaddr_in6) };
-                    out.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(a.sin6_addr.s6_addr)), port));
+                    out.push(SocketAddr::new(
+                        IpAddr::V6(Ipv6Addr::from(a.sin6_addr.s6_addr)),
+                        port,
+                    ));
                 }
                 _ => {}
             }
@@ -61,7 +71,13 @@ mod tests {
         n4.ai_next = &mut n6;
 
         let got = unsafe { collect(&n4, 80) };
-        assert_eq!(got, ["192.168.1.7:80".parse::<SocketAddr>().unwrap(), "[2001:db8::1]:80".parse().unwrap()]);
+        assert_eq!(
+            got,
+            [
+                "192.168.1.7:80".parse::<SocketAddr>().unwrap(),
+                "[2001:db8::1]:80".parse().unwrap()
+            ]
+        );
     }
 
     #[test]

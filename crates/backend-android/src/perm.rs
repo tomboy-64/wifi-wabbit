@@ -12,7 +12,13 @@ const REQUEST_CODE: i32 = 4711;
 /// `Context.checkSelfPermission` (API 23+, our minimum is 26).
 pub fn granted(env: &mut JNIEnv, activity: &JObject) -> JResult<bool> {
     let s = env.new_string(FINE_LOCATION)?;
-    Ok(call_int(env, activity, "checkSelfPermission", "(Ljava/lang/String;)I", &[JValue::Object(&s)])? == 0)
+    Ok(call_int(
+        env,
+        activity,
+        "checkSelfPermission",
+        "(Ljava/lang/String;)I",
+        &[JValue::Object(&s)],
+    )? == 0)
 }
 
 /// The system location switch. Android 9 and later only (`LocationManager.isLocationEnabled`);
@@ -35,6 +41,12 @@ pub fn request(env: &mut JNIEnv, activity: &JObject) -> JResult<()> {
     let cls = env.find_class("java/lang/String")?;
     let s = env.new_string(FINE_LOCATION)?;
     let arr = env.new_object_array(1, &cls, &s)?;
-    call(env, activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&arr), JValue::Int(REQUEST_CODE)])?;
+    call(
+        env,
+        activity,
+        "requestPermissions",
+        "([Ljava/lang/String;I)V",
+        &[JValue::Object(&arr), JValue::Int(REQUEST_CODE)],
+    )?;
     Ok(())
 }

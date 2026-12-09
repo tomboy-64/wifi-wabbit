@@ -15,7 +15,12 @@ use wifi_wabbit_core::traits::PerformanceSource;
 
 fn main() {
     let iface = std::env::args().nth(1).unwrap_or_else(|| "lo".into());
-    let net_raw = |when: &str| println!("CAP_NET_RAW effective {when}: {:?}", caps::effective(caps::CAP_NET_RAW).ok());
+    let net_raw = |when: &str| {
+        println!(
+            "CAP_NET_RAW effective {when}: {:?}",
+            caps::effective(caps::CAP_NET_RAW).ok()
+        )
+    };
     net_raw("at start");
     println!("early_init: {:?}", early_init());
     net_raw("after early_init");
@@ -27,7 +32,12 @@ fn main() {
                 s.dns_latency_ms,
                 s.dns_samples,
                 s.dns_setup.is_some(),
-                s.dns_note.as_deref().unwrap_or("-").lines().next().unwrap_or("")
+                s.dns_note
+                    .as_deref()
+                    .unwrap_or("-")
+                    .lines()
+                    .next()
+                    .unwrap_or("")
             ),
             Err(e) => println!("error: {e}"),
         }

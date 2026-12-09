@@ -2,10 +2,18 @@
 
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_OBJECT_0};
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject};
-use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 
 /// Is this process running with an elevated token (started as administrator)?
 pub fn is_elevated() -> bool {
@@ -17,7 +25,15 @@ pub fn is_elevated() -> bool {
     let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut ret = 0u32;
     // SAFETY: `e` is a valid buffer of the stated size.
-    let ok = unsafe { GetTokenInformation(token, TokenElevation, &mut e as *mut _ as *mut _, std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut ret) };
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut e as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret,
+        )
+    };
     // SAFETY: the token handle was opened above.
     unsafe { CloseHandle(token) };
     ok != 0 && e.TokenIsElevated != 0
@@ -43,7 +59,11 @@ pub fn run_elevated(file: &str, params: &str, wait: Duration) -> Result<u32, Str
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         // SAFETY: reads the calling thread's last error.
         let e = unsafe { GetLastError() };
-        return Err(if e == ERROR_CANCELLED { "cancelled at the Windows approval prompt".into() } else { format!("could not start the helper (Windows error {e})") });
+        return Err(if e == ERROR_CANCELLED {
+            "cancelled at the Windows approval prompt".into()
+        } else {
+            format!("could not start the helper (Windows error {e})")
+        });
     }
     let process = info.hProcess;
     if process.is_null() {
@@ -55,7 +75,11 @@ pub fn run_elevated(file: &str, params: &str, wait: Duration) -> Result<u32, Str
     let result = if waited == WAIT_OBJECT_0 {
         let mut code = 1u32;
         // SAFETY: valid handle and out-pointer.
-        if unsafe { GetExitCodeProcess(process, &mut code) } == 0 { Err("could not read the helper's exit code".to_string()) } else { Ok(code) }
+        if unsafe { GetExitCodeProcess(process, &mut code) } == 0 {
+            Err("could not read the helper's exit code".to_string())
+        } else {
+            Ok(code)
+        }
     } else {
         Err("the helper did not finish in time".into())
     };

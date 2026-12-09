@@ -28,7 +28,9 @@ pub fn fmt_time(ts: TimestampMs) -> String {
 pub fn fmt_datetime(ts: TimestampMs) -> String {
     use chrono::TimeZone;
     match chrono::Local.timestamp_millis_opt(ts).single() {
-        Some(t) if t.date_naive() == chrono::Local::now().date_naive() => t.format("%H:%M:%S").to_string(),
+        Some(t) if t.date_naive() == chrono::Local::now().date_naive() => {
+            t.format("%H:%M:%S").to_string()
+        }
         Some(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
         None => "--:--:--".into(),
     }
@@ -352,7 +354,10 @@ impl ProbeOutcome {
             ProbeOutcome::TcpRefused { duration_ms } => {
                 format!("TCP refused after {duration_ms} ms")
             }
-            ProbeOutcome::TlsError { duration_ms, detail } => {
+            ProbeOutcome::TlsError {
+                duration_ms,
+                detail,
+            } => {
                 format!("TLS error after {duration_ms} ms ({detail})")
             }
             ProbeOutcome::Timeout { after_ms } => format!("Timeout after {after_ms} ms"),

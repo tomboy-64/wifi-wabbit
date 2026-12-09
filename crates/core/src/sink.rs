@@ -34,7 +34,11 @@ pub fn opt<T: ToString>(v: Option<T>) -> String {
 }
 
 pub fn row(fields: &[String]) -> String {
-    fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",")
+    fields
+        .iter()
+        .map(|f| csv_field(f))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 struct OpenTable {
@@ -54,7 +58,12 @@ impl CsvSink {
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir, max_bytes, tables: HashMap::new(), seq: 0 })
+        Ok(Self {
+            dir,
+            max_bytes,
+            tables: HashMap::new(),
+            seq: 0,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -64,16 +73,33 @@ impl CsvSink {
     fn open_new(&mut self, table: &'static str, header: &str) -> io::Result<OpenTable> {
         self.seq += 1;
         let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let path = self.dir.join(format!("{table}_{stamp}_{:03}.csv", self.seq));
-        let mut file = OpenOptions::new().create_new(true).append(true).open(&path)?;
+        let path = self
+            .dir
+            .join(format!("{table}_{stamp}_{:03}.csv", self.seq));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(&path)?;
         let line = format!("{header}\n");
         file.write_all(line.as_bytes())?;
-        Ok(OpenTable { file, bytes: line.len() as u64, path })
+        Ok(OpenTable {
+            file,
+            bytes: line.len() as u64,
+            path,
+        })
     }
 
     /// Append a row; rotates automatically when the file grows too large.
-    pub fn append(&mut self, table: &'static str, header: &str, fields: &[String]) -> io::Result<()> {
-        let rotate = self.tables.get(table).is_none_or(|t| t.bytes >= self.max_bytes);
+    pub fn append(
+        &mut self,
+        table: &'static str,
+        header: &str,
+        fields: &[String],
+    ) -> io::Result<()> {
+        let rotate = self
+            .tables
+            .get(table)
+            .is_none_or(|t| t.bytes >= self.max_bytes);
         if rotate {
             let t = self.open_new(table, header)?;
             self.tables.insert(table, t);
@@ -187,7 +213,12 @@ mod tests {
         let dir = tmp("rot");
         let mut s = CsvSink::new(&dir, 64).unwrap();
         for i in 0..20 {
-            s.append("events", H_EVENTS, &[i.to_string(), "roam".into(), "x".repeat(20)]).unwrap();
+            s.append(
+                "events",
+                H_EVENTS,
+                &[i.to_string(), "roam".into(), "x".repeat(20)],
+            )
+            .unwrap();
         }
         s.flush();
         let n = fs::read_dir(&dir).unwrap().count();
@@ -219,7 +250,8 @@ mod tests {
     fn retention_loescht_alte_dateien() {
         let dir = tmp("ret");
         let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
-        s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()]).unwrap();
+        s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()])
+            .unwrap();
         s.flush();
         assert_eq!(s.prune(Duration::from_secs(3600)).unwrap(), 0);
         std::thread::sleep(Duration::from_millis(30));

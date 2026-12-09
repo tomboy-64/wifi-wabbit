@@ -54,16 +54,28 @@ pub fn parse_url(u: &str) -> Option<Url> {
     let default = if https { 443 } else { 80 };
     let (host, port) = if let Some(v6) = auth.strip_prefix('[') {
         let (h, tail) = v6.split_once(']')?;
-        (h, tail.strip_prefix(':').map_or(Some(default), |p| p.parse().ok())?)
+        (
+            h,
+            tail.strip_prefix(':')
+                .map_or(Some(default), |p| p.parse().ok())?,
+        )
     } else if let Some((h, p)) = auth.rsplit_once(':') {
         (h, p.parse().ok()?)
     } else {
         (auth, default)
     };
-    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) || path.contains(['\r', '\n', ' ']) {
+    if host.is_empty()
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.contains(['\r', '\n', ' '])
+    {
         return None; // prevents header injection via the URL
     }
-    Some(Url { https, host: host.into(), port, path: path.into() })
+    Some(Url {
+        https,
+        host: host.into(),
+        port,
+        path: path.into(),
+    })
 }
 
 fn ms(t: Instant) -> u32 {
@@ -76,7 +88,11 @@ pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = 
 }
 
 /// [`resolve`] with an optional platform resolver instead of the system one.
-pub fn resolve_with(resolver: Option<&Resolver>, host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
+pub fn resolve_with(
+    resolver: Option<&Resolver>,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -87,7 +103,9 @@ pub fn resolve_with(resolver: Option<&Resolver>, host: &str, port: u16) -> Resul
         let found = match r {
             Some(f) => f(&h, port),
             // (host, port) tuple: a bare `&str` would be parsed as "host:port" and always fail.
-            None => (h.as_str(), port).to_socket_addrs().map(|i| i.collect::<Vec<_>>()),
+            None => (h.as_str(), port)
+                .to_socket_addrs()
+                .map(|i| i.collect::<Vec<_>>()),
         };
         let _ = tx.send(found);
     });
@@ -112,19 +130,34 @@ pub fn run_report(connect: Connector<'_>, url: &str) -> (ProbeOutcome, Option<u3
 }
 
 /// [`run_report`] with a platform resolver (see [`Resolver`]).
-pub fn run_report_with(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str) -> (ProbeOutcome, Option<u32>) {
+pub fn run_report_with(
+    connect: Connector<'_>,
+    resolver: Option<&Resolver>,
+    url: &str,
+) -> (ProbeOutcome, Option<u32>) {
     let mut dns_ms = None;
     let outcome = run_inner(connect, resolver, url, &mut dns_ms);
     (outcome, dns_ms)
 }
 
-fn run_inner(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str, dns_ms: &mut Option<u32>) -> ProbeOutcome {
+fn run_inner(
+    connect: Connector<'_>,
+    resolver: Option<&Resolver>,
+    url: &str,
+    dns_ms: &mut Option<u32>,
+) -> ProbeOutcome {
     let t0 = Instant::now();
     let Some(u) = parse_url(url) else {
-        return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = invalid URL
+        return ProbeOutcome::HttpError {
+            status: 0,
+            rtt_ms: 0,
+        }; // 0 = invalid URL
     };
     if u.https {
-        return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS not implemented in this build".into() };
+        return ProbeOutcome::TlsError {
+            duration_ms: 0,
+            detail: "HTTPS not implemented in this build".into(),
+        };
     }
     let t_dns = Instant::now();
     let resolved = resolve_with(resolver, &u.host, u.port);
@@ -134,7 +167,11 @@ fn run_inner(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str, dns
     let addrs = match resolved {
         Ok(a) => a,
         Err(true) => return ProbeOutcome::Timeout { after_ms: ms(t0) },
-        Err(false) => return ProbeOutcome::DnsError { duration_ms: ms(t0) },
+        Err(false) => {
+            return ProbeOutcome::DnsError {
+                duration_ms: ms(t0),
+            };
+        }
     };
     let mut last = None;
     let mut stream = None;
@@ -149,19 +186,30 @@ fn run_inner(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str, dns
     }
     let Some(mut s) = stream else {
         return match last.map(|e| e.kind()) {
-            Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => ProbeOutcome::Timeout { after_ms: ms(t0) },
-            _ => ProbeOutcome::TcpRefused { duration_ms: ms(t0) },
+            Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                ProbeOutcome::Timeout { after_ms: ms(t0) }
+            }
+            _ => ProbeOutcome::TcpRefused {
+                duration_ms: ms(t0),
+            },
         };
     };
     let _ = s.set_read_timeout(Some(TIMEOUT));
     let _ = s.set_write_timeout(Some(TIMEOUT));
-    let host_hdr = if u.port == 80 { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
+    let host_hdr = if u.port == 80 {
+        u.host.clone()
+    } else {
+        format!("{}:{}", u.host, u.port)
+    };
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: wifi-wabbit\r\nAccept: */*\r\nConnection: close\r\n\r\n",
         u.path
     );
     if s.write_all(req.as_bytes()).is_err() {
-        return ProbeOutcome::HttpError { status: 0, rtt_ms: ms(t0) };
+        return ProbeOutcome::HttpError {
+            status: 0,
+            rtt_ms: ms(t0),
+        };
     }
     // Only the status line matters – do not load the body.
     let mut buf = [0u8; 256];
@@ -170,10 +218,20 @@ fn run_inner(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str, dns
         match s.read(&mut buf[n..]) {
             Ok(0) => break,
             Ok(k) => n += k,
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
                 return ProbeOutcome::Timeout { after_ms: ms(t0) };
             }
-            Err(_) => return ProbeOutcome::HttpError { status: 0, rtt_ms: ms(t0) },
+            Err(_) => {
+                return ProbeOutcome::HttpError {
+                    status: 0,
+                    rtt_ms: ms(t0),
+                };
+            }
         }
     }
     let rtt_ms = ms(t0);
@@ -196,8 +254,16 @@ pub fn parse_status(head: &[u8]) -> Option<u16> {
 /// 2xx/3xx = reachable. Exception `…/generate_204`: there anything other than 204
 /// indicates a captive portal or an intercepting proxy.
 pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
-    let ok = if path.ends_with("generate_204") { status == 204 } else { (200..400).contains(&status) };
-    if ok { ProbeOutcome::Ok { rtt_ms } } else { ProbeOutcome::HttpError { status, rtt_ms } }
+    let ok = if path.ends_with("generate_204") {
+        status == 204
+    } else {
+        (200..400).contains(&status)
+    };
+    if ok {
+        ProbeOutcome::Ok { rtt_ms }
+    } else {
+        ProbeOutcome::HttpError { status, rtt_ms }
+    }
 }
 
 #[cfg(test)]
@@ -212,13 +278,23 @@ mod tests {
     #[test]
     fn url_parser() {
         let u = parse_url("http://connectivitycheck.gstatic.com/generate_204").unwrap();
-        assert_eq!((u.https, u.host.as_str(), u.port, u.path.as_str()), (false, "connectivitycheck.gstatic.com", 80, "/generate_204"));
+        assert_eq!(
+            (u.https, u.host.as_str(), u.port, u.path.as_str()),
+            (false, "connectivitycheck.gstatic.com", 80, "/generate_204")
+        );
         let u = parse_url("http://10.0.0.1:8080").unwrap();
         assert_eq!((u.port, u.path.as_str()), (8080, "/"));
         let u = parse_url("http://[::1]:81/x").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("::1", 81));
         assert!(parse_url("https://example.org/").unwrap().https);
-        for bad in ["ftp://x", "example.org", "http://", "http://h:99999/", "http://a b/", "http://h/p\r\nX: y"] {
+        for bad in [
+            "ftp://x",
+            "example.org",
+            "http://",
+            "http://h:99999/",
+            "http://a b/",
+            "http://h/p\r\nX: y",
+        ] {
             assert!(parse_url(bad).is_none(), "{bad:?}");
         }
     }
@@ -235,10 +311,22 @@ mod tests {
     #[test]
     fn captive_portal_detection() {
         assert!(classify(204, "/generate_204", 5).is_ok());
-        assert_eq!(classify(200, "/generate_204", 5), ProbeOutcome::HttpError { status: 200, rtt_ms: 5 });
+        assert_eq!(
+            classify(200, "/generate_204", 5),
+            ProbeOutcome::HttpError {
+                status: 200,
+                rtt_ms: 5
+            }
+        );
         assert!(classify(200, "/", 5).is_ok());
         assert!(classify(302, "/", 5).is_ok());
-        assert_eq!(classify(503, "/", 5), ProbeOutcome::HttpError { status: 503, rtt_ms: 5 });
+        assert_eq!(
+            classify(503, "/", 5),
+            ProbeOutcome::HttpError {
+                status: 503,
+                rtt_ms: 5
+            }
+        );
     }
 
     fn serve_once(reply: &'static [u8], pin_host_to_ip: bool) -> u16 {
@@ -250,7 +338,11 @@ mod tests {
                 let n = c.read(&mut b).unwrap_or(0);
                 if pin_host_to_ip {
                     // the request must be built correctly
-                    assert!(std::str::from_utf8(&b[..n]).unwrap().starts_with("GET /generate_204 HTTP/1.1\r\nHost: 127.0.0.1:"));
+                    assert!(
+                        std::str::from_utf8(&b[..n])
+                            .unwrap()
+                            .starts_with("GET /generate_204 HTTP/1.1\r\nHost: 127.0.0.1:")
+                    );
                 }
                 let _ = c.write_all(reply);
             }
@@ -260,10 +352,16 @@ mod tests {
 
     #[test]
     fn end_to_end_against_a_local_server() {
-        let p = serve_once(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", true);
+        let p = serve_once(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+            true,
+        );
         assert!(go(&format!("http://127.0.0.1:{p}/generate_204")).is_ok());
         let p = serve_once(b"HTTP/1.1 200 OK\r\n\r\nPlease log in", true);
-        assert!(matches!(go(&format!("http://127.0.0.1:{p}/generate_204")), ProbeOutcome::HttpError { status: 200, .. }));
+        assert!(matches!(
+            go(&format!("http://127.0.0.1:{p}/generate_204")),
+            ProbeOutcome::HttpError { status: 200, .. }
+        ));
     }
 
     #[test]
@@ -282,9 +380,15 @@ mod tests {
         assert_eq!(calls.get(), 1);
         // a connector that fails is reported as such, never as a measurement
         let refused = |_| Err(io::Error::from(io::ErrorKind::ConnectionRefused));
-        assert!(matches!(run(&refused, "http://127.0.0.1:9/"), ProbeOutcome::TcpRefused { .. }));
+        assert!(matches!(
+            run(&refused, "http://127.0.0.1:9/"),
+            ProbeOutcome::TcpRefused { .. }
+        ));
         let slow = |_| Err(io::Error::from(io::ErrorKind::TimedOut));
-        assert!(matches!(run(&slow, "http://127.0.0.1:9/"), ProbeOutcome::Timeout { .. }));
+        assert!(matches!(
+            run(&slow, "http://127.0.0.1:9/"),
+            ProbeOutcome::Timeout { .. }
+        ));
     }
 
     #[test]
@@ -294,7 +398,10 @@ mod tests {
         assert!(v.iter().all(|a| a.port() == 8080));
         assert!(v.first().is_some_and(|a| a.ip().is_loopback()));
         // IP literals bypass DNS entirely.
-        assert_eq!(resolve("192.0.2.1", 80).unwrap(), vec![SocketAddr::new("192.0.2.1".parse().unwrap(), 80)]);
+        assert_eq!(
+            resolve("192.0.2.1", 80).unwrap(),
+            vec![SocketAddr::new("192.0.2.1".parse().unwrap(), 80)]
+        );
         // Not resolvable: DNS error (false), not timeout. `.invalid` is reserved by RFC 2606.
         assert_eq!(resolve("nope.invalid", 80), Err(false));
     }
@@ -309,12 +416,18 @@ mod tests {
     fn dns_time_is_reported_for_host_names_only() {
         // host name: the lookup time is reported
         let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n", false);
-        let (o, dns) = run_report(&connect_unbound, &format!("http://localhost:{p}/generate_204"));
+        let (o, dns) = run_report(
+            &connect_unbound,
+            &format!("http://localhost:{p}/generate_204"),
+        );
         assert!(o.is_ok(), "{o:?}");
         assert!(dns.is_some_and(|ms| ms < 5000), "{dns:?}");
         // IP literal: no lookup, so no DNS time (not "0 ms")
         let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n", true);
-        let (o, dns) = run_report(&connect_unbound, &format!("http://127.0.0.1:{p}/generate_204"));
+        let (o, dns) = run_report(
+            &connect_unbound,
+            &format!("http://127.0.0.1:{p}/generate_204"),
+        );
         assert!(o.is_ok(), "{o:?}");
         assert_eq!(dns, None);
         // failed lookup: no value either
@@ -333,7 +446,11 @@ mod tests {
             log.lock().unwrap().push(host.to_string());
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
         });
-        let (o, dns) = run_report_with(&connect_unbound, Some(&r), &format!("http://wifi-only.invalid:{p}/generate_204"));
+        let (o, dns) = run_report_with(
+            &connect_unbound,
+            Some(&r),
+            &format!("http://wifi-only.invalid:{p}/generate_204"),
+        );
         assert!(o.is_ok(), "{o:?}");
         assert!(dns.is_some(), "a looked-up name reports its time");
         assert_eq!(*seen.lock().unwrap(), vec!["wifi-only.invalid".to_string()]);
@@ -350,12 +467,21 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         }; // listener is closed here
-        assert!(matches!(go(&format!("http://127.0.0.1:{port}/")), ProbeOutcome::TcpRefused { .. }));
+        assert!(matches!(
+            go(&format!("http://127.0.0.1:{port}/")),
+            ProbeOutcome::TcpRefused { .. }
+        ));
     }
 
     #[test]
     fn https_and_broken_urls_are_reported_honestly() {
-        assert!(matches!(go("https://example.org/"), ProbeOutcome::TlsError { .. }));
-        assert!(matches!(go("kaputt"), ProbeOutcome::HttpError { status: 0, .. }));
+        assert!(matches!(
+            go("https://example.org/"),
+            ProbeOutcome::TlsError { .. }
+        ));
+        assert!(matches!(
+            go("kaputt"),
+            ProbeOutcome::HttpError { status: 0, .. }
+        ));
     }
 }

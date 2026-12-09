@@ -65,7 +65,11 @@ impl<'a> Attr<'a> {
     }
     /// Null-terminated (or unterminated) string.
     pub fn cstr(&self) -> Option<String> {
-        let end = self.data.iter().position(|b| *b == 0).unwrap_or(self.data.len());
+        let end = self
+            .data
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(self.data.len());
         Some(String::from_utf8_lossy(&self.data[..end]).into_owned())
     }
     pub fn mac(&self) -> Option<[u8; 6]> {
@@ -177,7 +181,10 @@ pub struct Genl<'a> {
 }
 
 pub fn genl(payload: &[u8]) -> Option<Genl<'_>> {
-    Some(Genl { cmd: *payload.first()?, attrs: payload.get(GENL_HDRLEN..)? })
+    Some(Genl {
+        cmd: *payload.first()?,
+        attrs: payload.get(GENL_HDRLEN..)?,
+    })
 }
 
 pub fn build_genl(msg_type: u16, flags: u16, seq: u32, cmd: u8, attr_bytes: &[u8]) -> Vec<u8> {
@@ -206,7 +213,10 @@ pub struct Family {
 
 impl Family {
     pub fn group(&self, name: &str) -> Option<u32> {
-        self.groups.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
+        self.groups
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, id)| *id)
     }
 }
 
@@ -250,7 +260,11 @@ mod sock {
     /// One-shot **dump** on any Netlink protocol: sends `body` after the Netlink header
     /// and returns `(message type, payload)` of every reply up to `NLMSG_DONE`.
     /// No root needed for the read-only dumps used here (addresses, sockets).
-    pub fn dump_raw(protocol: libc::c_int, msg_type: u16, body: &[u8]) -> io::Result<Vec<(u16, Vec<u8>)>> {
+    pub fn dump_raw(
+        protocol: libc::c_int,
+        msg_type: u16,
+        body: &[u8],
+    ) -> io::Result<Vec<(u16, Vec<u8>)>> {
         let s = GenlSocket::open_proto(protocol)?;
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let mut req = Vec::with_capacity(NLMSG_HDRLEN + body.len());
@@ -272,11 +286,17 @@ mod sock {
                 match m.ty {
                     NLMSG_DONE => return Ok(out),
                     NLMSG_ERROR => {
-                        let errno = m.payload.get(..4).map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4])));
+                        let errno = m
+                            .payload
+                            .get(..4)
+                            .map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4])));
                         return match errno {
                             Some(0) => Ok(out),
                             Some(e) => Err(io::Error::from_raw_os_error(-e)),
-                            None => Err(io::Error::new(io::ErrorKind::InvalidData, "malformed NLMSG_ERROR")),
+                            None => Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "malformed NLMSG_ERROR",
+                            )),
                         };
                     }
                     t => out.push((t, m.payload.to_vec())),
@@ -286,7 +306,11 @@ mod sock {
     }
 
     fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-        if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+        if r < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(r)
+        }
     }
 
     impl GenlSocket {
@@ -299,7 +323,13 @@ mod sock {
         pub fn open_proto(protocol: libc::c_int) -> io::Result<Self> {
             // SAFETY: plain syscalls with valid arguments; the returned fd
             // is immediately taken over by an OwnedFd (RAII).
-            let fd = cvt(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, protocol) })?;
+            let fd = cvt(unsafe {
+                libc::socket(
+                    libc::AF_NETLINK,
+                    libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+                    protocol,
+                )
+            })?;
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
             sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
@@ -348,7 +378,11 @@ mod sock {
 
         fn send(&self, msg: &[u8]) -> io::Result<()> {
             let n = unsafe { libc::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
-            if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
         }
 
         /// Receives a datagram (may contain several Netlink messages).
@@ -357,7 +391,12 @@ mod sock {
         pub fn recv(&self, buf: &mut Vec<u8>) -> io::Result<()> {
             buf.resize(RECV_BUF, 0);
             let n = unsafe {
-                libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_TRUNC)
+                libc::recv(
+                    self.fd.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_TRUNC,
+                )
             };
             if n < 0 {
                 buf.clear();
@@ -366,7 +405,10 @@ mod sock {
             let n = n as usize;
             if n > RECV_BUF {
                 buf.clear();
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Netlink message larger than receive buffer"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Netlink message larger than receive buffer",
+                ));
             }
             buf.truncate(n);
             Ok(())
@@ -375,9 +417,21 @@ mod sock {
         /// Sends a request and collects all replies to this request.
         /// Ends at `NLMSG_DONE` (dump) or ACK (`NLMSG_ERROR` with 0).
         /// Returns: `(cmd, attribute bytes)` per reply message.
-        pub fn request(&self, family: u16, flags: u16, cmd: u8, attr_bytes: &[u8]) -> io::Result<Vec<(u8, Vec<u8>)>> {
+        pub fn request(
+            &self,
+            family: u16,
+            flags: u16,
+            cmd: u8,
+            attr_bytes: &[u8],
+        ) -> io::Result<Vec<(u8, Vec<u8>)>> {
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            self.send(&build_genl(family, flags | NLM_F_REQUEST, seq, cmd, attr_bytes))?;
+            self.send(&build_genl(
+                family,
+                flags | NLM_F_REQUEST,
+                seq,
+                cmd,
+                attr_bytes,
+            ))?;
             let mut out = Vec::new();
             let mut buf = Vec::new();
             loop {
@@ -389,11 +443,17 @@ mod sock {
                     match m.ty {
                         NLMSG_DONE => return Ok(out),
                         NLMSG_ERROR => {
-                            let errno = m.payload.get(..4).map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4])));
+                            let errno = m
+                                .payload
+                                .get(..4)
+                                .map(|b| i32::from_ne_bytes(b.try_into().unwrap_or([0; 4])));
                             return match errno {
                                 Some(0) => Ok(out),
                                 Some(e) => Err(io::Error::from_raw_os_error(-e)),
-                                None => Err(io::Error::new(io::ErrorKind::InvalidData, "malformed NLMSG_ERROR")),
+                                None => Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "malformed NLMSG_ERROR",
+                                )),
                             };
                         }
                         t if t == family => {
@@ -533,14 +593,22 @@ mod tests {
         };
         let f = s.resolve_family("nlctrl").expect("nlctrl must exist");
         assert_eq!(f.id, GENL_ID_CTRL);
-        assert!(f.group("notify").is_some(), "nlctrl has the group 'notify': {f:?}");
+        assert!(
+            f.group("notify").is_some(),
+            "nlctrl has the group 'notify': {f:?}"
+        );
         // unknown family ⇒ NotFound (ENOENT), no hang/panic.
         // (Names > 15 characters are rejected by the kernel with EINVAL – GENL_NAMSIZ.)
         let e = s.resolve_family("no-such-fam").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
         // dump of all families (multi-part reply, ends with NLMSG_DONE)
-        let all = s.request(GENL_ID_CTRL, NLM_F_DUMP, CTRL_CMD_GETFAMILY, &[]).unwrap();
+        let all = s
+            .request(GENL_ID_CTRL, NLM_F_DUMP, CTRL_CMD_GETFAMILY, &[])
+            .unwrap();
         assert!(all.len() >= 2);
-        assert!(all.iter().any(|(_, a)| parse_family(a).is_some_and(|f| f.id == GENL_ID_CTRL)));
+        assert!(
+            all.iter()
+                .any(|(_, a)| parse_family(a).is_some_and(|f| f.id == GENL_ID_CTRL))
+        );
     }
 }

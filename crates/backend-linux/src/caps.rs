@@ -28,19 +28,33 @@ struct Data {
 }
 
 fn capget() -> io::Result<[Data; 2]> {
-    let mut h = Header { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+    let mut h = Header {
+        version: LINUX_CAPABILITY_VERSION_3,
+        pid: 0,
+    };
     let mut d = [Data::default(); 2];
     // SAFETY: `h` and `d` are valid for the sizes the kernel expects for version 3
     // (one header, two data structs).
     let r = unsafe { libc::syscall(libc::SYS_capget, &mut h as *mut Header, d.as_mut_ptr()) };
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(d) }
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(d)
+    }
 }
 
 fn capset(d: &[Data; 2]) -> io::Result<()> {
-    let mut h = Header { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+    let mut h = Header {
+        version: LINUX_CAPABILITY_VERSION_3,
+        pid: 0,
+    };
     // SAFETY: as in `capget`; the kernel only reads `d`.
     let r = unsafe { libc::syscall(libc::SYS_capset, &mut h as *mut Header, d.as_ptr()) };
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Is the capability in the **effective** set of the calling thread?
@@ -67,7 +81,10 @@ pub fn drop_cap(cap: u32) -> io::Result<()> {
 /// then per 32 capabilities a permitted and an inheritable word (v3 adds a root id).
 /// True if `cap` is permitted **and** the effective flag is set (what `setcap …+ep` writes).
 pub fn parse_file_caps(raw: &[u8], cap: u32) -> bool {
-    let word = |i: usize| raw.get(i * 4..i * 4 + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let word = |i: usize| {
+        raw.get(i * 4..i * 4 + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     let Some(magic) = word(0) else { return false };
     let words = match magic & 0xff00_0000 {
         0x0100_0000 => 1, // VFS_CAP_REVISION_1: capabilities 0–31 only
@@ -84,10 +101,18 @@ pub fn parse_file_caps(raw: &[u8], cap: u32) -> bool {
 /// Does the **file** carry `CAP_NET_RAW` (effective + permitted)? "No attribute" is `Ok(false)`.
 pub fn file_has_net_raw(path: &Path) -> io::Result<bool> {
     use std::os::unix::ffi::OsStrExt;
-    let p = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
+    let p = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
     let mut buf = [0u8; 64];
     // SAFETY: valid NUL-terminated strings and a buffer of the stated length.
-    let n = unsafe { libc::getxattr(p.as_ptr(), c"security.capability".as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    let n = unsafe {
+        libc::getxattr(
+            p.as_ptr(),
+            c"security.capability".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
     if n < 0 {
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {
@@ -102,13 +127,19 @@ pub fn file_has_net_raw(path: &Path) -> io::Result<bool> {
 
 /// `"6.18.44-fc-v1422"` → `(6, 18)`.
 pub fn parse_kernel_version(release: &str) -> Option<(u32, u32)> {
-    let mut it = release.trim().split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    let mut it = release
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty());
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
 /// Running kernel at least `major.minor`? Unknown counts as "no" (the caller then keeps what it has).
 pub fn kernel_at_least(major: u32, minor: u32) -> bool {
-    std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().and_then(|s| parse_kernel_version(&s)).is_some_and(|v| v >= (major, minor))
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .and_then(|s| parse_kernel_version(&s))
+        .is_some_and(|v| v >= (major, minor))
 }
 
 #[cfg(test)]
@@ -129,10 +160,22 @@ mod tests {
         let raw = 1u32 << CAP_NET_RAW;
         assert!(parse_file_caps(&vfs(0x0200_0001, [raw, 0]), CAP_NET_RAW)); // setcap cap_net_raw+ep
         assert!(parse_file_caps(&vfs(0x0300_0001, [raw, 0]), CAP_NET_RAW)); // v3 (namespaced root id follows)
-        assert!(!parse_file_caps(&vfs(0x0200_0000, [raw, 0]), CAP_NET_RAW), "+p without +e is not enough");
-        assert!(!parse_file_caps(&vfs(0x0200_0001, [1 << 12, 0]), CAP_NET_RAW), "another capability");
-        assert!(!parse_file_caps(&vfs(0x0200_0001, [0, raw]), CAP_NET_RAW), "bit in the wrong word");
-        assert!(parse_file_caps(&vfs(0x0200_0001, [0, 1 << 1]), 33), "capabilities above 31 live in the second word");
+        assert!(
+            !parse_file_caps(&vfs(0x0200_0000, [raw, 0]), CAP_NET_RAW),
+            "+p without +e is not enough"
+        );
+        assert!(
+            !parse_file_caps(&vfs(0x0200_0001, [1 << 12, 0]), CAP_NET_RAW),
+            "another capability"
+        );
+        assert!(
+            !parse_file_caps(&vfs(0x0200_0001, [0, raw]), CAP_NET_RAW),
+            "bit in the wrong word"
+        );
+        assert!(
+            parse_file_caps(&vfs(0x0200_0001, [0, 1 << 1]), 33),
+            "capabilities above 31 live in the second word"
+        );
     }
 
     #[test]
@@ -143,11 +186,20 @@ mod tests {
         v1.extend_from_slice(&raw.to_le_bytes());
         v1.extend_from_slice(&0u32.to_le_bytes());
         assert!(parse_file_caps(&v1, CAP_NET_RAW));
-        assert!(!parse_file_caps(&v1, 33), "v1 cannot hold capabilities above 31");
+        assert!(
+            !parse_file_caps(&v1, 33),
+            "v1 cannot hold capabilities above 31"
+        );
         assert!(!parse_file_caps(&[], CAP_NET_RAW));
         assert!(!parse_file_caps(&[1, 2, 3], CAP_NET_RAW));
-        assert!(!parse_file_caps(&vfs(0x0900_0001, [raw, 0]), CAP_NET_RAW), "unknown revision");
-        assert!(!parse_file_caps(&0x0200_0001u32.to_le_bytes(), CAP_NET_RAW), "truncated");
+        assert!(
+            !parse_file_caps(&vfs(0x0900_0001, [raw, 0]), CAP_NET_RAW),
+            "unknown revision"
+        );
+        assert!(
+            !parse_file_caps(&0x0200_0001u32.to_le_bytes(), CAP_NET_RAW),
+            "truncated"
+        );
     }
 
     #[test]
@@ -157,7 +209,10 @@ mod tests {
         assert_eq!(parse_kernel_version("4.19"), Some((4, 19)));
         assert_eq!(parse_kernel_version("garbage"), None);
         assert_eq!(parse_kernel_version("5"), None);
-        assert!(kernel_at_least(3, 0), "this machine runs a kernel newer than 3.0");
+        assert!(
+            kernel_at_least(3, 0),
+            "this machine runs a kernel newer than 3.0"
+        );
     }
 
     #[test]
@@ -176,10 +231,21 @@ mod tests {
         let cp = CString::new(p.to_str().unwrap()).unwrap();
         let v = vfs(0x0200_0001, [1 << CAP_NET_RAW, 0]);
         // SAFETY: valid strings/buffer.
-        let r = unsafe { libc::setxattr(cp.as_ptr(), c"security.capability".as_ptr(), v.as_ptr().cast(), v.len(), 0) };
+        let r = unsafe {
+            libc::setxattr(
+                cp.as_ptr(),
+                c"security.capability".as_ptr(),
+                v.as_ptr().cast(),
+                v.len(),
+                0,
+            )
+        };
         if r != 0 {
             let _ = std::fs::remove_file(&p);
-            return eprintln!("cannot set file capabilities here, skipped: {}", io::Error::last_os_error());
+            return eprintln!(
+                "cannot set file capabilities here, skipped: {}",
+                io::Error::last_os_error()
+            );
         }
         assert!(file_has_net_raw(&p).unwrap());
         let _ = std::fs::remove_file(&p);

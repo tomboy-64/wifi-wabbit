@@ -60,11 +60,12 @@ fn rsn_has_ft_akm(body: &[u8]) -> Option<bool> {
     let akm_count = u16::from_le_bytes([*body.get(akm_off)?, *body.get(akm_off + 1)?]) as usize;
     let list = body.get(akm_off + 2..akm_off + 2 + 4 * akm_count)?;
     Some(
-        list.chunks_exact(4)
+        list.as_chunks::<4>()
+            .0
+            .iter()
             .any(|s| s[..3] == [0x00, 0x0F, 0xAC] && FT_AKM_TYPES.contains(&s[3])),
     )
 }
-
 
 /// SSID from tag 0. Empty or only null bytes = hidden SSID ⇒ `None`.
 pub fn parse_ssid(ies: &[u8]) -> Option<String> {
@@ -237,7 +238,10 @@ mod tests {
 
     #[test]
     fn ssid_und_versteckt() {
-        assert_eq!(parse_ssid(&tlv(0, b"Corp-WiFi")).as_deref(), Some("Corp-WiFi"));
+        assert_eq!(
+            parse_ssid(&tlv(0, b"Corp-WiFi")).as_deref(),
+            Some("Corp-WiFi")
+        );
         assert_eq!(parse_ssid(&tlv(0, b"")), None);
         assert_eq!(parse_ssid(&tlv(0, &[0, 0, 0])), None);
         assert_eq!(parse_ssid(&tlv(1, b"x")), None);

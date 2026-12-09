@@ -54,7 +54,11 @@ fn window_size() -> Option<[f32; 2]> {
 /// Starts the program again (after "Restart" in the UI), with the same arguments.
 /// Runs only after the window is closed, so every file has been closed properly.
 fn relaunch() {
-    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()) {
+    match std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .spawn()
+    }) {
         Ok(_) => {}
         Err(e) => eprintln!("wifi-wabbit: restart failed: {e} – please start it again by hand"),
     }
