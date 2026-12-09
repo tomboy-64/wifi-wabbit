@@ -5,6 +5,7 @@ members = [
     "crates/backend-sim",
     "crates/backend-linux",
     "crates/backend-windows",
+    "crates/backend-android",
     "crates/ui",
     "apps/desktop",
     "apps/android",
@@ -15,12 +16,13 @@ default-members = [
     "crates/backend-sim",
     "crates/backend-linux",
     "crates/backend-windows",
+    "crates/backend-android",
     "crates/ui",
     "apps/desktop",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -32,6 +34,7 @@ wifi-wabbit-core = { path = "crates/core" }
 wifi-wabbit-backend-sim = { path = "crates/backend-sim" }
 wifi-wabbit-backend-linux = { path = "crates/backend-linux" }
 wifi-wabbit-backend-windows = { path = "crates/backend-windows" }
+wifi-wabbit-backend-android = { path = "crates/backend-android" }
 libc = "0.2"
 wifi-wabbit-ui = { path = "crates/ui" }
 

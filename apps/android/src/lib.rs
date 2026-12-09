@@ -1,18 +1,17 @@
 //! Android entry point (NativeActivity). The entire UI is `wifi-wabbit-ui` –
-//! identical to desktop; only the startup and (later) the JNI backend that
-//! reads *public* Android APIs live here.
+//! identical to desktop; only the startup lives here. The data comes from
+//! `wifi-wabbit-backend-android` (JNI → the *public* Android APIs).
 #![cfg(target_os = "android")]
 
 use eframe::egui;
-use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_ui::WabbitApp;
 use winit::platform::android::activity::AndroidApp;
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    // TODO(backends): replace `SimBackend` with `backend-android` (JNI → WifiManager,
-    // ConnectivityManager, TrafficStats, ScanResult.getInformationElements()).
-    let sources = SimBackend::new(Profile::AndroidLike).sources();
+    // The backend reaches WifiManager, ConnectivityManager and TrafficStats through JNI. The
+    // activity pointer is borrowed from `app`, which stays alive inside eframe below.
+    let sources = wifi_wabbit_backend_android::sources(app.activity_as_ptr());
 
     // App-private directory, writable without an additional permission.
     let log_dir = app

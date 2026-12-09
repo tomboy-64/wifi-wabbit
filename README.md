@@ -12,20 +12,20 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.5.0)
+## 0. Status (version 0.6.0)
 
 | Component | Status |
 |---|---|
-| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 37 unit tests green (incl. the memory of the connected SSID's access points and the shared HTTP probe `http_probe`, used by Linux and Windows) |
+| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 38 unit tests green (incl. the memory of the connected SSID's access points and the shared HTTP probe `http_probe`, used by Linux and Windows) |
 | `backend-sim`: simulation backend with Desktop and Android profiles | **implemented** (UI development, demo, gap presentation); 6 integration tests drive the real `Monitor` (online check at start, AP memory, the one-time setup button) |
 | `ui`: egui interface (continuous 1–3 column layout, text zoom, nothing ever hidden), 3 layout tests | **implemented**, visually checked under Xvfb at 320 – 1900 px width, including 130 % zoom and a 360 px-high landscape window |
 | `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started; the Windows target is type-checked and has never been started on Windows |
-| `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. The app currently shows the **simulation** only (Android profile) |
+| `apps/android`: NativeActivity entry point | **type-checked** (`cargo check --target aarch64-linux-android`); APK build prepared via `scripts/build-apk.sh` but **not executed** (no SDK/NDK in the development environment); device test **open**. Since 0.6.0 the app uses the real Android backend (before: the simulation) |
 | Development environment RustRover (Manjaro): run configurations, `rust-toolchain.toml`, APK script | **prepared**, **not opened/verified** in RustRover itself. No CI (GitHub Actions or similar) exists |
 | `backend-linux`: nl80211 (Generic Netlink), `/sys`, `/proc`, DHCP lease reader, proxy, TCP RTT/retransmits (sock_diag), passive DNS latency, one-time capability setup, HTTP probe | **implemented, 111 tests green — but developed without Wi-Fi hardware.** (Seven probe tests moved to `core` with the shared HTTP probe.) Tested: byte parsers and event state machine on synthetic messages, socket plumbing against the kernel controller `nlctrl`, probe against a local server (including hostname resolution and DNS timing), DHCP/proxy parsers on sample texts, kernel address lifetimes against the real kernel (loopback and a temporary leased address), `nmcli` path with a stand-in script, **`sock_diag` against the real kernel (loopback connection), the DNS packet filter (kernel BPF program checked with a test interpreter, and live on loopback with a delayed answer), the capability handling (dropping `CAP_NET_RAW` is visible and irreversible; a socket opened before the drop still captures afterwards; file capabilities written by the real `setcap` are read back correctly and vanish when the file is rewritten), and the whole path as an unprivileged user with a real file capability (`examples/dns_check`: a DNS server answering after 40 ms is measured as 40.3 ms)**. **Not tested:** real nl80211 drivers (section 2/A1, "First hardware check"); real NetworkManager / systemd-networkd / dhcpcd / dhclient installations and real desktop proxy settings (A3); the DNS listener on a real Wi-Fi interface; the real polkit dialog behind the "Enable DNS measurement" button (`pkexec` is not installed in the development environment – a stand-in script was used) |
 | `backend-windows`: Native Wifi (`WlanGetNetworkBssList`, `WlanQueryInterface`, `WlanRegisterNotification`), IP Helper (adapters, DHCP lease, `GetIfEntry2`), TCP RTT/retransmits (`GetPerTcpConnectionEStats`, administrator only), DNS latency from the DNS-Client event log (button "Enable DNS measurement"), proxy (WinINET/WinHTTP), HTTP probe (`IP_UNICAST_IF`) | **implemented, 42 tests green — but never run on Windows and never with Wi-Fi hardware.** All Win32 calls are type-checked against `windows-sys` for `x86_64-pc-windows-gnu`. Everything that can be separated from the OS lives in modules that compile on every host and are tested under Linux on synthetic bytes: the `WLAN_BSS_ENTRY` block (bounds, IE offset, kHz, FILETIME age), the notification state machine (connect / roam with duration / disconnect with reason), address and lease lists, proxy summary, TCP statistics window, DNS event XML and latency tracker, tooltip texts, `IP_UNICAST_IF` byte order. **Not tested:** every call into Windows (the `cfg(windows)` layer) and all assumptions listed under "First Windows check" in section 2/A1 |
-| Real backend `android` (JNI) | **open** — only the simulation runs there so far |
-| Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver, DNS time reported); Windows: **implemented, untested on Windows** (`IP_UNICAST_IF`, same HTTP code as Linux); HTTPS, Android **open** |
+| `backend-android`: JNI → `WifiManager` (connection, scan results with IEs, DHCP info), `ConnectivityManager` (Wi-Fi network, link properties, proxy), `TrafficStats`; events from 250 ms polling; location-permission request; HTTP probe bound to the Wi-Fi network (`android_setsocknetwork`) | **implemented, 45 tests green — but never run on an Android device.** The JNI calls are type-checked for `aarch64-linux-android`; everything that interprets what Android returns (scan results and their information elements, `WifiInfo`, supplicant states, link properties, the event decoder, tooltip texts, the `getaddrinfo` list) lives in modules that compile on every host and is tested on synthetic values under Linux. **Not tested:** every call into Android and the assumptions listed under "First Android check" in section 2/A1 |
+| Real `ActiveProbe` | Linux: **implemented** (`http://` only, `SO_BINDTODEVICE`, DNS through the system resolver, DNS time reported); Windows: **implemented, untested on Windows** (`IP_UNICAST_IF`, same HTTP code as Linux); Android: **implemented, untested on a device** (`android_setsocknetwork`, names resolved on the Wi-Fi network); HTTPS **open** |
 | UI language | **English only** (strings are hard-coded); a translation layer for further languages is **open** |
 
 All statements in section 2 about operating-system APIs are **requirements/research status**, not verified implementation. Where something could not be checked against primary documentation, it says "(verify)".
@@ -96,7 +96,9 @@ wifi-wabbit/
 │   ├── backend-windows/        # Native Wifi, IP Helper, EStats, event log, WinHTTP proxy
 │   │   └── src/ bss.rs notif.rs netinfo.rs proxy.rs tcpstats.rs dnsevt.rs notes.rs util.rs   # pure, host-tested
 │   │            wlan.rs iphlp.rs estats.rs evt.rs elevate.rs probe.rs perf.rs backend.rs   # cfg(windows) only
-│   ├── backend-android/        # (open) JNI -> public Android APIs
+│   ├── backend-android/        # JNI -> public Android APIs (WifiManager, ConnectivityManager, TrafficStats)
+│   │   └── src/ util.rs ie.rs scan.rs wifi.rs net.rs events.rs notes.rs addrinfo.rs   # pure, host-tested
+│   │            jni_util.rs wifi_api.rs conn_api.rs perm.rs probe.rs backend.rs        # cfg(android) only
 │   └── ui/                     # egui: theme.rs panels.rs app.rs
 └── apps/
     ├── desktop/                # binary `wifi-wabbit` (Windows + Linux)
@@ -198,6 +200,8 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 
 **Android:** Usually a single Wi-Fi adapter (`wlan0`). Probe via `Network.bindSocket()` onto the Wi-Fi `Network` (through JNI); otherwise traffic may go over cellular.
 
+**Implemented (`backend-android`) — differs from the line above:** the probe does **not** use `Network.bindSocket()` (that needs a Java `Socket`) but the NDK equivalents on a plain socket: `android_setsocknetwork` attaches the socket to the Wi-Fi `Network` (taken from `ConnectivityManager.getAllNetworks()`, transport Wi-Fi, no VPN), and names are resolved with `android_getaddrinfofornetwork` on that network – through the `core::http_probe` resolver hook. Without a Wi-Fi network the probe reports `TcpRefused` instead of using mobile data. Only one adapter is listed (`wlan0`, or the interface name of the Wi-Fi link properties).
+
 #### A1 · Event-driven connection observation
 
 **What:** Roams, disconnects, supplicant state changes, beacon loss, DHCP events and DNS failures are captured as events with timestamp and context — not reconstructed by polling.
@@ -229,6 +233,19 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 
 **Android:** `ConnectivityManager.NetworkCallback` **plus** `WifiManager` broadcasts (`SUPPLICANT_STATE_CHANGED_ACTION`, `NETWORK_STATE_CHANGED_ACTION`). These must be registered **at runtime** (since API 26, manifest registrations for implicit broadcasts are not allowed). `connectivity_plus` and the like deliver no reason codes; our own JNI binding is required. Check the deprecation status of the individual broadcast constants per target API.
 
+**Implemented (`backend-android`) — differs from the line above:** the app has no Java code, and `NetworkCallback` and `BroadcastReceiver` are abstract classes that need one. Events are therefore derived from **`WifiInfo` snapshots polled every 250 ms** (supplicant state, BSSID). Mapping: a BSSID change while still associated → *roam*; a short drop (≤ 1.5 s) that ends on another access point → *roam*, on the same one → nothing; a longer drop → *disconnect* (stamped when it began), the return → *connect*; every supplicant-state change (ASSOCIATING, FOUR_WAY_HANDSHAKE, …) → a text event. **Consequences, shown as gaps:** no *roam duration* (250 ms resolution is too coarse for the FT heuristic, so it stays empty), no *reason code* (Android gives apps none), and two changes within one interval collapse into one. A small Java helper (receiver and callback compiled to a DEX file) would give push events and durations – roadmap.
+
+**Location permission.** Android replaces the Wi-Fi name and BSSID by placeholders and refuses the scan list until the app may use the **precise** location (`ACCESS_FINE_LOCATION`) **and** the system location switch is on. The backend asks once at start (system dialog, requested from the native thread; later at most twice more, 45 s apart; Android stops showing the dialog after two refusals) and says in the UI what is missing and what to do. The app never reads the position.
+
+**First Android check (recommended, not yet done):** everything below was written from the documentation and type-checked, never executed.
+1. Install and start the app: does the location dialog appear? After allowing *precise* location, do SSID, BSSID, signal, channel, band and link rates show (no "Android hides the Wi-Fi name" message)? If the dialog never appears (it is requested from the native thread), allow the permission in the system settings.
+2. Wi-Fi standard and the *k/v/r* chips (Android 11 / API 30 and later). `ScanResult.InformationElement.getBytes()` is **assumed to exclude the extension id** of element 255; if known Wi-Fi 6 access points show up as Wi-Fi 5, that assumption is wrong (`ie::assemble`).
+3. The age of access points in the list (`ScanResult.timestamp` against `SystemClock.elapsedRealtime()`): plausible, or empty? Android scans only every few minutes; nothing triggers a scan.
+4. Walk between two access points of one SSID: is each change logged as a roam within about a second? Switch Wi-Fi off and on: disconnect after about 1.5 s, then connect?
+5. Online check with mobile data **on** and a Wi-Fi network without internet access: it must fail on Wi-Fi, not succeed over mobile (`android_setsocknetwork`, `android_getaddrinfofornetwork`).
+6. Details card: IPv4/IPv6, gateway, DNS, DHCP server (link properties on API 30+, else `DhcpInfo`), proxy; the tooltips say what each value is based on.
+7. Counters card: throughput while a download runs (all non-cellular traffic of the device); the other counters must read "not measurable" with a reason.
+
 #### A2 · Passive Wi-Fi scan
 
 **What:** Regular evaluation of the scan results **already collected by the operating system**, without triggering scans ourselves.
@@ -244,6 +261,8 @@ Each requirement: **What**, **Why**, **How per platform** (only where it differs
 **Linux:** `NL80211_CMD_GET_SCAN` (dump of the cache, preferred) via Netlink; `iw dev <iface> scan dump` as fallback (parse the output). A `TRIGGER_SCAN` (requires `CAP_NET_ADMIN`) is never sent.
 
 **Android:** `WifiManager.getScanResults()` returns the results most recently collected by the system. `startScan()` is throttled (foreground: 4 scans / 2 min) and active; it is therefore reachable only through an explicitly labeled button "Scan anstoßen (aktiv)" ("trigger scan (active)"), **off** by default. The limits are not circumvented.
+
+**Implemented (`backend-android`):** `getScanResults()` only – **no scan is ever started** (the optional active "scan now" button of the paragraph above does not exist). BSSID, SSID, level, frequency, `timestamp` (age) from the `ScanResult` fields; from **API 30** the information elements (`getInformationElements()`, put back into raw TLV bytes for `core::ie_parser`) and `getWifiStandard()`; below API 30 or with an empty list *k/v/r* stay "not measurable". The list is read at most every 5 s (many JNI calls) and the ages of cached entries are advanced accordingly.
 
 #### A3 · Connection and network details
 
@@ -274,6 +293,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Android:** `WifiInfo` for RSSI, frequency, link Rx/Tx rate and PHY standard (version-dependent); IP/gateway/subnet/DNS from `LinkProperties`. **Without location permission (and without enabled location services) Android returns placeholders** (`<unknown ssid>`, `02:00:00:00:00:00`); the UI must show this as "permission missing" instead of as a value.
 
+**Implemented (`backend-android`):** `WifiInfo` (`getConnectionInfo()`, deprecated since API 31 but available everywhere and without a Java callback class): SSID, BSSID, RSSI, frequency, transmit speed (`getTxLinkSpeedMbps`, else `getLinkSpeed`), receive speed (API 29+), PHY standard (API 30+; missing values are taken from the scan entry of the same access point, and without any source the standard shows as the model's lowest value "a/b/g"). Signal quality uses the same scale as the other backends. Addresses, gateways, DNS, proxy and, from API 30, the DHCP server come from the `LinkProperties` of the Wi-Fi network; `DhcpInfo` adds the server on older versions and the **lease length** (shown in the tooltip). **Lease obtained/expires, the MAC address and WPAD are not available to apps** and stay "not measurable" / "hidden by Android"; "DHCP: yes" is shown only when a DHCP server was reported (a missing server does not prove a static address). Whether `LinkProperties.getDhcpServerAddress()` is callable by apps on every version is unverified; the code falls back to `DhcpInfo`.
+
 ---
 
 ### B — Fault measurement (error counters & causes)
@@ -294,6 +315,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Android:** **Limited.** `TrafficStats.getUidRxBytes/getUidTxBytes` return app throughput, `getTotalRxBytes/getTotalTxBytes` device-wide sums over all interfaces; there are no interface errors. `WifiInfo` exposes no error counters. `NetworkStatsManager` (with `PACKAGE_USAGE_STATS`) allows aggregated byte counting but no error rates. List as a documented gap.
 
+**Implemented (`backend-android`):** byte counters only; interface errors, discards, retries and beacon loss are **not measurable** (no such source for apps).
+
 #### B2 · Disconnect and roam causes
 
 **What:** Reason code and source BSSID for every disconnect/roam, where available.
@@ -307,6 +330,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 **Linux:** `NL80211_ATTR_REASON_CODE` (DEAUTHENTICATE/DISASSOCIATE/DISCONNECT) and `wpa_supplicant` event `CTRL-EVENT-DISCONNECTED reason=`; `locally_generated` distinguishes "client disconnected" from "AP disconnected".
 
 **Android:** **Largely unavailable.** **Correction:** `EXTRA_SUPPLICANT_ERROR` is marked deprecated in the documentation/API bindings; only `ERROR_AUTHENTICATING` is named — `ERROR_ASSOCIATING` from the previous version is not documented. Complete disconnect reason codes are not available through public APIs; `NetworkCallback.onLost` carries no reason code. Documented gap; the `SupplicantState` change (DISCONNECTED → AUTHENTICATING) is still captured as an event.
+
+**Implemented (`backend-android`):** disconnects carry **no reason code** (`reason: None`), see A1 for how they are detected.
 
 #### B3 · Correlation around events
 
@@ -340,6 +365,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Android:** `TrafficStats` — app-wide or device-wide, not per interface; label as an approximation (meaningful only when cellular is inactive).
 
+**Implemented (`backend-android`):** device-wide `TrafficStats.getTotalRxBytes/TxBytes` **minus** `getMobileRxBytes/TxBytes` = all non-cellular traffic. On Wi-Fi that is the Wi-Fi traffic unless Ethernet or a tether is also in use; the counters-card tooltip says so.
+
 #### C2 · TCP RTT and retransmits from real flows
 
 **What:** RTT (median) and retransmit rate from active TCP connections.
@@ -356,6 +383,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Android:** **Not publicly available.** Documented gap. Substitute: the online check provides RTT (D1), but must be presented separately as an **active** metric.
 
+**Implemented (`backend-android`):** the gap is shown as such (`Unsupported`: "Android gives apps no public access to TCP statistics or DNS timing").
+
 #### C3 · DNS latency from actual resolver calls
 
 **What:** Median/max of DNS resolution time from real queries.
@@ -371,6 +400,8 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 **The button.** Without the capability the counters card shows **"Enable DNS measurement"**. A click runs `pkexec setcap cap_net_raw+ep <own executable>` – one system authentication dialog, nothing broader, no shell – verifies that the file now carries the capability, and turns the button into **"Restart to enable DNS measurement"**. The restart is clean: the window closes normally (CSV files are closed, buffers flushed) and the entry point then starts the program again with the same arguments. If `pkexec` or `setcap` is missing the button is not shown and the tooltip names the package; a dismissed dialog or a failed `setcap` is reported in red under the button and in the log. If the file already carries the capability but the program did not receive it (file system mounted `nosuid`, or a launcher that drops capabilities), no restart is offered — it would loop — and the tooltip says why. The manual equivalent is `sudo setcap cap_net_raw+ep /path/to/wifi-wabbit`. **The capability is lost whenever the file is replaced** (a rebuild writes a new file) – verified: writing to the file clears it – so during development the button is clicked again after each build. `cargo run -p wifi-wabbit-backend-linux --example dns_check wlan0` checks the listener without the GUI. **Fallback:** until the listener works, the DNS time of the last online check (D1) is shown, in the *active* color and marked "· check", because it is an active measurement and must not pass as a passive one. **Not visible:** encrypted DNS (DoH/DoT), DNS over TCP, and queries to a stub resolver on `lo` (on the Wi-Fi interface the stub's queries to the upstream server are seen, which is the latency that matters there). Timestamps are taken in user space (error well below a millisecond on an idle machine).
 
 **Android:** Not directly; `ConnectivityManager` callbacks show DNS failures but no latency. Document as a gap.
+
+**Implemented (`backend-android`):** the same gap; the DNS time of the online check is shown as the marked fallback, resolved on the Wi-Fi network.
 
 ---
 
@@ -433,6 +464,8 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 **Linux:** `NL80211_CMD_GET_SCAN` provides `NL80211_BSS_INFORMATION_ELEMENTS` (or `BEACON_IES`) per BSS. Same parser. `iw` subprocess only as a fallback.
 
 **Android — correction of the previous version:** From **API 30**, `ScanResult.getInformationElements()` provides the beacon's Information Elements as a public API (`ScanResult.InformationElement` with `getId()`, `getIdExt()`, `getBytes()`). Direct k/v/r evaluation **with the same parser** is therefore possible. The statement "not available via public API" now holds only for **API < 30** and for devices/drivers that deliver an **empty IE list** (vendor-dependent — to be verified on real devices). Only in these cases: `NotMeasurable` and fallback to E2. `ScanResult.capabilities` (legacy string), `getWifiStandard()` and `is80211mcResponder()` (Wi-Fi RTT, 802.11mc — **not** k/v/r) remain unsuitable. The Android IE bytes may not contain all elements (e.g. depending on the device, parts of the beacon are missing) — "missing IE ⇒ not offered" applies here only if the list is demonstrably complete; when in doubt `NotMeasurable` (open, device test).
+
+**Implemented (`backend-android`):** see A2. The element list is reassembled as `id, length, [extension id,] body` for the shared parser; the extension-id handling is one of the assumptions of the first Android check (A1).
 
 #### E2 · Behavioral inference
 
@@ -524,6 +557,8 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 
 **Permissions (revised):** `ACCESS_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `INTERNET` (online check), `ACCESS_FINE_LOCATION` and `NEARBY_WIFI_DEVICES`. According to the Android documentation, `ACCESS_FINE_LOCATION` remains required for `getScanResults()`/`startScan()` even from Android 13. **The flag `usesPermissionFlags="neverForLocation"` is an assurance never to derive location from Wi-Fi data** — for a tool that displays and logs BSSIDs this does not readily hold (the previous version set it across the board). Clarify before a Play release; until then, do not set it.
 
+**Runtime permission (implemented):** `ACCESS_FINE_LOCATION` is requested at start through `Activity.requestPermissions`; `NEARBY_WIFI_DEVICES` stays declared in the manifest but is not requested at runtime. Without the grant, SSID/BSSID/scan list are reported as "permission denied" with the reason (permission or location switch) and the way to fix it.
+
 **Open:** Long-term/walk-around recording in the background requires a foreground service on Android (background limits); type and permissions to be checked.
 
 #### H4 · Portability and size *(new)*
@@ -559,7 +594,11 @@ These points are **not** (or not reliably) achievable with public APIs and are s
 | DNS latency | Android; Linux without `CAP_NET_RAW`; encrypted DNS | Android: no event/no statistic. Linux: measured passively from the packets on the wire, which needs `CAP_NET_RAW` on the executable (button "Enable DNS measurement", or `setcap`) and cannot see DoH/DoT; the DNS time of the online check is shown as a marked fallback |
 | 802.11k/v/r from beacon IEs | Android **< API 30** or empty IE list | possible from API 30 via `ScanResult.getInformationElements()` (**correction**) |
 | Client capability 802.11k/v/r | Android | `WifiInfo` incomplete; `is80211mcResponder` ≠ k/v/r |
-| Disconnect reason codes | Android | `onLost` without reason; `EXTRA_SUPPLICANT_ERROR` deprecated, only `ERROR_AUTHENTICATING` named |
+| Disconnect reason codes | Android | Android gives apps none (`onLost` without reason; `EXTRA_SUPPLICANT_ERROR` deprecated); disconnects are detected by polling and carry no reason |
+| Roam duration, push events | Android | no Java code ⇒ no `NetworkCallback`/`BroadcastReceiver`; events come from 250 ms polling, so durations stay empty and changes inside one interval collapse |
+| Wi-Fi name, BSSID, scan list | Android without precise-location permission or with the location switch off | Android substitutes placeholders / refuses; the UI names the missing piece |
+| Lease times, MAC, WPAD | Android | not exposed to apps (DHCP server and lease *length* are, see A3) |
+| Throughput | Android | all non-cellular traffic of the device (total minus mobile), not per interface |
 | 802.11k use inference | all | NR requests are not passively observable from the client |
 | 802.11v use inference (portable) | Windows, Android | BTM requests visible only in Linux supplicant debug logs |
 | Retries / beacon loss | Windows | no counters in the Windows API; stays "not measurable" |
@@ -578,15 +617,15 @@ For the Android gaps: **behavioral inference (E2)** serves as a documented subst
 
 ## 4. Roadmap
 
-Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backend, without hardware test), 3 (Windows backend, never run on Windows), Android entry point type-checked.
+Done: 1 (refactor `core`), 4 (correlator + sink), 5 (desktop UI), 2 (Linux backend, without hardware test), 3 (Windows backend, never run on Windows), 7 (Android backend, never run on a device).
 
 1. ~~**Refactor `core`:** traits, `DiagEvent`, `LinkStats`, `PerformanceSample`, `NetworkCapabilities`, `ProbeOutcome`.~~ ✔
 2. **Linux first (backend):** ~~`nl80211` EventSource (SoftMAC *and* FullMAC events, CQM), `/sys` stats, `GET_STATION` counters, `GET_SCAN` + `ie_parser`~~ ✔ (without hardware test). Open: hardware check, `wpa_supplicant` control socket (roam duration including handshake). `sock_diag` (TCP RTT/retransmits) ✔ and passive DNS latency ✔ (0.4.2, without a test on real Wi-Fi). DHCP lease ✔ (systemd-networkd, NetworkManager, dhclient; no test on real installations).
 3. ~~**Windows (backend):** WLAN notifications, `GetIfEntry2`, `WlanGetNetworkBssList` + shared IE parser, `GetPerTcpConnectionEStats` (admin), DNS-Client event log.~~ ✔ (type-checked and unit-tested on synthetic data; **first run on Windows open**, see "First Windows check" in A1). Open: `Microsoft-Windows-Dhcp-Client` events, WLAN-AutoConfig log as a second source, adapter kind from `MIB_IF_ROW2`.
 4. ~~**Correlator + sink:** windowing, baseline, CSV rotation.~~ ✔ (further anomaly metrics open)
 5. ~~**UI:** responsive layout, capability chips, anomaly view.~~ ✔ (against simulation)
-6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Windows ✔ (`IP_UNICAST_IF`, untested on Windows). Open: TLS, Android (`Network.bindSocket`), retry logic (D1).
-7. **Android backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`; runtime broadcasts; inference heuristic; APK build and device test.
+6. **Real `ActiveProbe`:** Linux ✔ (HTTP, adapter binding). Windows ✔ (`IP_UNICAST_IF`, untested on Windows). Android ✔ (`android_setsocknetwork`, untested on a device). Open: TLS, retry logic (D1).
+7. ~~**Android backend (JNI):** `ScanResult.getInformationElements()` (E1), `WifiInfo`, `LinkProperties`, `TrafficStats`.~~ ✔ (type-checked and unit-tested on synthetic values; **first run on a device open**, see "First Android check" in A1). Open: push events and roam durations through a small Java helper (receiver/callback compiled to DEX and loaded at runtime), the inference heuristic (E2), APK build and device test.
 8. **Compliance review:** manifest (H3), foreground service, no hidden APIs.
 9. **UI localization:** the UI is English only and its strings are hard-coded; move UI texts, log messages and finding texts to a translation layer to add further languages (e.g. German).
 
@@ -607,8 +646,8 @@ The order of the roadmap is not arbitrary. Three entry points were particularly 
 ## 6. Building, running, checking
 
 ```bash
-# Tests: core (IE parser, correlator, sink, HTTP probe), backend-linux, backend-windows (pure layer)
-cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux -p wifi-wabbit-backend-windows
+# Tests: core (IE parser, correlator, sink, HTTP probe), backend-linux, backend-windows and backend-android (pure layers)
+cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux -p wifi-wabbit-backend-windows -p wifi-wabbit-backend-android
 
 # Start the desktop app: Linux = nl80211 backend, Windows = Native Wifi backend, otherwise simulation
 cargo run -p wifi-wabbit
@@ -623,6 +662,7 @@ cargo build --release -p wifi-wabbit
 cargo check -p wifi-wabbit --target x86_64-pc-windows-gnu
 cargo clippy -p wifi-wabbit-backend-windows --target x86_64-pc-windows-gnu --all-targets
 cargo check -p wifi-wabbit-android --target aarch64-linux-android
+cargo clippy -p wifi-wabbit-backend-android --target aarch64-linux-android --all-targets
 ```
 
 Linux runtime dependencies: X11 or Wayland plus OpenGL (Mesa is enough). Android APK: the metadata (`[package.metadata.android]`) is in `apps/android/Cargo.toml`; see 6.1. An APK build has **not** been tested.
@@ -656,7 +696,7 @@ cargo install cargo-apk2
 
 **Verification status:** Only the script logic (`doctor` against empty and mocked-up SDK folders, NDK selection) and the fact that `cargo-apk2` reads this workspace's Android metadata and aborts with a clear message without an SDK have been tested. **Not** tested: `setup`, a real APK build, installation on a device, and loading the `.run` files in RustRover. The Android app so far contains only the simulation (Android profile), no JNI backend.
 
-Verification status overall: `cargo test` for `core` (37), `backend-sim` (6, integration), `backend-linux` (111), `backend-windows` (42, pure layer) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware, and no run on Windows at all (the Windows backend is type-checked for `x86_64-pc-windows-gnu` and its parsing/decision logic tested on Linux).** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
+Verification status overall: `cargo test` for `core` (38), `backend-sim` (6, integration), `backend-linux` (111), `backend-windows` (42, pure layer), `backend-android` (45, pure layer) and `ui` (3) green; `cargo check` for `x86_64-pc-windows-gnu` and `aarch64-linux-android`; desktop binary started under Xvfb and checked by screenshot (1900, 1280, 1000, 800x360, 400 and 320 px width; 130 % zoom; RSSI and WPAD tooltips by simulated hover; Android profile with "not measurable"; Linux backend in an environment without cfg80211: error message "nl80211 not available" in the log). **No run with real Wi-Fi hardware, no run on Windows at all (the Windows backend is type-checked for `x86_64-pc-windows-gnu` and its parsing/decision logic tested on Linux) and no run on an Android device (the Android backend is type-checked for `aarch64-linux-android`, its interpretation logic tested on Linux).** `SO_BINDTODEVICE` without root needs kernel ≥ 5.7, otherwise `CAP_NET_RAW`. Release binary Linux x86_64: about 5.9 MB.
 
 ---
 
@@ -690,6 +730,7 @@ Verification status overall: `cargo test` for `core` (37), `backend-sim` (6, int
 
 | Version | Changes |
 |---|---|
+| 0.6.0 | **Android backend (`backend-android`)** replaces the simulation in the Android app: connection (SSID, BSSID, signal, channel, link rates, standard), access-point list with information elements and age (so *k/v/r* on API 30+; no scan is triggered), roam/connect/disconnect events from 250 ms polling, DHCP server and lease length, proxy, byte counters (`TrafficStats`), the location-permission request with an explanation when it is missing, and the online check bound to the Wi-Fi network (`android_setsocknetwork` + name resolution on that network). Not available on Android and shown as such: error counters, retries, TCP RTT/retransmits, DNS latency, reason codes, roam duration, lease times, MAC, WPAD. **Not run on a device yet** – see "First Android check" (A1). **Core:** `core::http_probe` accepts a platform resolver (`run_report_with`). |
 | 0.5.0 | **Windows backend (`backend-windows`)** replaces the simulation on Windows: adapters, connection and link rates, access-point list with IEs and age (Native Wifi, no scan triggered), roam/connect/disconnect events with Windows reason codes (`WlanRegisterNotification`), DHCP lease and server, WinINET/WinHTTP proxy, interface counters, **TCP RTT and retransmits** (administrator), **DNS latency** from the DNS-Client event log with an **"Enable DNS measurement"** button (elevated `wevtutil`), and the online check bound to the adapter (`IP_UNICAST_IF`). **Not run on Windows yet** – type-checked and unit-tested on synthetic data under Linux; see "First Windows check" (A1). **Core:** the HTTP probe moved to `core::http_probe` and is shared by Linux and Windows; `mask_userinfo` moved to `core::text`. |
 | 0.4.3 | **DNS latency without a permanent capability:** the program opens the DNS packet socket at start and then **drops `CAP_NET_RAW`**, so the GUI never runs with it (verified as an unprivileged user with a real file capability). New button **"Enable DNS measurement"** in the counters card: one polkit dialog runs `setcap cap_net_raw+ep` on the program's own file, then **"Restart to enable DNS measurement"** relaunches it cleanly (files closed first). The tooltip explains when the button cannot work (no `pkexec`/`setcap`; capability present but ignored, e.g. `nosuid`). New diagnostic `--example dns_check`. |
 | 0.4.2 | **Fix:** the access points of the connected SSID vanished together with the "Other detected Wi-Fi networks" list (the kernel drops scan entries after ~30 s without a scan). They are now remembered for 30 min with a *Last seen* age (header "Alternatives last scanned …", column or "seen N s ago"; stale signal values muted). A different SSID starts a new list, a short disconnect keeps it. **Fix:** the automatic online check ran only after a roam; it now also runs for the first connection at program start and after every new connection/SSID change (see D1). **Linux backend:** *TCP RTT* and *TCP retrans* from `sock_diag`, *DNS latency* from a passive DNS listener (needs `CAP_NET_RAW`, with a marked fallback to the online check's DNS time); the counters card says why a value is missing; a backend error is now shown as the tooltip instead of a bare "not measurable". |

@@ -1,0 +1,22 @@
+[package]
+name = "wifi-wabbit-backend-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Android backend: public Android APIs through JNI (WifiManager, ConnectivityManager, TrafficStats)"
+
+[dependencies]
+wifi-wabbit-core.workspace = true
+
+# Only for turning `getaddrinfo` results into socket addresses (unit-tested on Linux hosts).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# Only the calls into Android are `cfg(target_os = "android")`; everything that *interprets* what
+# Android returns is plain Rust and unit-tested on every host.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+socket2 = { version = "0.5", features = ["all"] }

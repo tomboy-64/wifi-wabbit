@@ -13,7 +13,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Opens a TCP connection to `addr` (with [`TIMEOUT`]) – bound to the adapter under test.
 pub type Connector<'a> = &'a dyn Fn(SocketAddr) -> io::Result<TcpStream>;
+
+/// Resolves a host name. Backends whose platform can resolve *on a given network* (Android:
+/// `android_getaddrinfofornetwork`) pass one; without it the system resolver is used.
+pub type Resolver = Arc<dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
 
 /// Connector that does not bind to anything (loopback tests only).
 pub fn connect_unbound(addr: SocketAddr) -> io::Result<TcpStream> {
@@ -68,14 +72,24 @@ fn ms(t: Instant) -> u32 {
 
 /// DNS with a hard time limit (getaddrinfo itself has none).
 pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
+    resolve_with(None, host, port)
+}
+
+/// [`resolve`] with an optional platform resolver instead of the system one.
+pub fn resolve_with(resolver: Option<&Resolver>, host: &str, port: u16) -> Result<Vec<SocketAddr>, bool /* true = Timeout */> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
     let (tx, rx) = mpsc::channel();
     let h = host.to_string();
+    let r = resolver.cloned();
     thread::spawn(move || {
-        // (host, port) tuple: a bare `&str` would be parsed as "host:port" and always fail.
-        let _ = tx.send((h.as_str(), port).to_socket_addrs().map(|i| i.collect::<Vec<_>>()));
+        let found = match r {
+            Some(f) => f(&h, port),
+            // (host, port) tuple: a bare `&str` would be parsed as "host:port" and always fail.
+            None => (h.as_str(), port).to_socket_addrs().map(|i| i.collect::<Vec<_>>()),
+        };
+        let _ = tx.send(found);
     });
     match rx.recv_timeout(TIMEOUT) {
         Ok(Ok(mut v)) if !v.is_empty() => {
@@ -94,12 +108,17 @@ pub fn run(connect: Connector<'_>, url: &str) -> ProbeOutcome {
 /// Like [`run`], plus how long the name resolution took (system resolver, i.e. what an
 /// application would experience, caches included). `None` for an IP literal or a failed lookup.
 pub fn run_report(connect: Connector<'_>, url: &str) -> (ProbeOutcome, Option<u32>) {
+    run_report_with(connect, None, url)
+}
+
+/// [`run_report`] with a platform resolver (see [`Resolver`]).
+pub fn run_report_with(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str) -> (ProbeOutcome, Option<u32>) {
     let mut dns_ms = None;
-    let outcome = run_inner(connect, url, &mut dns_ms);
+    let outcome = run_inner(connect, resolver, url, &mut dns_ms);
     (outcome, dns_ms)
 }
 
-fn run_inner(connect: Connector<'_>, url: &str, dns_ms: &mut Option<u32>) -> ProbeOutcome {
+fn run_inner(connect: Connector<'_>, resolver: Option<&Resolver>, url: &str, dns_ms: &mut Option<u32>) -> ProbeOutcome {
     let t0 = Instant::now();
     let Some(u) = parse_url(url) else {
         return ProbeOutcome::HttpError { status: 0, rtt_ms: 0 }; // 0 = invalid URL
@@ -108,7 +127,7 @@ fn run_inner(connect: Connector<'_>, url: &str, dns_ms: &mut Option<u32>) -> Pro
         return ProbeOutcome::TlsError { duration_ms: 0, detail: "HTTPS not implemented in this build".into() };
     }
     let t_dns = Instant::now();
-    let resolved = resolve(&u.host, u.port);
+    let resolved = resolve_with(resolver, &u.host, u.port);
     if resolved.is_ok() && u.host.parse::<IpAddr>().is_err() {
         *dns_ms = Some(ms(t_dns));
     }
@@ -300,6 +319,27 @@ mod tests {
         assert_eq!(dns, None);
         // failed lookup: no value either
         let (o, dns) = run_report(&connect_unbound, "http://nope.invalid/");
+        assert!(matches!(o, ProbeOutcome::DnsError { .. }), "{o:?}");
+        assert_eq!(dns, None);
+    }
+
+    #[test]
+    fn a_platform_resolver_replaces_the_system_one() {
+        let p = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n", false);
+        // `.invalid` can never resolve through the system resolver; this one pins it to loopback.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let r: Resolver = Arc::new(move |host, port| {
+            log.lock().unwrap().push(host.to_string());
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+        });
+        let (o, dns) = run_report_with(&connect_unbound, Some(&r), &format!("http://wifi-only.invalid:{p}/generate_204"));
+        assert!(o.is_ok(), "{o:?}");
+        assert!(dns.is_some(), "a looked-up name reports its time");
+        assert_eq!(*seen.lock().unwrap(), vec!["wifi-only.invalid".to_string()]);
+        // a failing platform resolver is a DNS error, like a failing system one
+        let bad: Resolver = Arc::new(|_, _| Err(io::Error::other("no such host")));
+        let (o, dns) = run_report_with(&connect_unbound, Some(&bad), "http://nope.invalid/");
         assert!(matches!(o, ProbeOutcome::DnsError { .. }), "{o:?}");
         assert_eq!(dns, None);
     }
