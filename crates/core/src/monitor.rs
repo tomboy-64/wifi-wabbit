@@ -303,6 +303,7 @@ impl Monitor {
             stop: stop.clone(),
             sink: Arc::new(Mutex::new(None)),
             session: now_ms(),
+            assoc: AssocTracker::default(),
             probe_seq: Arc::new(AtomicU64::new(1)),
             correlator: Correlator::new(CorrelatorConfig::default()),
             rx: None,
@@ -373,6 +374,169 @@ struct StartedRun {
     http: Option<u64>,
 }
 
+/// The link a row belongs to: the association counter, SSID and BSSID. Empty = not associated.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LinkCtx {
+    assoc: Option<u64>,
+    ssid: String,
+    bssid: Option<Bssid>,
+}
+
+/// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (README G1, `docs/CSV.md`).
+fn lead(ts: TimestampMs, session: TimestampMs, c: &LinkCtx) -> Vec<String> {
+    vec![
+        ts_cell(ts),
+        session.to_string(),
+        opt(c.assoc),
+        c.ssid.clone(),
+        opt(c.bssid),
+    ]
+}
+
+/// A roam/connect event and the sample that shows it can be a tick apart, and the kernel's
+/// station counters can fall in a different tick than the BSSID changes. What happens within
+/// this time of an association's start belongs to that association.
+const ASSOC_SETTLE_MS: i64 = 2_000;
+/// How long a number promised by an event waits for the sample that shows the new AP.
+const ASSOC_RESERVE_MS: i64 = 5_000;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Assoc {
+    n: u64,
+    ssid: String,
+    bssid: Bssid,
+    since: TimestampMs,
+}
+
+/// Counts the associations the program sees, so that a counter that restarts with an
+/// association (Linux `retries` and `beacon_loss` are kept per station) can be told apart from one
+/// that does not. A new association starts when
+///
+/// * the sampled BSSID differs from the one before, or there was no link in the sample before,
+/// * a roam or connect event names an access point the samples have not shown yet (the number is
+///   reserved and taken by the first sample that shows it), or
+/// * `retries` or `beacon_loss` fall although the link looks unchanged (the same AP again).
+///
+/// The number is unique within one program start, rises, and may skip values.
+#[derive(Debug, Default)]
+struct AssocTracker {
+    /// Last number given out.
+    n: u64,
+    now: TimestampMs,
+    cur: Option<Assoc>,
+    /// The association that ended last (for the row of a disconnect).
+    ended: Option<Assoc>,
+    /// (AP, number, when) promised by an event, see [`Self::on_event`].
+    reserved: Option<(Bssid, u64, TimestampMs)>,
+    /// `retries` and `beacon_loss` of the sample before.
+    last: (Option<u64>, Option<u64>),
+}
+
+impl AssocTracker {
+    /// Forgets the link (another adapter); numbers keep rising.
+    fn forget(&mut self) {
+        *self = Self {
+            n: self.n,
+            ..Self::default()
+        };
+    }
+
+    /// The connection could not be read this tick: nothing is known, nothing changes.
+    fn tick(&mut self, now: TimestampMs) {
+        self.now = now;
+    }
+
+    fn on_sample(&mut self, now: TimestampMs, conn: Option<&ConnectionInfo>, stats: &LinkStats) {
+        self.now = now;
+        let Some(c) = conn else {
+            if let Some(a) = self.cur.take() {
+                self.ended = Some(a);
+            }
+            self.last = (None, None);
+            return;
+        };
+        let fell =
+            |was: Option<u64>, is: Option<u64>| matches!((was, is), (Some(w), Some(i)) if i < w);
+        let same_ap = self.cur.as_ref().is_some_and(|a| a.bssid == c.bssid);
+        let settling = self
+            .cur
+            .as_ref()
+            .is_some_and(|a| now - a.since < ASSOC_SETTLE_MS);
+        let counters_fell =
+            fell(self.last.0, stats.retries) || fell(self.last.1, stats.beacon_loss);
+        if !same_ap || (counters_fell && !settling) {
+            let n = match self.reserved.take() {
+                Some((b, n, at)) if b == c.bssid && now - at <= ASSOC_RESERVE_MS => n,
+                _ => {
+                    self.n += 1;
+                    self.n
+                }
+            };
+            if let Some(a) = self.cur.take() {
+                self.ended = Some(a);
+            }
+            self.cur = Some(Assoc {
+                n,
+                ssid: c.ssid.clone(),
+                bssid: c.bssid,
+                since: now,
+            });
+        } else if let Some(a) = &mut self.cur
+            && a.ssid.is_empty()
+        {
+            a.ssid = c.ssid.clone();
+        }
+        if stats.retries.is_some() {
+            self.last.0 = stats.retries;
+        }
+        if stats.beacon_loss.is_some() {
+            self.last.1 = stats.beacon_loss;
+        }
+    }
+
+    /// The link of a roam or connect event: the current association if the samples already show
+    /// that AP, otherwise a number reserved for the sample that will.
+    fn on_event(&mut self, to: Bssid, ssid: &str) -> LinkCtx {
+        if self.cur.as_ref().is_some_and(|a| a.bssid == to) {
+            return self.current();
+        }
+        self.n += 1;
+        self.reserved = Some((to, self.n, self.now));
+        let ssid = if ssid.is_empty() {
+            self.cur
+                .as_ref()
+                .map(|a| a.ssid.clone())
+                .unwrap_or_default()
+        } else {
+            ssid.to_string()
+        };
+        LinkCtx {
+            assoc: Some(self.n),
+            ssid,
+            bssid: Some(to),
+        }
+    }
+
+    fn ctx_of(a: Option<&Assoc>) -> LinkCtx {
+        a.map(|a| LinkCtx {
+            assoc: Some(a.n),
+            ssid: a.ssid.clone(),
+            bssid: Some(a.bssid),
+        })
+        .unwrap_or_default()
+    }
+
+    /// The link of the samples taken now.
+    fn current(&self) -> LinkCtx {
+        Self::ctx_of(self.cur.as_ref())
+    }
+
+    /// The link a disconnect ended: the current one if the samples have not noticed yet.
+    fn ended(&self) -> LinkCtx {
+        Self::ctx_of(self.cur.as_ref().or(self.ended.as_ref()))
+    }
+}
+
 struct Worker {
     src: Sources,
     settings: Arc<Mutex<Settings>>,
@@ -384,6 +548,7 @@ struct Worker {
     /// Program start (UTC ms): with `run` / `probe_id` / `check_id` – which restart at 1 with
     /// every start – the key of a check across all CSV files.
     session: TimestampMs,
+    assoc: AssocTracker,
     probe_seq: Arc<AtomicU64>,
     correlator: Correlator,
     rx: Option<Receiver<DiagEvent>>,
@@ -517,6 +682,7 @@ impl Worker {
             self.connect_pending = None;
             self.last_auto_probe = None;
             self.correlator = Correlator::new(CorrelatorConfig::default());
+            self.assoc.forget();
             let mut st = lock(&self.state);
             st.own_aps.clear();
             st.visits.clear();
@@ -529,6 +695,7 @@ impl Worker {
         }
 
         // 1) Connection
+        let mut conn_read = true;
         let conn = match self.src.connection.current(iface) {
             Ok(c) => {
                 lock(&self.state).connection_err = None;
@@ -536,6 +703,7 @@ impl Worker {
             }
             Err(e) => {
                 lock(&self.state).connection_err = Some(e.to_string());
+                conn_read = false;
                 None
             }
         };
@@ -547,6 +715,13 @@ impl Worker {
             Err(e) => (LinkStats::default(), Some(e.to_string())),
         };
         self.correlator.on_sample(now, rssi, stats);
+        // Which association the rows of this tick belong to. A connection that could not be
+        // read says nothing about the link, so it does not end the association.
+        if conn_read {
+            self.assoc.on_sample(now, conn.as_ref(), &stats);
+        } else {
+            self.assoc.tick(now);
+        }
 
         // 3) Throughput from byte counters (C1) – differencing only
         let throughput = match (stats.rx_bytes, stats.tx_bytes, self.last_bytes) {
@@ -688,45 +863,42 @@ impl Worker {
         if cfg.check_now {
             lock(&self.settings).check_now = false;
             if let Some(c) = &conn {
-                self.start_checks(iface, cfg, c.bssid, ProbeTrigger::Manual);
+                let link = self.assoc.current();
+                self.start_checks(iface, cfg, c.bssid, &link, ProbeTrigger::Manual);
             }
         }
 
         // 7) Recording of the periodic tables
         if cfg.recording {
+            let link = self.assoc.current();
             if let Some(c) = &conn {
-                self.rec(
-                    "connection",
-                    H_CONNECTION,
-                    vec![
-                        ts_cell(now),
-                        c.ssid.clone(),
-                        c.bssid.to_string(),
-                        c.rssi_dbm.to_string(),
-                        c.signal_pct.to_string(),
-                        c.channel.to_string(),
-                        c.freq_mhz.to_string(),
-                        c.standard.label().into(),
-                        opt(c.rx_mbps),
-                        opt(c.tx_mbps),
-                    ],
-                );
+                let mut f = lead(now, self.session, &link);
+                // the sample itself, not the association's first reading of SSID/BSSID
+                f[3] = c.ssid.clone();
+                f[4] = c.bssid.to_string();
+                f.extend([
+                    c.rssi_dbm.to_string(),
+                    c.signal_pct.to_string(),
+                    c.channel.to_string(),
+                    c.freq_mhz.to_string(),
+                    c.standard.label().into(),
+                    opt(c.rx_mbps),
+                    opt(c.tx_mbps),
+                ]);
+                self.rec("connection", H_CONNECTION, f);
             }
-            self.rec(
-                "link_stats",
-                H_LINK_STATS,
-                vec![
-                    ts_cell(now),
-                    opt(stats.rx_bytes),
-                    opt(stats.tx_bytes),
-                    opt(stats.rx_errors),
-                    opt(stats.tx_errors),
-                    opt(stats.rx_dropped),
-                    opt(stats.tx_dropped),
-                    opt(stats.retries),
-                    opt(stats.beacon_loss),
-                ],
-            );
+            let mut f = lead(now, self.session, &link);
+            f.extend([
+                opt(stats.rx_bytes),
+                opt(stats.tx_bytes),
+                opt(stats.rx_errors),
+                opt(stats.tx_errors),
+                opt(stats.rx_dropped),
+                opt(stats.tx_dropped),
+                opt(stats.retries),
+                opt(stats.beacon_loss),
+            ]);
+            self.rec("link_stats", H_LINK_STATS, f);
         }
     }
 
@@ -785,11 +957,25 @@ impl Worker {
             ),
         };
         self.log(level, text.clone());
-        self.rec(
-            "events",
-            H_EVENTS,
-            vec![ts_cell(ev.ts()), ev.kind().into(), text],
-        );
+        // The link this event belongs to: a roam or connect creates the association it names, a
+        // disconnect ends the current one, everything else happens on the current one. Asked
+        // exactly once per event – asking for a roam or connect twice would count it twice.
+        let link = match &ev {
+            DiagEvent::Roam { to, .. } => {
+                let ssid = conn.map(|c| c.ssid.as_str()).unwrap_or_default();
+                self.assoc.on_event(*to, ssid)
+            }
+            DiagEvent::Connect { bssid, ssid, .. } => self.assoc.on_event(*bssid, ssid),
+            DiagEvent::Disconnect { bssid, .. } => {
+                let mut l = self.assoc.ended();
+                l.bssid = l.bssid.or(*bssid);
+                l
+            }
+            _ => self.assoc.current(),
+        };
+        let mut f = lead(ev.ts(), self.session, &link);
+        f.extend([ev.kind().into(), text]);
+        self.rec("events", H_EVENTS, f);
 
         match ev {
             DiagEvent::Roam {
@@ -806,7 +992,7 @@ impl Worker {
                 let mut probe = ProbeState::Off;
                 let mut run = None;
                 if cfg.probe_enabled || cfg.dns_enabled {
-                    let started = self.start_checks(iface, cfg, to, ProbeTrigger::PostRoam);
+                    let started = self.start_checks(iface, cfg, to, &link, ProbeTrigger::PostRoam);
                     self.last_auto_probe = Some(Instant::now());
                     run = started.as_ref().map(|r| r.run);
                     if let Some(id) = started.and_then(|r| r.http) {
@@ -820,6 +1006,9 @@ impl Worker {
                     H_ROAMING,
                     vec![
                         ts_cell(roam.ts),
+                        self.session.to_string(),
+                        opt(link.assoc),
+                        link.ssid.clone(),
                         roam.from.to_string(),
                         roam.to.to_string(),
                         roam.reason
@@ -832,7 +1021,6 @@ impl Worker {
                         opt(roam.beacon_loss_before),
                         opt(roam.rssi_before),
                         opt(roam.inferred_ft),
-                        self.session.to_string(),
                         opt(run),
                         opt(roam.probe_id),
                         roam.finding.clone(),
@@ -840,17 +1028,14 @@ impl Worker {
                 );
                 for a in &anomalies {
                     self.log(LogLevel::Warn, format!("Anomalie: {}", a.text));
-                    self.rec(
-                        "anomalies",
-                        H_ANOMALIES,
-                        vec![
-                            ts_cell(a.ts),
-                            a.metric.into(),
-                            a.value.to_string(),
-                            a.baseline.to_string(),
-                            a.text.clone(),
-                        ],
-                    );
+                    let mut f = lead(a.ts, self.session, &link);
+                    f.extend([
+                        a.metric.into(),
+                        a.value.to_string(),
+                        a.baseline.to_string(),
+                        a.text.clone(),
+                    ]);
+                    self.rec("anomalies", H_ANOMALIES, f);
                 }
 
                 let mut st = lock(&self.state);
@@ -940,8 +1125,9 @@ impl Worker {
             {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
+                let link = self.assoc.current();
                 if let Some(id) = self
-                    .start_checks(iface, cfg, c.bssid, trigger)
+                    .start_checks(iface, cfg, c.bssid, &link, trigger)
                     .and_then(|r| r.http)
                 {
                     let mut st = lock(&self.state);
@@ -980,6 +1166,7 @@ impl Worker {
         iface: &str,
         cfg: &Settings,
         bssid: Bssid,
+        link: &LinkCtx,
         trigger: ProbeTrigger,
     ) -> Option<StartedRun> {
         if !cfg.probe_enabled && !cfg.dns_enabled {
@@ -988,9 +1175,9 @@ impl Worker {
         let run = self.probe_seq.fetch_add(1, Ordering::Relaxed);
         let http = cfg
             .probe_enabled
-            .then(|| self.spawn_probe(run, iface, &cfg.probe_url, bssid, trigger));
+            .then(|| self.spawn_probe(run, iface, &cfg.probe_url, bssid, link, trigger));
         if cfg.dns_enabled {
-            self.spawn_dns_check(run, iface, &cfg.dns_domain, bssid, trigger);
+            self.spawn_dns_check(run, iface, &cfg.dns_domain, bssid, link, trigger);
         }
         Some(StartedRun { run, http })
     }
@@ -1003,6 +1190,7 @@ impl Worker {
         iface: &str,
         domain: &str,
         bssid: Bssid,
+        link: &LinkCtx,
         trigger: ProbeTrigger,
     ) {
         let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
@@ -1028,6 +1216,11 @@ impl Worker {
             self.waker.clone(),
         );
         let session = self.session;
+        // the AP the check was started for, which is what the check says about
+        let link = LinkCtx {
+            bssid: Some(bssid),
+            ..link.clone()
+        };
         let (iface, domain) = (iface.to_string(), domain.to_string());
         thread::spawn(move || {
             // Read the servers fresh: right after a connect the periodic network details can
@@ -1074,27 +1267,20 @@ impl Worker {
             }
             // Separate axis, separate file – one row per server.
             for r in &check.servers {
-                append_row(
-                    &sink,
-                    &state,
-                    "active_dns",
-                    H_ACTIVE_DNS,
-                    &[
-                        session.to_string(),
-                        run.to_string(),
-                        id.to_string(),
-                        ts_cell(ts),
-                        bssid.to_string(),
-                        trigger.label().into(),
-                        check.domain.clone(),
-                        r.server.to_string(),
-                        opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
-                        r.cached.code(),
-                        opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
-                        r.uncached.code(),
-                        r.csv_note(),
-                    ],
-                );
+                let mut f = lead(ts, session, &link);
+                f.extend([
+                    run.to_string(),
+                    id.to_string(),
+                    trigger.label().into(),
+                    check.domain.clone(),
+                    r.server.to_string(),
+                    opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
+                    r.cached.code(),
+                    opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
+                    r.uncached.code(),
+                    r.csv_note(),
+                ]);
+                append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &f);
             }
             waker();
         });
@@ -1106,6 +1292,7 @@ impl Worker {
         iface: &str,
         url: &str,
         bssid: Bssid,
+        link: &LinkCtx,
         trigger: ProbeTrigger,
     ) -> u64 {
         let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
@@ -1131,6 +1318,10 @@ impl Worker {
             self.waker.clone(),
         );
         let session = self.session;
+        let link = LinkCtx {
+            bssid: Some(bssid),
+            ..link.clone()
+        };
         let (iface, url) = (iface.to_string(), url.to_string());
         thread::spawn(move || {
             let report = probe.probe_report(&iface, &url);
@@ -1164,24 +1355,19 @@ impl Worker {
                 );
             }
             // Separate axis, separate file – never into the passive tables.
-            append_row(
-                &sink,
-                &state,
-                "active_probes",
-                H_ACTIVE_PROBES,
-                &[
-                    session.to_string(),
-                    run.to_string(),
-                    id.to_string(),
-                    ts_cell(ts),
-                    url,
-                    outcome.code().into(),
-                    outcome.label(),
-                    outcome.duration_ms().to_string(),
-                    opt(outcome.http_status()),
-                    opt(report.dns_ms),
-                ],
-            );
+            let mut f = lead(ts, session, &link);
+            f.extend([
+                run.to_string(),
+                id.to_string(),
+                trigger.label().into(),
+                url,
+                outcome.code().into(),
+                outcome.label(),
+                outcome.duration_ms().to_string(),
+                opt(outcome.http_status()),
+                opt(report.dns_ms),
+            ]);
+            append_row(&sink, &state, "active_probes", H_ACTIVE_PROBES, &f);
             waker();
         });
         id
@@ -1219,6 +1405,148 @@ mod tests {
         fn seen(&self, last: u8) -> Option<TimestampMs> {
             self.known.get(&[0, 0, 0, 0, 0, last]).map(|k| k.seen_at)
         }
+    }
+
+    fn conn(last: u8) -> ConnectionInfo {
+        ConnectionInfo {
+            ssid: "Corp".into(),
+            bssid: Bssid([0, 0, 0, 0, 0, last]),
+            ipv4: None,
+            rssi_dbm: -50,
+            signal_pct: 100,
+            channel: 36,
+            freq_mhz: 5180,
+            band: Band::Ghz5,
+            standard: WifiStandard::Wifi6,
+            rx_mbps: None,
+            tx_mbps: None,
+        }
+    }
+
+    fn counters(retries: u64, beacon_loss: u64) -> LinkStats {
+        LinkStats {
+            retries: Some(retries),
+            beacon_loss: Some(beacon_loss),
+            ..Default::default()
+        }
+    }
+
+    const MS: i64 = 500;
+
+    #[test]
+    fn the_association_counter_follows_the_samples() {
+        let mut t = AssocTracker::default();
+        assert_eq!(
+            t.current(),
+            LinkCtx::default(),
+            "nothing before the first sample"
+        );
+        t.on_sample(1_000, Some(&conn(1)), &counters(5, 0));
+        assert_eq!(t.current().assoc, Some(1));
+        assert_eq!(t.current().ssid, "Corp");
+        t.on_sample(1_000 + MS, Some(&conn(1)), &counters(9, 0));
+        assert_eq!(t.current().assoc, Some(1), "steady link, counters rising");
+        // another AP in the samples, no event: a new association
+        t.on_sample(1_000 + 2 * MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(2));
+        assert_eq!(t.current().bssid, Some(Bssid([0, 0, 0, 0, 0, 2])));
+        // no link in a sample ends it; the next one is a new association, also to the same AP
+        t.on_sample(1_000 + 3 * MS, None, &LinkStats::default());
+        assert_eq!(t.current(), LinkCtx::default());
+        assert_eq!(
+            t.ended().assoc,
+            Some(2),
+            "a disconnect row names what ended"
+        );
+        t.on_sample(1_000 + 4 * MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(3));
+    }
+
+    #[test]
+    fn a_roam_event_and_its_sample_are_one_association() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        // sample first (it already shows the new AP), event in the same tick or a tick later
+        t.on_sample(MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        t.on_sample(2 * MS, Some(&conn(2)), &counters(1, 0));
+        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        assert_eq!(t.current().assoc, Some(2));
+        assert_eq!(t.n, 2, "nothing was counted twice");
+    }
+
+    #[test]
+    fn an_event_ahead_of_its_sample_reserves_the_number_the_sample_takes() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(40, 2));
+        // the event is handled first, the sample of this tick still shows the old AP
+        t.tick(MS);
+        let l = t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "");
+        assert_eq!(
+            (l.assoc, l.bssid, l.ssid.as_str()),
+            (Some(2), Some(Bssid([0, 0, 0, 0, 0, 2])), "Corp")
+        );
+        t.on_sample(MS, Some(&conn(1)), &counters(41, 2));
+        assert_eq!(
+            t.current().assoc,
+            Some(1),
+            "this sample still belongs to the old one"
+        );
+        t.on_sample(2 * MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(
+            t.current().assoc,
+            Some(2),
+            "the roam row and the samples agree"
+        );
+        t.on_sample(3 * MS, Some(&conn(3)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(3), "numbers stay unique");
+    }
+
+    #[test]
+    fn a_reservation_nobody_takes_up_expires() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        t.tick(MS);
+        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        // the AP shows up long after: its own number, not the stale one
+        t.on_sample(MS + ASSOC_RESERVE_MS + 1, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(3));
+    }
+
+    #[test]
+    fn falling_station_counters_start_an_association_unless_it_is_just_starting() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(300, 4));
+        // same AP, counters fell: the kernel started a new association
+        t.on_sample(10_000, Some(&conn(1)), &counters(2, 0));
+        assert_eq!(t.current().assoc, Some(2));
+        // the other counter falling a tick later belongs to the same one
+        t.on_sample(10_000 + MS, Some(&conn(1)), &counters(3, 0));
+        t.on_sample(10_000 + 2 * MS, Some(&conn(1)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(2));
+        // later it counts again
+        t.on_sample(20_000, Some(&conn(1)), &counters(9, 3));
+        t.on_sample(20_000 + MS, Some(&conn(1)), &counters(1, 3));
+        assert_eq!(t.current().assoc, Some(3));
+    }
+
+    #[test]
+    fn a_connection_that_could_not_be_read_ends_nothing() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        t.tick(MS); // read error: no on_sample
+        t.on_sample(2 * MS, Some(&conn(1)), &counters(1, 0));
+        assert_eq!(t.current().assoc, Some(1));
+    }
+
+    #[test]
+    fn another_adapter_forgets_the_link_but_not_the_numbers() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        t.forget();
+        assert_eq!(t.current(), LinkCtx::default());
+        t.on_sample(MS, Some(&conn(1)), &counters(0, 0));
+        assert_eq!(t.current().assoc, Some(2));
     }
 
     #[test]

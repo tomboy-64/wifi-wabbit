@@ -3,8 +3,10 @@
 //! * Each table has its own schema and its own files.
 //! * Active checks end up **only** in `active_probes_*.csv` / `active_dns_*.csv`;
 //!   `roaming_*.csv` refers to them via `session` + `run` (and `probe_id`).
-//! * `session` (program start) + `run` identify one online check across all files; ids restart
-//!   at 1 with every start, so they are only unique together with `session`.
+//! * **Every table starts with `ts_ms,session,assoc,ssid,bssid`** (`roaming`: without `bssid`,
+//!   it has `from_bssid`/`to_bssid`): the time and the link the row belongs to. `session`
+//!   (program start) + `assoc` (association counter) + `run` / `probe_id` / `check_id` restart at 1
+//!   with every start, so they are only unique together with `session`.
 //! * Values that are not measurable are written as an **empty cell**, never as `0`.
 
 use std::collections::HashMap;
@@ -202,25 +204,29 @@ impl CsvSink {
 
 // ───────────── Schemas ─────────────
 
+/// The link a row belongs to, right after `ts_ms`: `session` = program start, `assoc` = the
+/// association counter of the program (see `monitor::AssocTracker`), `ssid`, `bssid`. Empty
+/// `assoc`/`ssid`/`bssid` = not associated.
 pub const H_CONNECTION: &str =
-    "ts_ms,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
-pub const H_LINK_STATS: &str =
-    "ts_ms,rx_bytes,tx_bytes,rx_errors,tx_errors,rx_dropped,tx_dropped,retries,beacon_loss";
-/// `session`, `run`, `probe_id`: the check(s) started because of this roam (empty = none ticked).
-pub const H_ROAMING: &str = "ts_ms,from_bssid,to_bssid,reason_domain,reason_value,duration_ms,\
-retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,session,run,probe_id,\
+    "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
+pub const H_LINK_STATS: &str = "ts_ms,session,assoc,ssid,bssid,rx_bytes,tx_bytes,rx_errors,tx_errors,\
+rx_dropped,tx_dropped,retries,beacon_loss";
+/// `assoc` = the association the roam created; `run`, `probe_id`: the check(s) started because of
+/// this roam (empty = none ticked).
+pub const H_ROAMING: &str = "ts_ms,session,assoc,ssid,from_bssid,to_bssid,reason_domain,reason_value,\
+duration_ms,retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,run,probe_id,\
 finding";
-pub const H_EVENTS: &str = "ts_ms,kind,detail";
-pub const H_ANOMALIES: &str = "ts_ms,metric,value,baseline,text";
+pub const H_EVENTS: &str = "ts_ms,session,assoc,ssid,bssid,kind,detail";
+pub const H_ANOMALIES: &str = "ts_ms,session,assoc,ssid,bssid,metric,value,baseline,text";
 /// One row per HTTP check. `ts_ms` = start of the check, the row is written when it ends.
 /// `duration_ms` = start until result, whatever the result; `status` = HTTP status (empty without
 /// a valid answer); `dns_ms` = name resolution time of the check itself (empty = not measured,
 /// e.g. the lookup failed) – the measurement of the HTTP check, not of the DNS check.
-pub const H_ACTIVE_PROBES: &str =
-    "session,run,probe_id,ts_ms,url,outcome,detail,duration_ms,status,dns_ms";
+pub const H_ACTIVE_PROBES: &str = "ts_ms,session,assoc,ssid,bssid,run,probe_id,trigger,url,outcome,\
+detail,duration_ms,status,dns_ms";
 /// One row per DNS server of one check (`dns_probe`); times in ms, empty = not measurable.
-pub const H_ACTIVE_DNS: &str = "session,run,check_id,ts_ms,bssid,trigger,domain,server,cached_ms,\
-cached_result,uncached_ms,uncached_result,note";
+pub const H_ACTIVE_DNS: &str = "ts_ms,session,assoc,ssid,bssid,run,check_id,trigger,domain,server,\
+cached_ms,cached_result,uncached_ms,uncached_result,note";
 
 pub fn ts_cell(ts: TimestampMs) -> String {
     ts.to_string()
@@ -234,6 +240,22 @@ mod tests {
         let p = std::env::temp_dir().join(format!("wabbit_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    fn every_table_starts_with_the_time_and_the_link_it_belongs_to() {
+        for (name, h) in [
+            ("connection", H_CONNECTION),
+            ("link_stats", H_LINK_STATS),
+            ("events", H_EVENTS),
+            ("anomalies", H_ANOMALIES),
+            ("active_probes", H_ACTIVE_PROBES),
+            ("active_dns", H_ACTIVE_DNS),
+        ] {
+            assert!(h.starts_with("ts_ms,session,assoc,ssid,bssid,"), "{name}");
+        }
+        // a roam has two APs instead of one
+        assert!(H_ROAMING.starts_with("ts_ms,session,assoc,ssid,from_bssid,to_bssid,"));
     }
 
     #[test]

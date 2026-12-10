@@ -18,6 +18,8 @@ is empty, and how the tables are joined.
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
 | **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; open files are kept. **Both are applied when recording starts**, not continuously during a long recording |
+| **Size** | about 35–40 MB per day at the default 500 ms (the two sample tables make up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 55–60 days of uninterrupted recording |
+| **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on – check before sharing one |
 
 **Empty cell = not measurable** (the platform does not provide the value, or there was none). It never
 stands for `0`. A `0` is a measured zero.
@@ -36,20 +38,44 @@ newer columns; reading by column name – e.g. `pandas.concat` over the files �
 | `rssi_dbm` | dBm, negative integer |
 | text | English; free text (`ssid`, `detail`, `finding`, `text`, `note`) may contain anything the network or the OS reports |
 
+### The first columns of every table
+
+Every table starts with the time and the link the row belongs to – the same five columns, in the
+same order (`roaming` has `from_bssid` and `to_bssid` instead of `bssid`):
+
+| column | type | meaning |
+|---|---|---|
+| `ts_ms` | int | time, see above |
+| `session` | int | the time (`ts_ms` scale) at which the program was started. `assoc`, `run`, `probe_id` and `check_id` restart at 1 with every program start, so **a number is only unique together with `session`** |
+| `assoc` | int | **association counter**: counted by the program, 1 for the first association of a program start. A new association starts when the sampled BSSID differs from the sample before, when there was no link in the sample before, when a roam or connect event names an AP the samples have not shown yet, or when the station counters `retries` / `beacon_loss` fall although the AP is the same. The number rises and may skip values; it is **not** the number of times the AP changed. Empty = not associated |
+| `ssid` | text | network name of that association. Empty = not associated (or the OS gave none) |
+| `bssid` | text | access point of that association. Empty = not associated |
+
+What "the link the row belongs to" means per table:
+
+| table | link of the row |
+|---|---|
+| `connection`, `link_stats` | the link of the sample. While disconnected `link_stats` rows have empty `assoc`, `ssid`, `bssid` (`connection` has no rows then) |
+| `roaming` | `assoc` and `ssid`: the association the roam **created**; the access points are `from_bssid` and `to_bssid` |
+| `events`, `anomalies` | `roam` and `connect` events and the anomalies of a roam: the association they create; `disconnect`: the one that ended; all other events: the current one (empty if there is none) |
+| `active_probes`, `active_dns` | the association the check was started on, with the access point the check was started for |
+
+`ssid` is the same in every row of a recording as long as the network does not change; it is there
+on purpose, so that every file can be read on its own.
+
 ## 3 · How the tables belong together
 
 ```
 connection / link_stats   one row per sample, same ts_ms in both (while connected)
 roaming                   one row per roam ─ session, run, probe_id ─┐
-events, anomalies         by ts_ms                                   │
+events, anomalies         by ts_ms, assoc                            │
                                                                      ▼
 active_probes             one row per HTTP check ── session + run ── active_dns   one row per DNS server
 (session, run, probe_id)                                             (session, run, check_id)
 ```
 
-* **`session`** – the time (`ts_ms` scale) at which the program was started. `run`, `probe_id` and
-  `check_id` are counted from 1 **with every program start**, so a number alone is ambiguous between
-  files of different starts. **`session` + number is the key.**
+* **`session` + `assoc`** – one association: all rows of all tables that belong to it, e.g. to
+  difference the station counters of `link_stats` per association.
 * **`run`** – what was started together by one trigger (start, connect, AP change, button): the HTTP
   check and the DNS check of a run have the same `run`. A run with only one check ticked has only
   rows of that check.
@@ -68,6 +94,9 @@ read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"{t}_*.csv"
 probes, dns, roam = read("active_probes"), read("active_dns"), read("roaming")
 runs  = probes.merge(dns, on=["session", "run"], suffixes=("_http", "_dns"))   # both checks of a run
 after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # roam → its HTTP check
+
+ls = read("link_stats")                                                        # per association:
+ls["retries_diff"] = ls.groupby(["session", "assoc"])["retries"].diff()        # NaN on its first row
 ```
 
 ## 4 · Passive tables
@@ -77,11 +106,11 @@ sampling interval is the setting, not a guarantee: a busy system can delay a tic
 
 ### `connection` – the link, one row per tick **while connected**
 
+First columns: `ts_ms, session, assoc, ssid, bssid` (section 2); `ssid` and `bssid` are those of the
+sample itself.
+
 | column | type | meaning |
 |---|---|---|
-| `ts_ms` | int | time of the sample |
-| `ssid` | text | network name as the OS reports it |
-| `bssid` | text | access point the adapter is associated with |
 | `rssi_dbm` | int | received signal strength (dBm) |
 | `signal_pct` | int 0–100 | **Linux, Android:** `clamp(2·(rssi_dbm + 100), 0, 100)`, i.e. −100 dBm = 0, −50 dBm = 100. **Windows:** the driver's own "signal quality" (`wlanSignalQuality`), *not* derived from `rssi_dbm` – not comparable between platforms |
 | `channel` | int | channel number (band from `freq_mhz`) |
@@ -93,7 +122,10 @@ No row while disconnected (`link_stats` goes on).
 
 ### `link_stats` – counters, one row per tick (also while disconnected)
 
-All counters are **cumulative**, not per interval – take differences. The scope depends on the source:
+First columns: `ts_ms, session, assoc, ssid, bssid`; empty `assoc`/`ssid`/`bssid` while disconnected.
+
+All counters are **cumulative**, not per interval – take differences **within one association**
+(`groupby(["session", "assoc"])`). The scope depends on the source:
 
 | column | Linux | Windows | Android |
 |---|---|---|---|
@@ -103,15 +135,18 @@ All counters are **cumulative**, not per interval – take differences. The scop
 | `beacon_loss` | beacon-loss count of the **station, since association – back to 0 at every roam** | empty | empty |
 
 Interface counters are not reset by a roam; they restart only when the interface or driver is
-(re)created. **`retries` and `beacon_loss` on Linux fall back at every association** – the file has no
-column that marks the new association; the `bssid` of `connection` at the same `ts_ms` does. A
-negative difference between two rows therefore means "new association", not "negative retries".
+(re)created. **`retries` and `beacon_loss` on Linux fall back at every association** – that is what
+`assoc` marks: the counter changes with the AP, and also when these two counters fall with the same AP.
+`assoc` is the program's own view: its first row can carry the counters of the old or of the new
+association by one tick, because the kernel's counters and the sampled link are read one after the
+other. Ignore the first difference of an association, or treat any fall of `retries` as a reset.
 
 ### `roaming` – one row per roam
 
+First columns: `ts_ms, session, assoc, ssid` (the association the roam created), then:
+
 | column | type | meaning |
 |---|---|---|
-| `ts_ms` | int | time of the roam event, as the platform backend delivers it |
 | `from_bssid`, `to_bssid` | text | access point left / joined |
 | `reason_domain` | text | number space of `reason_value`: `Ieee80211`, `WindowsWlan` or `AndroidSupplicant` (Rust enum name); empty without reason |
 | `reason_value` | int | reason code **in that domain** – values of different domains are not comparable; empty without reason |
@@ -119,22 +154,26 @@ negative difference between two rows therefore means "new association", not "neg
 | `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **increase** of the counter within the 10 s before the roam (last minus first sample of the window; `0` if the window has one sample or the counter fell back); empty if the window holds no sample (e.g. a roam right after the start) or the platform has no such counter (Windows: `retries`, `beacon_loss`; Android: all three) |
 | `rssi_before` | int | last RSSI sample before the roam (dBm) |
 | `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration |
-| `session`, `run`, `probe_id` | int | keys of the checks the roam started (section 3); `session` is always set, `run` and `probe_id` are empty if no check was ticked |
+| `run`, `probe_id` | int | the checks the roam started (section 3); empty if no check was ticked |
 | `finding` | text | one sentence the correlator derived from the columns above |
+
+`ts_ms` is the time of the roam event, as the platform backend delivers it.
 
 ### `events` – what the platform reported
 
+First columns: `ts_ms, session, assoc, ssid, bssid` (section 2 says which link an event belongs to), then:
+
 | column | type | meaning |
 |---|---|---|
-| `ts_ms` | int | time of the event |
 | `kind` | text | `connect`, `disconnect`, `roam`, `supplicant_state`, `dhcp`, `dns_failure`, `beacon_loss`, `link_state` |
-| `detail` | text | the same text as the log line; BSSIDs are shortened to their last three bytes (`…11:22:02`) – use `roaming` for full addresses |
+| `detail` | text | the same text as the log line; BSSIDs in it are shortened to their last three bytes (`…11:22:02`) – the full address is in `bssid` |
 
 ### `anomalies` – deviations the correlator flagged at a roam
 
+First columns: `ts_ms, session, assoc, ssid, bssid` (the association the roam created), then:
+
 | column | type | meaning |
 |---|---|---|
-| `ts_ms` | int | time of the roam |
 | `metric` | text | `roam_duration_ms` (longer than 3× the median of the last 5 minutes, at least 300 ms) or `rssi_dbm` (RSSI before the roam at least 15 dB below the median of the last 5 minutes) |
 | `value` | float | the measured value |
 | `baseline` | float | the median it was compared with |
@@ -147,26 +186,25 @@ ones. A check runs at program start, after every connect and AP change (each onl
 the **Check** button.
 
 * **`ts_ms` is the start of the check; the row is written when the check ends** (a timeout takes
-  seconds). Rows are therefore not ordered by `ts_ms` when checks overlap.
+  seconds). Rows are therefore not ordered by `ts_ms` when checks overlap – sort before a time join.
 * A check that ends **after recording was stopped** leaves no row; a check that began before
   recording started but ends during it does.
 * Each check takes its DNS servers from the adapter's current network details, at the time it runs.
+* First columns of both tables: `ts_ms, session, assoc, ssid, bssid` – the association the check
+  was started on and the AP it was started for – then `run`, the check's own id and `trigger`.
 
 ### `active_probes` – HTTP check, one row per check
 
 | column | type | meaning |
 |---|---|---|
-| `session`, `run`, `probe_id` | int | keys (section 3) |
-| `ts_ms` | int | start of the check |
+| `run`, `probe_id` | int | keys (section 3) |
+| `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `url` | text | the URL asked (plain `http://` – HTTPS is not implemented) |
 | `outcome` | text | `ok` (status 2xx/3xx; for `…/generate_204` only 204), `http_error` (other status – on `generate_204` also 200, which is what a captive portal answers), `dns_error`, `tcp_refused`, `tls_error`, `timeout` |
 | `detail` | text | the line shown in the UI (`OK · 24 ms`, `HTTP 503 · 80 ms`, `Timeout after 3000 ms` …); text for people, parse the numeric columns instead |
 | `duration_ms` | int | start of the check until its result, **whatever the result** (answer, error or timeout); includes name resolution and connecting |
 | `status` | int | HTTP status of the answer; empty if there was none (network errors, unreadable answer, invalid URL) |
 | `dns_ms` | int | time the **HTTP check itself** needed to resolve the name through the system resolver (what an application experiences, caches included); empty if the lookup failed or the host is an IP address. **Not** the result of the DNS check |
-
-The row has **no BSSID and no trigger** – take them from `active_dns` of the same run, or from
-`connection` at `ts_ms`.
 
 ### `active_dns` – DNS check, one row per DNS server of one check
 
@@ -176,9 +214,7 @@ At most three servers per check, in parallel; servers on loopback and link-local
 
 | column | type | meaning |
 |---|---|---|
-| `session`, `run`, `check_id` | int | keys (section 3); all rows of one check share them |
-| `ts_ms` | int | start of the check (same in all rows of the check) |
-| `bssid` | text | access point the adapter was on when the check started |
+| `run`, `check_id` | int | keys (section 3); all rows of one check share them, and `ts_ms` and the link columns |
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `domain` | text | the domain of the check (setting) |
 | `server` | text | the DNS server asked (IP address) |
@@ -191,8 +227,12 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
 
 ## 6 · What the files cannot tell
 
-* **Retries / beacon loss on Linux** reset at every association, see `link_stats`. On Windows and
-  Android they do not exist.
+* **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link_stats`.
+  On Windows and Android they do not exist.
+* **`assoc` is what the program saw.** An association that begins and ends between two samples,
+  without an event, is not counted; on Windows and Android a re-association with the same AP that no
+  event reports is not either (Linux shows it in the falling counters). Very rarely an association
+  is counted twice for one roam, when the sampled AP and the station counters change a tick apart.
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
 * **Active-table timestamps are start times**, the row order is completion order.
 * **Counters are sampled**, not logged per frame: a roam between two samples shows in the difference
@@ -204,6 +244,6 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
 
 | version | change |
 |---|---|
-| **0.8.13** | `active_probes`: new first columns `session`, `run`; new columns `duration_ms`, `status` (before `dns_ms`). `active_dns`: new first columns `session`, `run`; `note` now also carries the reason of an `error`. `roaming`: new columns `session`, `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
+| **0.8.13** | **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
 | 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps are in the README table: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard |
