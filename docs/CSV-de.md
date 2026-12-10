@@ -10,8 +10,8 @@ in welcher Einheit, wann eine Zelle leer ist und wie die Tabellen zusammengehör
 
 | | |
 |---|---|
-| **Ordner** | siehe README G1 (`WIFI_WABBIT_LOG_DIR` überschreibt ihn); das Aufzeichnungsfeld zeigt die offenen Dateien |
-| **Name** | `<Tabelle>_<JJJJMMTT_HHMMSS>_<lfd>.csv` – die Zeit ist die **lokale** Zeit, zu der die Datei angelegt wurde; `<lfd>` (3 Stellen) zählt alle neuen Dateien eines Programmstarts über alle Tabellen, beginnend mit 001 |
+| **Ordner** | siehe README G1 (`WIFI_WABBIT_LOG_DIR` überschreibt ihn). Das Log unten sagt beim Start der Aufzeichnung, wohin die Dateien gehen, und beim Stopp, wo sie liegen und **von wann bis wann** sie lief; das Aufzeichnungsfeld zeigt während der Aufzeichnung die offenen Dateien und danach Ordner und Zeitraum der letzten Aufzeichnung |
+| **Name** | `<JJJJMMTT_HHMMSS>_<lfd>_<Tabelle>.csv`, z. B. `20261210_115204_001_connection.csv` – erst die Zeit, damit ein Ordner nach Zeit sortiert, am Ende die Tabelle. Die Zeit ist die **lokale** Zeit, zu der die Datei angelegt wurde; `<lfd>` (3 Stellen) zählt alle neuen Dateien einer Aufzeichnung über alle Tabellen, beginnend mit 001 |
 | **Kodierung** | UTF-8, **ohne BOM**, Zeilenende LF |
 | **Kopfzeile** | erste Zeile **jeder** Datei; Spalten immer über den **Namen** lesen, nie über die Position |
 | **Quoting** | RFC 4180: ein Feld mit `,` `"` CR oder LF steht in doppelten Anführungszeichen, ein `"` darin wird verdoppelt |
@@ -27,7 +27,9 @@ für `0`. Eine `0` ist eine gemessene Null.
 **Dateien verschiedener Versionen.** Im Log-Ordner können Dateien mehrerer Versionen nebeneinander
 liegen, und die Spaltenliste ändert sich zwischen Versionen (Abschnitt 7). Dateien einer älteren
 Version haben die neueren Spalten einfach nicht; wer über den Spaltennamen liest – etwa mit
-`pandas.concat` über die Dateien –, bekommt sie leer.
+`pandas.concat` über die Dateien –, bekommt sie leer. Dateien namens `<Tabelle>_<Zeit>_<lfd>.csv`
+(Tabelle vorn) stammen aus Ständen vor der jetzigen Benennung; ein Muster wie `*_connection.csv`
+trifft sie nicht.
 
 ## 2 · Konventionen
 
@@ -57,8 +59,8 @@ Was „die Verbindung, zu der die Zeile gehört“ je Tabelle heißt:
 | Tabelle | Verbindung der Zeile |
 |---|---|
 | `connection`, `link_stats` | die Verbindung der Messung. Solange getrennt, haben `link_stats`-Zeilen leere `assoc`, `ssid`, `bssid` (`connection` hat dann keine Zeilen) |
-| `roaming` | `assoc` und `ssid`: die Assoziation, die der Roam **angelegt** hat; die Access Points stehen in `from_bssid` und `to_bssid` |
-| `events`, `anomalies` | `roam`- und `connect`-Ereignisse und die Anomalien eines Roams: die Assoziation, die sie anlegen; `disconnect`: die, die endete; alle anderen Ereignisse: die aktuelle (leer, wenn es keine gibt) |
+| `roaming` | `assoc` und `ssid`: die Assoziation, die der Roam **angelegt** hat; die Access Points stehen in `from_bssid` und `to_bssid`. Zeigen die Messungen den neuen AP noch nicht, ist `ssid` die des AP, den der Roam verlassen hat (ein Roam bleibt im selben Netz) |
+| `events`, `anomalies` | `roam`- und `connect`-Ereignisse und die Anomalien eines Roams: die Assoziation, die sie anlegen; `disconnect`: die, die endete; alle anderen Ereignisse: die aktuelle, oder die, die ein Roam- oder Connect-Ereignis gerade angekündigt hat, oder – wenn die Verbindung in den Messungen schon fehlt – die, die vor höchstens 5 s endete; leer, wenn es keine gibt |
 | `active_probes`, `active_dns` | die Assoziation, in der der Check gestartet wurde, mit dem Access Point, für den er gestartet wurde |
 
 `ssid` ist in allen Zeilen einer Aufzeichnung gleich, solange das Netz nicht wechselt; sie steht mit
@@ -91,7 +93,7 @@ active_probes             eine Zeile je HTTP-Check ── session + run ── a
 
 ```python
 import glob, pandas as pd
-read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"{t}_*.csv")))
+read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"*_{t}.csv")))
 probes, dns, roam = read("active_probes"), read("active_dns"), read("roaming")
 runs  = probes.merge(dns, on=["session", "run"], suffixes=("_http", "_dns"))   # beide Checks eines Laufs
 after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # Roam → sein HTTP-Check
@@ -133,7 +135,7 @@ Assoziation** (`groupby(["session", "assoc"])`). Der Geltungsbereich hängt von 
 | `rx_bytes`, `tx_bytes` | Schnittstellenzähler (sysfs) | Schnittstellenzähler | Verkehrsstatistik des Geräts |
 | `rx_errors`, `tx_errors`, `rx_dropped`, `tx_dropped` | Schnittstellenzähler (sysfs) | Schnittstellenzähler (`errors`, `discards`) | leer |
 | `retries` | MAC-TX-Wiederholungen der **Station, seit der Assoziation – bei jedem Roam zurück auf 0** | leer | leer |
-| `beacon_loss` | Beacon-Verluste der **Station, seit der Assoziation – bei jedem Roam zurück auf 0** | leer | leer |
+| `beacon_loss` | Beacon-Verluste der **Station, seit der Assoziation – bei jedem Roam zurück auf 0**; manche Treiber bewegen ihn nie (durchgehend 0, obwohl `events` Beacon-Verluste auflistet) | leer | leer |
 
 Schnittstellenzähler werden von einem Roam nicht zurückgesetzt; sie beginnen nur neu, wenn die
 Schnittstelle oder der Treiber neu angelegt wird. **`retries` und `beacon_loss` fallen unter Linux bei
@@ -153,7 +155,7 @@ Erste Spalten: `ts_ms, session, assoc, ssid` (die Assoziation, die der Roam ange
 | `reason_domain` | Text | Zahlenraum von `reason_value`: `Ieee80211`, `WindowsWlan` oder `AndroidSupplicant` (Rust-Enum-Name); leer ohne Grund |
 | `reason_value` | int | Grundcode **in dieser Domäne** – Werte verschiedener Domänen sind nicht vergleichbar; leer ohne Grund |
 | `duration_ms` | int | Dauer des Roams, wie die Plattform sie meldet; leer, wenn unbekannt |
-| `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **Zunahme** des Zählers in den 10 s vor dem Roam (letzte minus erste Messung des Fensters; `0`, wenn das Fenster nur eine Messung hat oder der Zähler zurückgefallen ist); leer, wenn das Fenster keine Messung enthält (z. B. Roam gleich nach dem Start) oder die Plattform den Zähler nicht hat (Windows: `retries`, `beacon_loss`; Android: alle drei) |
+| `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **Zunahme** des Zählers in den 10 s vor dem Roam (letzte minus erste Messung des Fensters, *die den Zähler hat* – die Messung nach dem Weggang der Station hat ihn oft nicht; `0`, wenn nur eine Messung ihn hat oder der Zähler zurückgefallen ist); leer, wenn keine Messung des Fensters ihn hat (z. B. Roam gleich nach dem Start) oder die Plattform den Zähler nicht hat (Windows: `retries`, `beacon_loss`; Android: alle drei). `beacon_loss_before` ist das Größere aus dieser Zunahme und der Zahl der Beacon-Verlust-**Ereignisse** im Fenster, weil manche Treiber die Ereignisse senden, den Zähler aber nie bewegen |
 | `rssi_before` | int | letzte RSSI-Messung vor dem Roam (dBm) |
 | `inferred_ft` | bool | **Schluss, keine Messung:** `true`, wenn `duration_ms` < 100 (wahrscheinlich Fast Transition), `false` bei ≥ 200 (wahrscheinlich voller Handshake), leer dazwischen oder ohne Dauer |
 | `run`, `probe_id` | int | die Checks, die der Roam gestartet hat (Abschnitt 3); leer, wenn kein Check angehakt war |
@@ -234,7 +236,9 @@ schreibt **keine Zeile**; der Grund steht nur im Log.
 ## 6 · Was die Dateien nicht sagen können
 
 * **Retries / Beacon-Verlust unter Linux** fallen bei jeder Assoziation zurück; `assoc` markiert, wo,
-  siehe `link_stats`. Unter Windows und Android gibt es sie nicht.
+  siehe `link_stats`. Unter Windows und Android gibt es sie nicht. Manche Linux-Treiber bewegen
+  `beacon_loss` nie; dann markieren nur die Retries eine neue Assoziation mit demselben AP, und die
+  Beacon-Verluste stehen in `events`.
 * **`assoc` ist, was das Programm gesehen hat.** Eine Assoziation, die zwischen zwei Messungen beginnt
   und endet, ohne Ereignis, wird nicht gezählt; unter Windows und Android auch keine erneute
   Assoziation mit demselben AP, die kein Ereignis meldet (Linux zeigt sie an den fallenden Zählern).
@@ -252,6 +256,6 @@ schreibt **keine Zeile**; der Grund steht nur im Log.
 
 | Version | Änderung |
 |---|---|
-| **0.8.13** | **Jede Tabelle beginnt mit `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Vorher hatte `connection` `ssid` und `bssid` nach `ts_ms`; `link_stats`, `events`, `anomalies` hatten nur `ts_ms`; die aktiven Tabellen hatten die Check-Id vorn. `active_probes`: neu `run`, `trigger`, `duration_ms`, `status`. `active_dns`: neu `run`; `note` trägt auch den Grund eines `error`. `roaming`: neu `run` (vor `probe_id`). Ein fehlgeschlagener Schreibvorgang in eine aktive Tabelle wird gemeldet wie einer in eine passive. |
+| **0.8.13** | **Dateinamen: erst die Zeit, am Ende die Tabelle** (`20261210_115204_001_connection.csv`). Ereigniszeilen nach einem Verbindungsverlust oder direkt nach einem Roam nennen die Assoziation, zu der sie gehören; ein Roam behält die SSID des AP, den er verlassen hat; `roaming.retries_before` / `beacon_loss_before` sind gefüllt, auch wenn die letzte Messung vor dem Roam keine Zähler hatte, und zählen Beacon-Verlust-Ereignisse. **Jede Tabelle beginnt mit `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Vorher hatte `connection` `ssid` und `bssid` nach `ts_ms`; `link_stats`, `events`, `anomalies` hatten nur `ts_ms`; die aktiven Tabellen hatten die Check-Id vorn. `active_probes`: neu `run`, `trigger`, `duration_ms`, `status`. `active_dns`: neu `run`; `note` trägt auch den Grund eines `error`. `roaming`: neu `run` (vor `probe_id`). Ein fehlgeschlagener Schreibvorgang in eine aktive Tabelle wird gemeldet wie einer in eine passive. |
 | 0.8.12 | keine (die Kopfzeilen sind die von 0.8.11) |
 | 0.8.11 und früher | die obigen Spalten ohne die Änderungen von 0.8.13. Frühere Schritte stehen in der README-Tabelle: 0.8.11 `active_probes.dns_ms`, 0.8.10 die Datei `active_dns`, 0.8.9 der Formelschutz |

@@ -63,6 +63,8 @@ impl Default for CorrelatorConfig {
 pub struct Correlator {
     cfg: CorrelatorConfig,
     stats: VecDeque<(TimestampMs, LinkStats)>,
+    /// Times of the beacon-loss events (the counter stays 0 on some drivers).
+    beacon_events: VecDeque<TimestampMs>,
     rssi: VecDeque<(TimestampMs, i16)>,
     roam_durations: VecDeque<(TimestampMs, u32)>,
 }
@@ -89,6 +91,7 @@ impl Correlator {
         Self {
             cfg,
             stats: VecDeque::new(),
+            beacon_events: VecDeque::new(),
             rssi: VecDeque::new(),
             roam_durations: VecDeque::new(),
         }
@@ -98,6 +101,9 @@ impl Correlator {
         let keep = self.cfg.baseline_ms.max(self.cfg.window_ms);
         while self.stats.front().is_some_and(|(t, _)| now - t > keep) {
             self.stats.pop_front();
+        }
+        while self.beacon_events.front().is_some_and(|t| now - t > keep) {
+            self.beacon_events.pop_front();
         }
         while self.rssi.front().is_some_and(|(t, _)| now - t > keep) {
             self.rssi.pop_front();
@@ -116,6 +122,13 @@ impl Correlator {
         if let Some(r) = rssi_dbm {
             self.rssi.push_back((ts, r));
         }
+        self.trim(ts);
+    }
+
+    /// A beacon-loss event. Some drivers send the event but never move the `beacon_loss`
+    /// counter, so the roam counts both.
+    pub fn on_beacon_loss(&mut self, ts: TimestampMs) {
+        self.beacon_events.push_back(ts);
         self.trim(ts);
     }
 
@@ -140,14 +153,25 @@ impl Correlator {
             .iter()
             .filter(|(t, _)| *t >= ts - self.cfg.window_ms && *t <= ts)
             .collect();
-        let (first, last) = (win.first().map(|x| x.1), win.last().map(|x| x.1));
-        let d = |f: fn(&LinkStats) -> Option<u64>| match (first, last) {
-            (Some(a), Some(b)) => delta(f(&a), f(&b)),
-            _ => None,
+        // A counter's change over the window: first to last sample that has the counter at all.
+        // The last sample before a roam often has none (the station is already gone), which must
+        // not hide what the samples before it show.
+        let d = |f: fn(&LinkStats) -> Option<u64>| {
+            let mut vals = win.iter().filter_map(|e| f(&e.1));
+            let first = vals.next()?;
+            delta(Some(first), vals.next_back().or(Some(first)))
         };
         let retries = d(|s| s.retries);
         let rx_err = d(|s| s.rx_errors);
-        let beacon = d(|s| s.beacon_loss);
+        let beacon_events = self
+            .beacon_events
+            .iter()
+            .filter(|t| **t >= ts - self.cfg.window_ms && **t <= ts)
+            .count() as u64;
+        let beacon = match d(|s| s.beacon_loss) {
+            Some(n) => Some(n.max(beacon_events)),
+            None => (beacon_events > 0).then_some(beacon_events),
+        };
         let rssi_before = self
             .rssi
             .iter()
@@ -276,6 +300,68 @@ mod tests {
         assert_eq!(ev.rssi_before, Some(-78));
         assert!(ev.finding.contains("4 retries and 2 rx_errors"));
         assert!(ev.finding.contains("no beacon loss"));
+    }
+
+    #[test]
+    fn a_last_sample_without_counters_does_not_hide_the_ones_before() {
+        // Seen on a real adapter: the sample taken after the station was gone has no
+        // station counters, the burst of retries is in the ones before.
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(20_000, Some(-46), stats(60, 0, 0));
+        c.on_sample(26_000, Some(-46), stats(60, 0, 0));
+        c.on_sample(28_000, Some(-46), stats(153, 0, 0));
+        c.on_sample(
+            28_500,
+            Some(-49),
+            LinkStats {
+                rx_errors: Some(0),
+                ..Default::default()
+            },
+        );
+        let (ev, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!(ev.retries_before, Some(93));
+        assert_eq!(ev.rx_errors_before, Some(0));
+        assert_eq!(ev.beacon_loss_before, Some(0));
+        assert_eq!(ev.rssi_before, Some(-49));
+        assert!(
+            ev.finding
+                .starts_with("Roam preceded by 93 retries and 0 rx_errors")
+        );
+    }
+
+    #[test]
+    fn beacon_loss_events_count_when_the_counter_does_not_move() {
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(20_000, Some(-46), stats(60, 0, 0));
+        c.on_sample(28_000, Some(-46), stats(153, 0, 0));
+        for t in [27_000, 27_100, 27_200] {
+            c.on_beacon_loss(t);
+        }
+        c.on_beacon_loss(5_000); // before the window
+        let (ev, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!(ev.beacon_loss_before, Some(3));
+        assert!(ev.finding.contains("3× beacon loss before"));
+        // a counter that counts more than the events wins: it is the same thing, not a sum
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(20_000, Some(-46), stats(1, 0, 2));
+        c.on_sample(28_000, Some(-46), stats(2, 0, 9));
+        c.on_beacon_loss(27_000);
+        assert_eq!(
+            c.on_roam(30_000, A, B, None, None).0.beacon_loss_before,
+            Some(7)
+        );
+        // a platform without the counter: the events are all there is, none means unknown
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(28_000, Some(-46), LinkStats::default());
+        assert_eq!(
+            c.on_roam(30_000, A, B, None, None).0.beacon_loss_before,
+            None
+        );
+        c.on_beacon_loss(29_000);
+        assert_eq!(
+            c.on_roam(30_000, A, B, None, None).0.beacon_loss_before,
+            Some(1)
+        );
     }
 
     #[test]

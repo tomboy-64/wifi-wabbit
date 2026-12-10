@@ -1,8 +1,10 @@
 //! CSV persistence with rotation (size) and retention (age).
 //!
 //! * Each table has its own schema and its own files.
-//! * Active checks end up **only** in `active_probes_*.csv` / `active_dns_*.csv`;
-//!   `roaming_*.csv` refers to them via `session` + `run` (and `probe_id`).
+//! * Files are named `<date>_<time>_<n>_<table>.csv` (the time first, so a directory sorts by
+//!   time; `n` counts the files of one recording).
+//! * Active checks end up **only** in `*_active_probes.csv` / `*_active_dns.csv`;
+//!   `*_roaming.csv` refers to them via `session` + `run` (and `probe_id`).
 //! * **Every table starts with `ts_ms,session,assoc,ssid,bssid`** (`roaming`: without `bssid`,
 //!   it has `from_bssid`/`to_bssid`): the time and the link the row belongs to. `session`
 //!   (program start) + `assoc` (association counter) + `run` / `probe_id` / `check_id` restart at 1
@@ -103,7 +105,7 @@ impl CsvSink {
         let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         let path = self
             .dir
-            .join(format!("{table}_{stamp}_{:03}.csv", self.seq));
+            .join(format!("{stamp}_{:03}_{table}.csv", self.seq));
         let mut file = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -322,6 +324,41 @@ mod tests {
             let txt = fs::read_to_string(e.unwrap().path()).unwrap();
             assert!(txt.starts_with(H_EVENTS));
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_start_with_the_time_and_end_with_the_table() {
+        let dir = tmp("names");
+        let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        s.append("link_stats", H_LINK_STATS, &["1".into()]).unwrap();
+        let mut names: Vec<String> = s
+            .current_files()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        // 20261210_115204_002_link_stats.csv
+        for (n, table) in names.iter().zip(["events", "link_stats"]) {
+            let parts: Vec<&str> = n.splitn(4, '_').collect();
+            assert_eq!(parts.len(), 4, "{n}");
+            assert!(
+                parts[0].len() == 8 && parts[0].bytes().all(|b| b.is_ascii_digit()),
+                "{n}"
+            );
+            assert!(
+                parts[1].len() == 6 && parts[1].bytes().all(|b| b.is_ascii_digit()),
+                "{n}"
+            );
+            assert!(
+                parts[2].len() == 3 && parts[2].bytes().all(|b| b.is_ascii_digit()),
+                "{n}"
+            );
+            assert_eq!(parts[3], format!("{table}.csv"), "{n}");
+        }
+        // within one recording the number keeps the order of creation
+        assert!(names[0].ends_with("_001_events.csv") && names[1].ends_with("_002_link_stats.csv"));
         let _ = fs::remove_dir_all(&dir);
     }
 

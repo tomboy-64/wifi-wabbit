@@ -241,6 +241,40 @@ pub fn check_runs(st: &UiState) -> Vec<CheckRun<'_>> {
     runs
 }
 
+/// One recording: when it began, when it ended (`None` = still running) and the directory its
+/// files are in. Kept after the stop, so the bottom of the window can say where the last one is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingSpan {
+    pub from: TimestampMs,
+    pub to: Option<TimestampMs>,
+    pub dir: PathBuf,
+}
+
+impl RecordingSpan {
+    /// Local time: `since 2026-12-10 11:52:04` while it runs, `from 2026-12-10 11:52:04 to
+    /// 11:55:36` when it ended (the end carries its date only if it is another day).
+    pub fn timeframe(&self) -> String {
+        use chrono::TimeZone;
+        let local = |ms: TimestampMs| chrono::Local.timestamp_millis_opt(ms).single();
+        let full = |ms: TimestampMs| {
+            local(ms)
+                .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_else(|| "--:--:--".into())
+        };
+        match self.to {
+            None => format!("since {}", full(self.from)),
+            Some(to) => {
+                let same_day = matches!(
+                    (local(self.from), local(to)),
+                    (Some(a), Some(b)) if a.date_naive() == b.date_naive()
+                );
+                let end = if same_day { fmt_time(to) } else { full(to) };
+                format!("from {} to {end}", full(self.from))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogLine {
     pub ts: TimestampMs,
@@ -270,11 +304,13 @@ pub struct UiState {
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
-    /// The active HTTP checks, oldest first (separate axis, own CSV `active_probes_*.csv`).
+    /// The active HTTP checks, oldest first (separate axis, own CSV `*_active_probes.csv`).
     pub probes: VecDeque<ProbeRecord>,
-    /// The active DNS checks, oldest first (separate axis, own CSV `active_dns_*.csv`).
+    /// The active DNS checks, oldest first (separate axis, own CSV `*_active_dns.csv`).
     pub dns_checks: VecDeque<DnsCheckRecord>,
     pub csv_files: Vec<PathBuf>,
+    /// The running recording or, after the stop, the last one.
+    pub recording_span: Option<RecordingSpan>,
     pub csv_error: Option<String>,
 }
 
@@ -408,6 +444,15 @@ struct Assoc {
     since: TimestampMs,
 }
 
+/// A number promised by a roam or connect event to the sample that will show its AP.
+#[derive(Clone, Debug, PartialEq)]
+struct Reserved {
+    n: u64,
+    ssid: String,
+    bssid: Bssid,
+    at: TimestampMs,
+}
+
 /// Counts the associations the program sees, so that a counter that restarts with an
 /// association (Linux `retries` and `beacon_loss` are kept per station) can be told apart from one
 /// that does not. A new association starts when
@@ -426,8 +471,10 @@ struct AssocTracker {
     cur: Option<Assoc>,
     /// The association that ended last (for the row of a disconnect).
     ended: Option<Assoc>,
-    /// (AP, number, when) promised by an event, see [`Self::on_event`].
-    reserved: Option<(Bssid, u64, TimestampMs)>,
+    /// When `ended` ended.
+    ended_at: TimestampMs,
+    /// The association an event promised, see [`Self::on_event`].
+    reserved: Option<Reserved>,
     /// `retries` and `beacon_loss` of the sample before.
     last: (Option<u64>, Option<u64>),
 }
@@ -451,6 +498,7 @@ impl AssocTracker {
         let Some(c) = conn else {
             if let Some(a) = self.cur.take() {
                 self.ended = Some(a);
+                self.ended_at = now;
             }
             self.last = (None, None);
             return;
@@ -466,7 +514,7 @@ impl AssocTracker {
             fell(self.last.0, stats.retries) || fell(self.last.1, stats.beacon_loss);
         if !same_ap || (counters_fell && !settling) {
             let n = match self.reserved.take() {
-                Some((b, n, at)) if b == c.bssid && now - at <= ASSOC_RESERVE_MS => n,
+                Some(r) if r.bssid == c.bssid && now - r.at <= ASSOC_RESERVE_MS => r.n,
                 _ => {
                     self.n += 1;
                     self.n
@@ -474,6 +522,7 @@ impl AssocTracker {
             };
             if let Some(a) = self.cur.take() {
                 self.ended = Some(a);
+                self.ended_at = now;
             }
             self.cur = Some(Assoc {
                 n,
@@ -496,20 +545,35 @@ impl AssocTracker {
 
     /// The link of a roam or connect event: the current association if the samples already show
     /// that AP, otherwise a number reserved for the sample that will.
-    fn on_event(&mut self, to: Bssid, ssid: &str) -> LinkCtx {
+    ///
+    /// An event without an SSID of its own gets the one of the association it roamed away from
+    /// (`roamed_from`, only for a roam: it stays in the same ESS) – the one running, or the one
+    /// that just ended when the link was already gone in the samples. A connect names its SSID
+    /// itself or has none: after a gap it can be another network.
+    fn on_event(&mut self, to: Bssid, ssid: &str, roamed_from: Option<Bssid>) -> LinkCtx {
         if self.cur.as_ref().is_some_and(|a| a.bssid == to) {
             return self.current();
         }
         self.n += 1;
-        self.reserved = Some((to, self.n, self.now));
         let ssid = if ssid.is_empty() {
-            self.cur
-                .as_ref()
+            roamed_from
+                .and_then(|from| {
+                    self.cur
+                        .as_ref()
+                        .or(self.ended.as_ref())
+                        .filter(|a| a.bssid == from)
+                })
                 .map(|a| a.ssid.clone())
                 .unwrap_or_default()
         } else {
             ssid.to_string()
         };
+        self.reserved = Some(Reserved {
+            n: self.n,
+            ssid: ssid.clone(),
+            bssid: to,
+            at: self.now,
+        });
         LinkCtx {
             assoc: Some(self.n),
             ssid,
@@ -529,6 +593,32 @@ impl AssocTracker {
     /// The link of the samples taken now.
     fn current(&self) -> LinkCtx {
         Self::ctx_of(self.cur.as_ref())
+    }
+
+    /// The link of any other event (beacon loss, supplicant, DHCP …). It belongs to the one a
+    /// roam or connect event just promised, else to the current one, else – when the samples
+    /// already miss the link – to the one that ended a moment ago. After that moment there is no
+    /// association to name.
+    fn during(&self) -> LinkCtx {
+        if let Some(r) = self
+            .reserved
+            .as_ref()
+            .filter(|r| self.now - r.at <= ASSOC_RESERVE_MS)
+        {
+            return LinkCtx {
+                assoc: Some(r.n),
+                ssid: r.ssid.clone(),
+                bssid: Some(r.bssid),
+            };
+        }
+        if self.cur.is_some() {
+            return self.current();
+        }
+        Self::ctx_of(
+            self.ended
+                .as_ref()
+                .filter(|_| self.now - self.ended_at <= ASSOC_RESERVE_MS),
+        )
     }
 
     /// The link a disconnect ended: the current one if the samples have not noticed yet.
@@ -622,9 +712,14 @@ impl Worker {
                     let _ = s.enforce_total_cap(DEFAULT_MAX_TOTAL_BYTES);
                     *guard = Some(s);
                     drop(guard);
+                    lock(&self.state).recording_span = Some(RecordingSpan {
+                        from: now_ms(),
+                        to: None,
+                        dir: self.log_dir.clone(),
+                    });
                     self.log(
                         LogLevel::Info,
-                        format!("Recording started -> {}", self.log_dir.display()),
+                        format!("Recording started, files in {}", self.log_dir.display()),
                     );
                 }
                 Err(e) => {
@@ -640,7 +735,24 @@ impl Worker {
                 }
                 *guard = None;
                 drop(guard);
-                self.log(LogLevel::Info, "Recording stopped");
+                let span = {
+                    let mut st = lock(&self.state);
+                    if let Some(span) = st.recording_span.as_mut() {
+                        span.to = Some(now_ms());
+                    }
+                    st.recording_span.clone()
+                };
+                match span {
+                    Some(span) => self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Recording stopped, files in {}, {}",
+                            span.dir.display(),
+                            span.timeframe()
+                        ),
+                    ),
+                    None => self.log(LogLevel::Info, "Recording stopped"),
+                }
             }
             (true, true) => {
                 if let Some(s) = guard.as_mut() {
@@ -957,21 +1069,26 @@ impl Worker {
             ),
         };
         self.log(level, text.clone());
+        if matches!(ev, DiagEvent::BeaconLoss { .. }) {
+            self.correlator.on_beacon_loss(ev.ts());
+        }
         // The link this event belongs to: a roam or connect creates the association it names, a
-        // disconnect ends the current one, everything else happens on the current one. Asked
-        // exactly once per event – asking for a roam or connect twice would count it twice.
+        // disconnect ends the current one, everything else happens on the current one (or on the
+        // one an event just promised, or the one that ended a moment ago, see
+        // `AssocTracker::during`). Asked exactly once per event – asking for a roam or connect
+        // twice would count it twice.
         let link = match &ev {
-            DiagEvent::Roam { to, .. } => {
+            DiagEvent::Roam { from, to, .. } => {
                 let ssid = conn.map(|c| c.ssid.as_str()).unwrap_or_default();
-                self.assoc.on_event(*to, ssid)
+                self.assoc.on_event(*to, ssid, Some(*from))
             }
-            DiagEvent::Connect { bssid, ssid, .. } => self.assoc.on_event(*bssid, ssid),
+            DiagEvent::Connect { bssid, ssid, .. } => self.assoc.on_event(*bssid, ssid, None),
             DiagEvent::Disconnect { bssid, .. } => {
                 let mut l = self.assoc.ended();
                 l.bssid = l.bssid.or(*bssid);
                 l
             }
-            _ => self.assoc.current(),
+            _ => self.assoc.during(),
         };
         let mut f = lead(ev.ts(), self.session, &link);
         f.extend([ev.kind().into(), text]);
@@ -1468,9 +1585,25 @@ mod tests {
         t.on_sample(0, Some(&conn(1)), &counters(0, 0));
         // sample first (it already shows the new AP), event in the same tick or a tick later
         t.on_sample(MS, Some(&conn(2)), &counters(0, 0));
-        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        assert_eq!(
+            t.on_event(
+                Bssid([0, 0, 0, 0, 0, 2]),
+                "",
+                Some(Bssid([0, 0, 0, 0, 0, 1]))
+            )
+            .assoc,
+            Some(2)
+        );
         t.on_sample(2 * MS, Some(&conn(2)), &counters(1, 0));
-        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        assert_eq!(
+            t.on_event(
+                Bssid([0, 0, 0, 0, 0, 2]),
+                "",
+                Some(Bssid([0, 0, 0, 0, 0, 1]))
+            )
+            .assoc,
+            Some(2)
+        );
         assert_eq!(t.current().assoc, Some(2));
         assert_eq!(t.n, 2, "nothing was counted twice");
     }
@@ -1481,7 +1614,11 @@ mod tests {
         t.on_sample(0, Some(&conn(1)), &counters(40, 2));
         // the event is handled first, the sample of this tick still shows the old AP
         t.tick(MS);
-        let l = t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "");
+        let l = t.on_event(
+            Bssid([0, 0, 0, 0, 0, 2]),
+            "",
+            Some(Bssid([0, 0, 0, 0, 0, 1])),
+        );
         assert_eq!(
             (l.assoc, l.bssid, l.ssid.as_str()),
             (Some(2), Some(Bssid([0, 0, 0, 0, 0, 2])), "Corp")
@@ -1507,10 +1644,127 @@ mod tests {
         let mut t = AssocTracker::default();
         t.on_sample(0, Some(&conn(1)), &counters(0, 0));
         t.tick(MS);
-        assert_eq!(t.on_event(Bssid([0, 0, 0, 0, 0, 2]), "").assoc, Some(2));
+        assert_eq!(
+            t.on_event(
+                Bssid([0, 0, 0, 0, 0, 2]),
+                "",
+                Some(Bssid([0, 0, 0, 0, 0, 1]))
+            )
+            .assoc,
+            Some(2)
+        );
         // the AP shows up long after: its own number, not the stale one
         t.on_sample(MS + ASSOC_RESERVE_MS + 1, Some(&conn(2)), &counters(0, 0));
         assert_eq!(t.current().assoc, Some(3));
+    }
+
+    #[test]
+    fn a_recording_says_from_when_to_when() {
+        use chrono::TimeZone;
+        let at = |d: u32, h: u32, m: u32, s: u32| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, d, h, m, s)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let mut r = RecordingSpan {
+            from: at(10, 11, 52, 4),
+            to: None,
+            dir: "/logs".into(),
+        };
+        assert_eq!(r.timeframe(), "since 2026-12-10 11:52:04");
+        r.to = Some(at(10, 11, 55, 36));
+        assert_eq!(r.timeframe(), "from 2026-12-10 11:52:04 to 11:55:36");
+        // another day: the end says its date too
+        r.to = Some(at(11, 9, 0, 1));
+        assert_eq!(
+            r.timeframe(),
+            "from 2026-12-10 11:52:04 to 2026-12-11 09:00:01"
+        );
+    }
+
+    const AP1: Bssid = Bssid([0, 0, 0, 0, 0, 1]);
+    const AP2: Bssid = Bssid([0, 0, 0, 0, 0, 2]);
+
+    #[test]
+    fn a_roam_after_a_link_gap_keeps_the_ssid_it_roamed_away_from() {
+        // The samples already miss the link when the roam event is handled (seen on a real
+        // adapter: roam rows without SSID), so the running association is gone.
+        let gap = || {
+            let mut t = AssocTracker::default();
+            t.on_sample(0, Some(&conn(1)), &counters(10, 0));
+            t.on_sample(MS, None, &LinkStats::default());
+            t.tick(2 * MS);
+            t
+        };
+        let l = gap().on_event(AP2, "", Some(AP1));
+        assert_eq!(
+            (l.assoc, l.bssid, l.ssid.as_str()),
+            (Some(2), Some(AP2), "Corp")
+        );
+        // an SSID the event brings is taken as it is
+        assert_eq!(gap().on_event(AP2, "Other", Some(AP1)).ssid, "Other");
+        // it is not the association the roam left: nothing to carry
+        assert_eq!(gap().on_event(AP2, "", Some(Bssid([0; 6]))).ssid, "");
+        // a connect is no roam: after a gap it can be another network
+        assert_eq!(gap().on_event(AP2, "", None).ssid, "");
+        // and the sample that shows the AP takes the number
+        let mut t = gap();
+        t.on_event(AP2, "", Some(AP1));
+        t.on_sample(3 * MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(
+            (t.current().assoc, t.current().ssid.as_str()),
+            (Some(2), "Corp")
+        );
+    }
+
+    #[test]
+    fn other_events_after_a_roam_event_belong_to_the_association_it_promised() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(10, 0));
+        t.tick(MS);
+        t.on_event(AP2, "", Some(AP1));
+        // the supplicant line of the same roam, before any sample shows the new AP
+        let l = t.during();
+        assert_eq!(
+            (l.assoc, l.bssid, l.ssid.as_str()),
+            (Some(2), Some(AP2), "Corp")
+        );
+        // the sample takes the number; from then on it is the current association
+        t.on_sample(2 * MS, Some(&conn(2)), &counters(0, 0));
+        assert_eq!(t.during(), t.current());
+        assert_eq!(t.during().assoc, Some(2));
+        // a promise nobody took up does not claim events for ever
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(10, 0));
+        t.tick(MS);
+        t.on_event(AP2, "", Some(AP1));
+        t.tick(MS + ASSOC_RESERVE_MS + 1);
+        assert_eq!(t.during().assoc, Some(1));
+    }
+
+    #[test]
+    fn other_events_after_the_link_vanished_belong_to_what_just_ended_but_not_for_long() {
+        let mut t = AssocTracker::default();
+        assert_eq!(t.during(), LinkCtx::default(), "nothing seen yet");
+        t.on_sample(0, Some(&conn(1)), &counters(10, 0));
+        // a beacon-loss event handled in the tick whose sample found no link
+        t.on_sample(MS, None, &LinkStats::default());
+        let l = t.during();
+        assert_eq!(
+            (l.assoc, l.bssid, l.ssid.as_str()),
+            (Some(1), Some(AP1), "Corp")
+        );
+        assert_eq!(
+            t.current(),
+            LinkCtx::default(),
+            "the samples are still unassociated"
+        );
+        // later there is no association to name
+        t.tick(MS + ASSOC_RESERVE_MS + 1);
+        assert_eq!(t.during(), LinkCtx::default());
+        // a disconnect still names what ended, however late
+        assert_eq!(t.ended().assoc, Some(1));
     }
 
     #[test]

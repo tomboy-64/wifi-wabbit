@@ -708,7 +708,7 @@ Ticked = part of every online check, automatic or by \"Check\".";
 
 const CHECK_TIP: &str = "Runs the ticked checks now, in parallel, and adds one row to the table.\n\
 The same checks also run by themselves at start, after every connect and every AP change.\n\
-They generate traffic; results go to active_probes_*.csv and active_dns_*.csv, never into the passive tables.";
+They generate traffic; results go to *_active_probes.csv and *_active_dns.csv, never into the passive tables.";
 
 const COL_WHEN_TIP: &str = "When the checks of this row started, what started them (program start, new connection, \
 AP change = roam, or the \"Check\" button) and the access point (last three bytes of its BSSID) the computer \
@@ -817,7 +817,7 @@ pub fn active_probe(
             egui::Label::new(
                 muted(
                     "Active results never go into the passive CSV files \
-                     (separate files active_probes_*.csv and active_dns_*.csv).",
+                     (separate files *_active_probes.csv and *_active_dns.csv).",
                 )
                 .small(),
             )
@@ -1035,15 +1035,28 @@ pub fn log(ui: &mut Ui, st: &UiState, height: f32) {
 
 pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
     if recording {
+        let label = match &st.recording_span {
+            Some(span) => format!("Recording {}", span.timeframe()),
+            None => "Recording".to_string(),
+        };
         ui.horizontal(|ui| {
             dot(ui, BAD);
-            ui.label(RichText::new("Recording").color(BAD));
+            ui.label(RichText::new(label).color(BAD));
         });
         for f in &st.csv_files {
             ui.add(egui::Label::new(muted(f.display().to_string()).small()).wrap());
         }
     } else {
         ui.label(muted("Recording off"));
+        // where the last one is, and when it ran
+        if let Some(span) = st.recording_span.as_ref().filter(|s| s.to.is_some()) {
+            let text = format!(
+                "Last recording {}, files in {}",
+                span.timeframe(),
+                span.dir.display()
+            );
+            ui.add(egui::Label::new(muted(text).small()).wrap());
+        }
     }
     if let Some(e) = &st.csv_error {
         ui.add(egui::Label::new(RichText::new(format!("CSV error: {e}")).color(BAD)).wrap());

@@ -84,7 +84,7 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
             .iter()
             .find(|p| {
                 p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("active_dns_"))
+                    .is_some_and(|n| n.to_string_lossy().ends_with("_active_dns.csv"))
             })
             .cloned()
     })
@@ -118,7 +118,7 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        !files.iter().any(|f| f.starts_with("active_probes_")
+        !files.iter().any(|f| f.ends_with("_active_probes.csv")
             && std::fs::read_to_string(dir.join(f))
                 .unwrap()
                 .contains("google.com")),

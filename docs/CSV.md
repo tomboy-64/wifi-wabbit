@@ -10,8 +10,8 @@ is empty, and how the tables are joined.
 
 | | |
 |---|---|
-| **Folder** | see README G1 (`WIFI_WABBIT_LOG_DIR` overrides it); the recording panel shows the open files |
-| **Name** | `<table>_<YYYYMMDD_HHMMSS>_<seq>.csv` – the time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one program start, over all tables, beginning with 001 |
+| **Folder** | see README G1 (`WIFI_WABBIT_LOG_DIR` overrides it). The log at the bottom says where the files go when recording starts and, when it stops, where they are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
+| **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_connection.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
 | **Encoding** | UTF-8, **no BOM**, lines end with LF |
 | **Header** | the first line of **every** file; always read columns by **name**, never by position |
 | **Quoting** | RFC 4180: a field containing `,` `"` CR or LF is put in double quotes, a `"` inside is doubled |
@@ -27,6 +27,8 @@ stands for `0`. A `0` is a measured zero.
 **Files of different versions.** The log folder can hold files of several versions side by side, and
 a column list changes between versions (section 7). Files written by an older version simply lack the
 newer columns; reading by column name – e.g. `pandas.concat` over the files – leaves them empty.
+Files named `<table>_<time>_<seq>.csv` (table first) come from builds before the current naming; a
+pattern like `*_connection.csv` does not match them.
 
 ## 2 · Conventions
 
@@ -56,8 +58,8 @@ What "the link the row belongs to" means per table:
 | table | link of the row |
 |---|---|
 | `connection`, `link_stats` | the link of the sample. While disconnected `link_stats` rows have empty `assoc`, `ssid`, `bssid` (`connection` has no rows then) |
-| `roaming` | `assoc` and `ssid`: the association the roam **created**; the access points are `from_bssid` and `to_bssid` |
-| `events`, `anomalies` | `roam` and `connect` events and the anomalies of a roam: the association they create; `disconnect`: the one that ended; all other events: the current one (empty if there is none) |
+| `roaming` | `assoc` and `ssid`: the association the roam **created**; the access points are `from_bssid` and `to_bssid`. If the samples do not show the new AP yet, `ssid` is the one of the AP the roam left (a roam stays in its network) |
+| `events`, `anomalies` | `roam` and `connect` events and the anomalies of a roam: the association they create; `disconnect`: the one that ended; all other events: the current one, or the one a roam or connect event has just announced, or – if the link is already gone in the samples – the one that ended at most 5 s ago; empty if there is none |
 | `active_probes`, `active_dns` | the association the check was started on, with the access point the check was started for |
 
 `ssid` is the same in every row of a recording as long as the network does not change; it is there
@@ -90,7 +92,7 @@ active_probes             one row per HTTP check ── session + run ── act
 
 ```python
 import glob, pandas as pd
-read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"{t}_*.csv")))
+read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"*_{t}.csv")))
 probes, dns, roam = read("active_probes"), read("active_dns"), read("roaming")
 runs  = probes.merge(dns, on=["session", "run"], suffixes=("_http", "_dns"))   # both checks of a run
 after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # roam → its HTTP check
@@ -132,7 +134,7 @@ All counters are **cumulative**, not per interval – take differences **within 
 | `rx_bytes`, `tx_bytes` | interface counter (sysfs) | interface counter | traffic statistics of the device |
 | `rx_errors`, `tx_errors`, `rx_dropped`, `tx_dropped` | interface counter (sysfs) | interface counter (`errors`, `discards`) | empty |
 | `retries` | MAC TX retries of the **station, since association – back to 0 at every roam** | empty | empty |
-| `beacon_loss` | beacon-loss count of the **station, since association – back to 0 at every roam** | empty | empty |
+| `beacon_loss` | beacon-loss count of the **station, since association – back to 0 at every roam**; some drivers never move it (0 throughout, while `events` lists beacon losses) | empty | empty |
 
 Interface counters are not reset by a roam; they restart only when the interface or driver is
 (re)created. **`retries` and `beacon_loss` on Linux fall back at every association** – that is what
@@ -151,7 +153,7 @@ First columns: `ts_ms, session, assoc, ssid` (the association the roam created),
 | `reason_domain` | text | number space of `reason_value`: `Ieee80211`, `WindowsWlan` or `AndroidSupplicant` (Rust enum name); empty without reason |
 | `reason_value` | int | reason code **in that domain** – values of different domains are not comparable; empty without reason |
 | `duration_ms` | int | duration of the roam as the platform reports it; empty if unknown |
-| `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **increase** of the counter within the 10 s before the roam (last minus first sample of the window; `0` if the window has one sample or the counter fell back); empty if the window holds no sample (e.g. a roam right after the start) or the platform has no such counter (Windows: `retries`, `beacon_loss`; Android: all three) |
+| `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **increase** of the counter within the 10 s before the roam (last minus first sample of the window *that has the counter* – the sample taken after the station was gone often has none; `0` if only one sample has it or the counter fell back); empty if no sample of the window has it (e.g. a roam right after the start) or the platform has no such counter (Windows: `retries`, `beacon_loss`; Android: all three). `beacon_loss_before` is the larger of that increase and the number of beacon-loss **events** in the window, because some drivers send the events but never move the counter |
 | `rssi_before` | int | last RSSI sample before the roam (dBm) |
 | `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration |
 | `run`, `probe_id` | int | the checks the roam started (section 3); empty if no check was ticked |
@@ -228,7 +230,8 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
 ## 6 · What the files cannot tell
 
 * **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link_stats`.
-  On Windows and Android they do not exist.
+  On Windows and Android they do not exist. Some Linux drivers never move `beacon_loss`; then only
+  retries mark a new association with the same AP, and the beacon losses are in `events`.
 * **`assoc` is what the program saw.** An association that begins and ends between two samples,
   without an event, is not counted; on Windows and Android a re-association with the same AP that no
   event reports is not either (Linux shows it in the falling counters). Very rarely an association
@@ -244,6 +247,6 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
 
 | version | change |
 |---|---|
-| **0.8.13** | **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
+| **0.8.13** | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
 | 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps are in the README table: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard |

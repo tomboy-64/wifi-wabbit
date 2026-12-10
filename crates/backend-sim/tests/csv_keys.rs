@@ -167,3 +167,49 @@ fn the_run_is_empty_in_roaming_when_no_check_was_ticked() {
     assert!(read_table(&dir, "active_dns").1.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_start_and_the_stop_of_a_recording_say_where_the_files_are_and_from_when_to_when() {
+    let (mon, dir) = spawn("span");
+    mon.settings.lock().unwrap().recording = true;
+    let started = wait_for(Duration::from_secs(5), || {
+        let st = mon.state.lock().unwrap();
+        let span = st.recording_span.clone()?;
+        st.log
+            .iter()
+            .any(|l| l.text == format!("Recording started, files in {}", dir.display()))
+            .then_some(span)
+    })
+    .expect("no start line / span");
+    assert_eq!(started.dir, dir);
+    assert_eq!(started.to, None);
+    assert!(
+        started.timeframe().starts_with("since "),
+        "{}",
+        started.timeframe()
+    );
+
+    mon.settings.lock().unwrap().recording = false;
+    let stopped = wait_for(Duration::from_secs(5), || {
+        let st = mon.state.lock().unwrap();
+        st.recording_span.clone().filter(|s| s.to.is_some())
+    })
+    .expect("no end of the recording");
+    assert_eq!(stopped.from, started.from);
+    assert!(stopped.to.unwrap() >= stopped.from);
+    let line = format!(
+        "Recording stopped, files in {}, {}",
+        dir.display(),
+        stopped.timeframe()
+    );
+    assert!(stopped.timeframe().starts_with("from "), "{line}");
+    let log: Vec<String> = mon
+        .state
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .map(|l| l.text.clone())
+        .collect();
+    assert!(log.contains(&line), "{line}\n{log:?}");
+}

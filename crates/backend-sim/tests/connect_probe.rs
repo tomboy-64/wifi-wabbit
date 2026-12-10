@@ -112,7 +112,7 @@ fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
             .iter()
             .find(|p| {
                 p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("active_probes_"))
+                    .is_some_and(|n| n.to_string_lossy().ends_with("_active_probes.csv"))
             })
             .cloned()
     })

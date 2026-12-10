@@ -43,7 +43,7 @@ fn parse(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-/// All rows of all files `<table>_*.csv` in `dir` (oldest file first), each by column name.
+/// All rows of all files `*_<table>.csv` in `dir` (oldest file first), each by column name.
 /// Returns the header of the first file as well. Only complete lines are read, so a file that
 /// is being written to can be read at any time. Every row must have as many fields as its header.
 pub fn read_table(dir: &Path, table: &str) -> (Vec<String>, Vec<Row>) {
@@ -52,7 +52,7 @@ pub fn read_table(dir: &Path, table: &str) -> (Vec<String>, Vec<Row>) {
         .unwrap_or_default();
     files.retain(|p| {
         p.file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{table}_")))
+            .is_some_and(|n| n.to_string_lossy().ends_with(&format!("_{table}.csv")))
     });
     files.sort();
     let (mut first_header, mut out) = (Vec::new(), Vec::new());
