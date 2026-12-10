@@ -1,5 +1,8 @@
 name: CI
 
+# Title of every run in the Actions list (the workflow is started by a tag only, so the tag is the version).
+run-name: Release ${{ github.ref_name }}
+
 # Runs only when a release tag vA.B.C is pushed (v0.8.8 - not a branch, a pull request, a manual start or v0.8.8-rc1).
 # All stages one after the other; the release is made only when every job before it is green.
 #

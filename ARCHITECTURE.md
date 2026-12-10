@@ -724,7 +724,7 @@ cargo install cargo-apk2
 
 ### 6.2 Continuous integration (GitHub Actions)
 
-`.github/workflows/ci.yml` starts **only when a release tag `vA.B.C` is pushed** (`v0.8.8`; not for a branch push, a pull request, a manual start or a tag such as `v0.8.8-rc1`). It then runs everything, stage by stage, and makes the release when every job is green. Ordinary pushes are checked locally by the pre-push hook (6.5), not by CI. **`sanity` is not split any further:** nothing in it compiles – toolchain install, a shell script, `cargo fmt`, `cargo update --locked`, shellcheck, `desktop-file-validate`, actionlint take well under a minute together. The checks that do need a compiler (Clippy, tests, the library check of the packages) would have to build all dependencies first; they stay in the big jobs.
+`.github/workflows/ci.yml` starts **only when a release tag `vA.B.C` is pushed** (`v0.8.8`; not for a branch push, a pull request, a manual start or a tag such as `v0.8.8-rc1`). It then runs everything, stage by stage, and makes the release when every job is green. Ordinary pushes are checked locally by the pre-push hook (6.5), not by CI. Every run is titled `Release vA.B.C` (`run-name` in the workflow; without it the Actions list shows only the workflow name `CI`). **`sanity` is not split any further:** nothing in it compiles – toolchain install, a shell script, `cargo fmt`, `cargo update --locked`, shellcheck, `desktop-file-validate`, actionlint take well under a minute together. The checks that do need a compiler (Clippy, tests, the library check of the packages) would have to build all dependencies first; they stay in the big jobs.
 
 ```
 stage 1     stage 2 (parallel)   stage 3 (parallel, after ALL of 2)   stage 4 (parallel, after ALL of 3)   stage 5
