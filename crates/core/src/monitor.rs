@@ -418,7 +418,7 @@ struct LinkCtx {
     bssid: Option<Bssid>,
 }
 
-/// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (README G1, `docs/CSV.md`).
+/// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (ARCHITECTURE.md G1, `docs/CSV.md`).
 fn lead(ts: TimestampMs, session: TimestampMs, c: &LinkCtx) -> Vec<String> {
     vec![
         ts_cell(ts),

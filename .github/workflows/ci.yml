@@ -46,7 +46,7 @@ jobs:
         with:
           components: rustfmt
 
-      - name: Version vs. tag/READMEs/crates/packaging files, tag order, script hygiene, stray key files
+      - name: Version vs. tag/docs/crates/packaging files, tag order, script hygiene, stray key files
         id: sanity
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -163,7 +163,7 @@ jobs:
         run: |
           name="wifi-wabbit-${VERSION}-linux-x86_64"
           mkdir -p "dist/$name"
-          cp target/release/wifi-wabbit README.md README-de.md "dist/$name/"
+          cp target/release/wifi-wabbit README.md CHANGELOG.md docs/CSV.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/${name:?}"
           ls -l dist
@@ -203,7 +203,7 @@ jobs:
         run: |
           $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
-          Copy-Item target/release/wifi-wabbit.exe, README.md, README-de.md "dist/$name"
+          Copy-Item target/release/wifi-wabbit.exe, README.md, docs/CSV.md "dist/$name"
           # The zip is the portable variant: this marker keeps the logs next to the program
           # (the installed program writes to %LOCALAPPDATA%\wifi-wabbit\logs instead).
           Set-Content -Path "dist/$name/portable.txt" -Value "Marker file: wifi-wabbit keeps its logs in .\wifi-wabbit-logs next to wifi-wabbit.exe while this file exists. Delete it to log to %LOCALAPPDATA%\wifi-wabbit\logs."
@@ -338,7 +338,7 @@ jobs:
       - name: Look inside
         run: |
           7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
-          for f in wifi-wabbit.exe wifi-wabbit.ico README.md README-de.md; do
+          for f in wifi-wabbit.exe wifi-wabbit.ico README.md CSV.md; do
             grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
           done
           if grep -q 'portable.txt' listing.txt; then echo "portable.txt must not be installed"; exit 1; fi

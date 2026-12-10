@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use crate::models::TimestampMs;
 
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// 90 days. (24 months would be ≈ 20 GB at 500 ms recording, see README G2.)
+/// 90 days. (24 months would be ≈ 20 GB at 500 ms recording, see ARCHITECTURE.md G2.)
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(90 * 24 * 3600);
 /// Total cap for all CSV files in the log directory.
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;

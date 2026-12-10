@@ -10,7 +10,7 @@ members = [
     "apps/desktop",
     "apps/android",
 ]
-# apps/android can only be built with an NDK target (see README).
+# apps/android can only be built with an NDK target (see ARCHITECTURE.md).
 default-members = [
     "crates/core",
     "crates/backend-sim",

@@ -57,11 +57,11 @@ done < <(cd "$icons" && find hicolor -type f | sort)
 doc=$root/usr/share/doc/wifi-wabbit
 install -d -m 755 "$doc"
 install -m 644 packaging/debian/copyright "$doc/copyright"
-for f in README.md README-de.md; do gzip -9n -c "$f" > "$doc/$f.gz"; done
-# a package of its own (not Debian-native) carries changelog.Debian.gz; the program's own history is in the README
+for f in README.md CHANGELOG.md docs/CSV.md; do gzip -9n -c "$f" > "$doc/$(basename "$f").gz"; done
+# a package of its own (not Debian-native) carries changelog.Debian.gz; the program's own history is in CHANGELOG.md
 {
   printf 'wifi-wabbit (%s-%s) unstable; urgency=medium\n\n' "$version" "$revision"
-  printf '  * Release %s. The change history of the program is in the table at the end of README.md.\n\n' "$version"
+  printf '  * Release %s. The change history of the program is in CHANGELOG.md.\n\n' "$version"
   printf ' -- %s  %s\n' "$maintainer" "$(date -R -u -d "@$epoch")"
 } | gzip -9n > "$doc/changelog.Debian.gz"
 chmod 644 "$doc"/*

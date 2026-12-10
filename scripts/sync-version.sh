@@ -7,7 +7,7 @@
 #   Cargo.toml               [workspace.package] version - the one source
 #   Cargo.lock               the own crates (cargo update --workspace; offline if possible)
 #   packaging/arch/PKGBUILD  pkgver (pkgrel back to 1 on a new version) and depends (from packaging/runtime-libs.tsv)
-# It does NOT touch the READMEs: the status heading and the changelog row are written by hand
+# It does NOT touch ARCHITECTURE.md / CHANGELOG.md: the status heading and the changelog row are written by hand
 # (scripts/sanity.sh and the pre-push check insist on them).
 set -euo pipefail
 cd "$(dirname "$0")/.."

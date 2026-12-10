@@ -9,7 +9,7 @@
 #   2. the subject of HEAD may start with a new version, "vX.Y.Z ..." (the commit style of this repository)
 #      - lower than Cargo.toml: abort (typo?)
 #      - higher: becomes the version of everything below
-#   3. README.md and README-de.md must have the status heading and the changelog row for that version.
+#   3. ARCHITECTURE.md must have the status heading and CHANGELOG.md the changelog row for that version.
 #      Written by hand, so a miss aborts the push - before anything is touched.
 #   4. scripts/sync-version.sh: Cargo.toml, Cargo.lock, packaging/arch/PKGBUILD (pkgver, pkgrel, depends)
 #   5. scripts/sanity.sh (what CI runs first; for a pushed tag vX.Y.Z at HEAD it also demands tag == version),
@@ -73,16 +73,14 @@ if [[ $subject =~ ^v([0-9]+\.[0-9]+\.[0-9]+)([[:space:]:]|$) ]]; then
 fi
 ver=${msgver:-$cur}
 
-# ---- 3. READMEs
+# ---- 3. docs
 missing=()
 esc=${ver//./\\.}
-grep -q "^## 0\. Status (version $esc)" README.md    || missing+=("README.md: heading '## 0. Status (version $ver)'")
-grep -q "^## 0\. Status (Version $esc)" README-de.md || missing+=("README-de.md: heading '## 0. Status (Version $ver)'")
-grep -q "^| $esc |" README.md                        || missing+=("README.md: changelog row '| $ver | ...' (newest row first)")
-grep -q "^| $esc |" README-de.md                     || missing+=("README-de.md: changelog row '| $ver | ...' (newest row first)")
+grep -q "^## 0\. Status (version $esc)" ARCHITECTURE.md || missing+=("ARCHITECTURE.md: heading '## 0. Status (version $ver)'")
+grep -q "^| $esc |" CHANGELOG.md                        || missing+=("CHANGELOG.md: changelog row '| $ver | ...' (newest row first)")
 if (( ${#missing[@]} )); then
   list=$(printf '  - %s\n' "${missing[@]}")
-  die "the READMEs lack the entry for version $ver (the CI check \"sanity\" would fail):"$'\n'"$list"
+  die "the docs lack the entry for version $ver (the CI check \"sanity\" would fail):"$'\n'"$list"
 fi
 
 # ---- 4. repairs
@@ -114,7 +112,7 @@ fi
 
 # ---- 6. result
 if [[ -z $fixed ]]; then
-  say "ok - version $ver, packaging, Cargo.lock and READMEs consistent"
+  say "ok - version $ver, packaging, Cargo.lock and docs consistent"
   exit 0
 fi
 files=$(printf '%s' "$fixed" | awk '{print $2}' | tr '\n' ' ')

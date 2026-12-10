@@ -1,16 +1,89 @@
 # CSV reference
 
-Version 0.8.13 · German: [CSV-de.md](CSV-de.md) · Requirement: README G1 / G2
+Version 0.8.13 · German: [CSV-de.md](CSV-de.md)
 
 wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell
 is empty, and how the tables are joined.
 
+## Start here – for a person or an LLM analysing a recording
+
+This page is meant to be handed over **together with the CSV files of one recording** and to be
+sufficient on its own. Read this section first, then look up columns in sections 1–6.
+
+**What the program is.** wifi-wabbit watches the Wi-Fi link of one adapter (Linux, Windows or
+Android), notes disconnects and roams, and – separately and only when it is switched on – runs an
+*active* online check (HTTP and DNS) to see whether the network works after a change. The *passive*
+tables (`connection`, `link_stats`, `roaming`, `events`, `anomalies`) only read what the system
+already knows; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
+generated traffic.
+
+**Ground rules**
+
+* A recording is the set of files that were created between **Record** and **Stop**. Their names
+  begin with the local time (`20261210_115204_001_connection.csv`); `001`… counts the files of that
+  recording. Several recordings in one folder are separate – do not mix them.
+* **A table without a file had no rows.** No `roaming` file means no roam was seen, no `anomalies`
+  file means nothing was flagged, no `active_*` file means no check ended in the recording.
+* `ts_ms` is **UTC** (milliseconds since 1970). File names and the log are **local time**. Ask the
+  person for their time zone and convert before relating the data to what they say they did.
+* **Empty cell = not measurable**, never `0`. A platform that cannot give a value leaves the column
+  empty throughout (Windows has no `retries`, Android has no error counters).
+* `session` is the program start; `assoc` counts the associations of a session. Rows of different
+  `session` are never comparable by `assoc`, `run`, `probe_id` or `check_id`.
+* Counters in `link_stats` are **cumulative**. Difference them within one `(session, assoc)`; on
+  Linux `retries` and `beacon_loss` restart at 0 with every association.
+* `rx_mbps` / `tx_mbps` are the negotiated link rate, **not** throughput. `rssi_dbm` is the last
+  value the driver reported and can be stale in the moments a link is breaking up.
+
+**A way through a recording**
+
+1. Count the sessions and, per session, list the associations: the first and last `ts_ms`, `ssid`,
+   `bssid`, `channel` / `freq_mhz` (from `connection`), and the duration. An `assoc` that is empty
+   means *not associated*.
+2. Take every `disconnect` and `roam` in `events` and every row of `roaming`. A `roam` that follows
+   a `disconnect` within a few seconds is a **reconnect** (often to the sibling radio of the same
+   access point), not a handover; its `duration_ms` and `inferred_ft` are empty then.
+3. For each of them look at `link_stats` in the 10–20 s before: did `rx_bytes` stop growing, did
+   `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move
+   (from `connection`) – the columns `retries_before`, `beacon_loss_before`, `rssi_before` and the
+   `finding` in `roaming` are the program's own summary of the same.
+4. Look at the checks that follow in the same `run` (`roaming.run`, or by time): did `active_probes`
+   say `ok`, how long did `duration_ms` take, did `active_dns` answer from every `server`.
+5. Say what the data supports and what it does not; section 6 lists what the files cannot tell.
+
+**What a link loss looks like in the data** (seen on a real Linux recording with an Intel-class
+driver; other drivers may differ):
+
+* `rx_bytes` stops growing, `retries` rises quickly;
+* a series of `beacon_loss` events about 100 ms apart (the `beacon_loss` *counter* may stay at 0 –
+  some drivers never move it);
+* an `events` row `disconnect` with a reason such as `802.11 #4 (inactivity)`, which usually means
+  the station gave up on an access point that had gone silent;
+* one to two seconds later a `roam` / `connect` with a **new** `assoc`, possibly to another BSSID of
+  the same SSID (here: 5 GHz ↔ 2.4 GHz of the same device);
+* **`rssi_dbm` can stay strong throughout** (−40 … −50 dBm). A strong signal before a loss points
+  away from "too far from the access point" and towards interference, the access point or a driver
+  / power-save problem – but one recording cannot decide which.
+
+**Pitfalls**
+
+* `active_probes.dns_ms` is what the HTTP check's own name lookup took through the system resolver;
+  `active_dns` measures the DNS servers one by one. A slow or timing-out resolver shows in both and
+  is **not** a Wi-Fi fault – compare with the cached time and with the same check on the other band
+  or access point.
+* The `ts_ms` of an active row is the **start** of the check; the row is written when it ends, so
+  active tables are not sorted by `ts_ms`.
+* Whether a difference is a *roaming* problem needs a comparison: the same check without a roam, or
+  before and after.
+* Quote the `ts_ms` (and the local time) of the rows a statement rests on, and count and sum with
+  code, not by eye – the sample tables have two rows per second.
+
 ## 1 · Files
 
 | | |
 |---|---|
-| **Folder** | see README G1 (`WIFI_WABBIT_LOG_DIR` overrides it). The log at the bottom says where the files go when recording starts and, when it stops, where they are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
+| **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android the app's private folder. The log at the bottom says where the files go when recording starts and, when it stops, where they are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
 | **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_connection.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
 | **Encoding** | UTF-8, **no BOM**, lines end with LF |
 | **Header** | the first line of **every** file; always read columns by **name**, never by position |
@@ -19,7 +92,7 @@ is empty, and how the tables are joined.
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
 | **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; open files are kept. **Both are applied when recording starts**, not continuously during a long recording |
 | **Size** | about 35–40 MB per day at the default 500 ms (the two sample tables make up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 55–60 days of uninterrupted recording |
-| **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on – check before sharing one |
+| **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
 **Empty cell = not measurable** (the platform does not provide the value, or there was none). It never
 stands for `0`. A `0` is a measured zero.
@@ -249,4 +322,4 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
 |---|---|
 | **0.8.13** | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
-| 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps are in the README table: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard |
+| 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard (the full version history is in `CHANGELOG.md`) |

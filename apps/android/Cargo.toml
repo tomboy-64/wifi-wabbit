@@ -18,7 +18,7 @@ wifi-wabbit-ui.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
-# Metadata for `cargo apk2` (scripts/build-apk.sh; format of cargo-apk2, which differs from rust-mobile/cargo-apk). For permissions see README, section H3.
+# Metadata for `cargo apk2` (scripts/build-apk.sh; format of cargo-apk2, which differs from rust-mobile/cargo-apk). For permissions see ARCHITECTURE.md, section H3.
 [package.metadata.android]
 package = "wifiwabbit.app"
 apk_name = "wifi-wabbit"

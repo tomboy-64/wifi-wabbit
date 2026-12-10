@@ -1,6 +1,6 @@
 ; wifi-wabbit – Windows installer (NSIS 3). Also builds on Linux:
 ;
-;   makensis -DVERSION=0.7.0 -DSTAGE=<folder with wifi-wabbit.exe, README.md, README-de.md> \
+;   makensis -DVERSION=0.7.0 -DSTAGE=<folder with wifi-wabbit.exe, README.md, CSV.md> \
 ;            [-DOUTFILE=<setup.exe>] [-DICON=<wifi-wabbit.ico>] installer/wifi-wabbit.nsi
 ;
 ; The icon (default: assets/icon/generated/windows/wifi-wabbit.ico; relative paths are relative to this file, because
@@ -24,7 +24,7 @@ Unicode true
   !error "Pass the version: makensis -DVERSION=x.y.z -DSTAGE=<folder> installer/wifi-wabbit.nsi"
 !endif
 !ifndef STAGE
-  !error "Pass the folder with the files: -DSTAGE=<folder with wifi-wabbit.exe, README.md, README-de.md>"
+  !error "Pass the folder with the files: -DSTAGE=<folder with wifi-wabbit.exe, README.md, CSV.md>"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "wifi-wabbit-${VERSION}-windows-x86_64-setup.exe"
@@ -92,8 +92,8 @@ LangString TXT_MAIN ${LANG_ENGLISH} "wifi-wabbit"
 LangString TXT_MAIN ${LANG_GERMAN} "wifi-wabbit"
 LangString TXT_DESKTOP ${LANG_ENGLISH} "Desktop shortcut"
 LangString TXT_DESKTOP ${LANG_GERMAN} "Desktop-Verknüpfung"
-LangString DESC_MAIN ${LANG_ENGLISH} "The program, the README files, the Start menu entry and the uninstaller."
-LangString DESC_MAIN ${LANG_GERMAN} "Das Programm, die README-Dateien, der Startmenü-Eintrag und das Deinstallationsprogramm."
+LangString DESC_MAIN ${LANG_ENGLISH} "The program, the README and the CSV reference, the Start menu entry and the uninstaller."
+LangString DESC_MAIN ${LANG_GERMAN} "Das Programm, die README und die CSV-Referenz, der Startmenü-Eintrag und das Deinstallationsprogramm."
 LangString DESC_DESKTOP ${LANG_ENGLISH} "Adds a shortcut to the desktop."
 LangString DESC_DESKTOP ${LANG_GERMAN} "Legt eine Verknüpfung auf dem Desktop an."
 LangString TXT_RUN ${LANG_ENGLISH} "Start wifi-wabbit"
@@ -109,7 +109,7 @@ Section "$(TXT_MAIN)" SecMain
   SetOutPath "$INSTDIR"
   File "${STAGE}\wifi-wabbit.exe"
   File "${STAGE}\README.md"
-  File "${STAGE}\README-de.md"
+  File "${STAGE}\CSV.md"
   File "${ICON}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -169,7 +169,7 @@ FunctionEnd
 Section "Uninstall"
   Delete "$INSTDIR\wifi-wabbit.exe"
   Delete "$INSTDIR\README.md"
-  Delete "$INSTDIR\README-de.md"
+  Delete "$INSTDIR\CSV.md"
   Delete "$INSTDIR\wifi-wabbit.ico"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

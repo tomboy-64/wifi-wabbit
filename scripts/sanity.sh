@@ -8,7 +8,7 @@
 # Where the version lives (single source: [workspace.package] in Cargo.toml):
 #   - every crate inherits it                      checked here
 #   - Cargo.lock (own crates)                      CI step "cargo update --workspace --locked"
-#   - README.md / README-de.md heading + changelog checked here
+#   - ARCHITECTURE.md heading + CHANGELOG.md row    checked here
 #   - Android versionName/versionCode              derived by cargo-apk2 (checked on the APK itself in CI)
 #   - Windows installer                            receives it from the build (/DVERSION), no second copy
 #   - .deb                                         receives it from the build, no second copy
@@ -32,13 +32,10 @@ for f in crates/*/Cargo.toml apps/*/Cargo.toml; do
   grep -q '^version\.workspace[[:space:]]*=[[:space:]]*true' "$f" || err "$f: needs 'version.workspace = true'"
 done
 
-# both READMEs name the current version (status heading + changelog row)
+# the docs name the current version: status heading in ARCHITECTURE.md, row in CHANGELOG.md
 starts_with() { awk -v p="$2" 'index($0, p) == 1 { f = 1 } END { exit !f }' "$1"; }
-starts_with README.md    "## 0. Status (version $version)" || err "README.md: heading '## 0. Status (version $version)' is missing"
-starts_with README-de.md "## 0. Status (Version $version)" || err "README-de.md: heading '## 0. Status (Version $version)' is missing"
-for f in README.md README-de.md; do
-  starts_with "$f" "| $version |" || err "$f: no changelog row for $version"
-done
+starts_with ARCHITECTURE.md "## 0. Status (version $version)" || err "ARCHITECTURE.md: heading '## 0. Status (version $version)' is missing"
+starts_with CHANGELOG.md    "| $version |"                     || err "CHANGELOG.md: no changelog row for $version"
 
 # tag build: v<version> must match
 if [[ -n $tag && $tag != "v$version" ]]; then

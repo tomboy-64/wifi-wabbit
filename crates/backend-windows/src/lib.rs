@@ -4,7 +4,7 @@
 //! BSS list block, notification payloads, the adapter lists, proxy settings, TCP counters – is
 //! plain Rust over the declarations in `windows-sys` and is unit-tested on every host. The calls themselves are type-checked against the real Windows definitions
 //! (`cargo check --target x86_64-pc-windows-gnu`), but **have not been run on a Windows machine
-//! yet** – see the README for the list of things to verify there.
+//! yet** – see ARCHITECTURE.md for the list of things to verify there.
 
 pub mod bss;
 pub mod netinfo;

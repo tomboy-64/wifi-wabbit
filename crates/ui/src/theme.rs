@@ -1,7 +1,7 @@
-//! Shared look. Color separates the two axes (README H1):
+//! Shared look. Color separates the two axes (ARCHITECTURE.md H1):
 //! **blue = passive** (observes only), **orange = active** (generates traffic).
 //!
-//! Readability rules (README H1 "Responsive layout"):
+//! Readability rules (ARCHITECTURE.md H1 "Responsive layout"):
 //! * No text below [`SMALL`] points. egui's own `Small` style is 9 pt, which is
 //!   why [`apply`] replaces the whole type scale; `.small()` is therefore safe to use.
 //! * Content adapts to the width of the *card* it sits in (see [`kv_table`]),

@@ -5,9 +5,9 @@
 //! returns – scan results and their information elements, `WifiInfo`, link properties, the event
 //! decoder – is plain Rust and unit-tested on every host. The calls themselves are type-checked
 //! against the JNI API (`cargo check --target aarch64-linux-android`), but **have not been run on
-//! a phone yet** – see the README for the list of things to check there.
+//! a phone yet** – see ARCHITECTURE.md for the list of things to check there.
 //!
-//! Design limits (see README): no Java code, therefore no push callbacks – events are derived from
+//! Design limits (see ARCHITECTURE.md): no Java code, therefore no push callbacks – events are derived from
 //! polling; no per-interface counters, TCP statistics or DNS timing exist for apps.
 
 pub mod events;
