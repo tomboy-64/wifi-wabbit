@@ -318,12 +318,28 @@ impl ReasonCode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeOutcome {
-    Ok { rtt_ms: u32 },
-    DnsError { duration_ms: u32 },
-    TcpRefused { duration_ms: u32 },
-    TlsError { duration_ms: u32, detail: String },
-    Timeout { after_ms: u32 },
-    HttpError { status: u16, rtt_ms: u32 },
+    /// `status` is the HTTP status that counted as reachable (2xx/3xx, `204` for `generate_204`).
+    Ok {
+        rtt_ms: u32,
+        status: u16,
+    },
+    DnsError {
+        duration_ms: u32,
+    },
+    TcpRefused {
+        duration_ms: u32,
+    },
+    TlsError {
+        duration_ms: u32,
+        detail: String,
+    },
+    Timeout {
+        after_ms: u32,
+    },
+    HttpError {
+        status: u16,
+        rtt_ms: u32,
+    },
 }
 
 impl ProbeOutcome {
@@ -332,7 +348,7 @@ impl ProbeOutcome {
     }
     pub fn label(&self) -> String {
         match self {
-            ProbeOutcome::Ok { rtt_ms } => format!("OK · {rtt_ms} ms"),
+            ProbeOutcome::Ok { rtt_ms, .. } => format!("OK · {rtt_ms} ms"),
             ProbeOutcome::DnsError { duration_ms } => format!("DNS error after {duration_ms} ms"),
             ProbeOutcome::TcpRefused { duration_ms } => {
                 format!("TCP refused after {duration_ms} ms")
@@ -345,6 +361,28 @@ impl ProbeOutcome {
             }
             ProbeOutcome::Timeout { after_ms } => format!("Timeout after {after_ms} ms"),
             ProbeOutcome::HttpError { status, rtt_ms } => format!("HTTP {status} · {rtt_ms} ms"),
+        }
+    }
+    /// Milliseconds from the start of the check until its result – whatever the result was
+    /// (answer, error or timeout). For the CSV column `duration_ms`.
+    pub fn duration_ms(&self) -> u32 {
+        match self {
+            ProbeOutcome::Ok { rtt_ms, .. } | ProbeOutcome::HttpError { rtt_ms, .. } => *rtt_ms,
+            ProbeOutcome::DnsError { duration_ms }
+            | ProbeOutcome::TcpRefused { duration_ms }
+            | ProbeOutcome::TlsError { duration_ms, .. } => *duration_ms,
+            ProbeOutcome::Timeout { after_ms } => *after_ms,
+        }
+    }
+    /// The HTTP status of the answer, if a valid status line arrived (`None` for network
+    /// errors, an unreadable answer – the check reports `0` then – and an invalid URL).
+    /// For the CSV column `status`.
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            ProbeOutcome::Ok { status, .. } | ProbeOutcome::HttpError { status, .. } => {
+                Some(*status).filter(|s| *s != 0)
+            }
+            _ => None,
         }
     }
     /// Short code for the CSV column.

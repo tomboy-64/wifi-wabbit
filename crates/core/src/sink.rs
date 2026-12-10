@@ -1,8 +1,10 @@
 //! CSV persistence with rotation (size) and retention (age).
 //!
 //! * Each table has its own schema and its own files.
-//! * Active checks end up **only** in `active_probes_*.csv`; `roaming_*.csv`
-//!   refers to them via `probe_id`.
+//! * Active checks end up **only** in `active_probes_*.csv` / `active_dns_*.csv`;
+//!   `roaming_*.csv` refers to them via `session` + `run` (and `probe_id`).
+//! * `session` (program start) + `run` identify one online check across all files; ids restart
+//!   at 1 with every start, so they are only unique together with `session`.
 //! * Values that are not measurable are written as an **empty cell**, never as `0`.
 
 use std::collections::HashMap;
@@ -204,16 +206,21 @@ pub const H_CONNECTION: &str =
     "ts_ms,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
 pub const H_LINK_STATS: &str =
     "ts_ms,rx_bytes,tx_bytes,rx_errors,tx_errors,rx_dropped,tx_dropped,retries,beacon_loss";
+/// `session`, `run`, `probe_id`: the check(s) started because of this roam (empty = none ticked).
 pub const H_ROAMING: &str = "ts_ms,from_bssid,to_bssid,reason_domain,reason_value,duration_ms,\
-retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,probe_id,finding";
+retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,session,run,probe_id,\
+finding";
 pub const H_EVENTS: &str = "ts_ms,kind,detail";
 pub const H_ANOMALIES: &str = "ts_ms,metric,value,baseline,text";
-/// One row per HTTP check; `dns_ms` = name resolution time of the check itself (empty = not
-/// measured, e.g. the lookup failed) – the measurement of the HTTP check, not the DNS check.
-pub const H_ACTIVE_PROBES: &str = "probe_id,ts_ms,url,outcome,detail,dns_ms";
+/// One row per HTTP check. `ts_ms` = start of the check, the row is written when it ends.
+/// `duration_ms` = start until result, whatever the result; `status` = HTTP status (empty without
+/// a valid answer); `dns_ms` = name resolution time of the check itself (empty = not measured,
+/// e.g. the lookup failed) – the measurement of the HTTP check, not of the DNS check.
+pub const H_ACTIVE_PROBES: &str =
+    "session,run,probe_id,ts_ms,url,outcome,detail,duration_ms,status,dns_ms";
 /// One row per DNS server of one check (`dns_probe`); times in ms, empty = not measurable.
-pub const H_ACTIVE_DNS: &str = "check_id,ts_ms,bssid,trigger,domain,server,cached_ms,cached_result,\
-uncached_ms,uncached_result,note";
+pub const H_ACTIVE_DNS: &str = "session,run,check_id,ts_ms,bssid,trigger,domain,server,cached_ms,\
+cached_result,uncached_ms,uncached_result,note";
 
 pub fn ts_cell(ts: TimestampMs) -> String {
     ts.to_string()

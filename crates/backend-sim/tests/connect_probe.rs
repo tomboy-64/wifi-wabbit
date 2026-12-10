@@ -1,11 +1,14 @@
 //! The automatic online check must also run for the first connection (program start), not only after a roam.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::monitor::{Monitor, ProbeState, ProbeTrigger};
 use wifi_wabbit_core::sink::H_ACTIVE_PROBES;
+
+mod common;
+use common::{read_table, wait_for};
 
 fn spawn() -> Monitor {
     let dir = std::env::temp_dir().join(format!(
@@ -18,17 +21,6 @@ fn spawn() -> Monitor {
         dir,
         Arc::new(|| {}),
     )
-}
-
-fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    let t0 = Instant::now();
-    while t0.elapsed() < timeout {
-        if let Some(v) = f() {
-            return Some(v);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    None
 }
 
 #[test]
@@ -127,15 +119,27 @@ fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
     .expect("no active_probes CSV");
     mon.settings.lock().unwrap().recording = false; // flush and close
     std::thread::sleep(Duration::from_millis(700));
-    let text = std::fs::read_to_string(&csv).unwrap();
-    let mut lines = text.lines();
-    assert_eq!(lines.next(), Some(H_ACTIVE_PROBES));
-    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+    assert_eq!(
+        std::fs::read_to_string(&csv).unwrap().lines().next(),
+        Some(H_ACTIVE_PROBES)
+    );
+    let (header, rows) = read_table(&dir, "active_probes");
+    assert_eq!(header.join(","), H_ACTIVE_PROBES);
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].len(), 6, "{:?}", rows[0]);
-    // an answered check carries the resolution time it measured itself
-    if rows[0][3] == "ok" {
-        assert!(rows[0][5].parse::<u32>().is_ok(), "{:?}", rows[0]);
+    let r = &rows[0];
+    // the key of the check: this start, the run, the HTTP check's own number
+    assert!(r["session"].parse::<i64>().unwrap() > 1_000_000_000_000);
+    assert!(r["run"].parse::<u64>().is_ok() && r["probe_id"].parse::<u64>().is_ok());
+    // every outcome knows how long it took; the status exists only with a valid answer
+    assert!(r["duration_ms"].parse::<u32>().is_ok(), "{r:?}");
+    match r["outcome"].as_str() {
+        "ok" => {
+            assert_eq!(r["status"], "204", "{r:?}"); // the simulated check hits generate_204
+            // an answered check carries the resolution time it measured itself
+            assert!(r["dns_ms"].parse::<u32>().is_ok(), "{r:?}");
+        }
+        "http_error" => assert_eq!(r["status"], "503", "{r:?}"),
+        _ => assert_eq!(r["status"], "", "{r:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

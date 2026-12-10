@@ -1136,7 +1136,10 @@ mod tests {
                 url: "http://example.org/".into(),
                 bssid,
                 trigger: ProbeTrigger::Manual,
-                state: ProbeState::Done(ProbeOutcome::Ok { rtt_ms: 20 }),
+                state: ProbeState::Done(ProbeOutcome::Ok {
+                    rtt_ms: 20,
+                    status: 204,
+                }),
             });
             st.dns_checks.push_back(DnsCheckRecord {
                 id: run,

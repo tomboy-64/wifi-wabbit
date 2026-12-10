@@ -160,6 +160,28 @@ impl ServerCheck {
             _ => None,
         }
     }
+
+    /// For the CSV column `note`: [`note`](Self::note) plus the reason of every query that could
+    /// not even be sent – its `error` code alone says nothing about what went wrong.
+    pub fn csv_note(&self) -> String {
+        let mut parts: Vec<String> = self.note().map(String::from).into_iter().collect();
+        let one_line = |e: &str| e.replace(['\r', '\n'], " ");
+        match (&self.cached, &self.uncached) {
+            // A local failure ends the check after one query and is reported for both.
+            (DnsReply::Failed(c), DnsReply::Failed(u)) if c == u => {
+                parts.push(format!("queries failed: {}", one_line(u)));
+            }
+            (cached, uncached) => {
+                if let DnsReply::Failed(e) = cached {
+                    parts.push(format!("cached query failed: {}", one_line(e)));
+                }
+                if let DnsReply::Failed(e) = uncached {
+                    parts.push(format!("uncached query failed: {}", one_line(e)));
+                }
+            }
+        }
+        parts.join("; ")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -653,6 +675,40 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(c.uncached, DnsReply::Failed("no route".into()));
         assert_eq!(c.cached.code(), "error");
+        // the CSV keeps the reason that the `error` code leaves out
+        assert_eq!(c.csv_note(), "queries failed: no route");
+    }
+
+    #[test]
+    fn the_csv_note_carries_what_went_wrong() {
+        let ans = |rcode, answers| DnsReply::Answer {
+            rtt_ms: 5.0,
+            rcode,
+            answers,
+        };
+        let s = |cached, uncached| ServerCheck {
+            server: "10.0.0.1".parse().unwrap(),
+            cached,
+            uncached,
+        };
+        // nothing to say: empty cell
+        assert_eq!(
+            s(ans(Rcode::NoError, 1), ans(Rcode::NxDomain, 0)).csv_note(),
+            ""
+        );
+        // the existing doubt stays, a timeout has no text of its own
+        assert!(
+            s(ans(Rcode::NoError, 1), ans(Rcode::NoError, 1))
+                .csv_note()
+                .starts_with("answers a name that cannot exist")
+        );
+        assert_eq!(s(DnsReply::Timeout, DnsReply::Timeout).csv_note(), "");
+        // one query failed: say which; text is kept on one line
+        let c = s(
+            DnsReply::Failed("socket\nclosed".into()),
+            ans(Rcode::NxDomain, 0),
+        );
+        assert_eq!(c.csv_note(), "cached query failed: socket closed");
     }
 
     #[test]

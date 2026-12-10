@@ -260,7 +260,7 @@ pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
         (200..400).contains(&status)
     };
     if ok {
-        ProbeOutcome::Ok { rtt_ms }
+        ProbeOutcome::Ok { rtt_ms, status }
     } else {
         ProbeOutcome::HttpError { status, rtt_ms }
     }

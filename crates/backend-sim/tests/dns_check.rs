@@ -5,13 +5,16 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::monitor::{
     DnsCheckRecord, DnsCheckState, Monitor, ProbeState, ProbeTrigger, check_runs,
 };
 use wifi_wabbit_core::sink::H_ACTIVE_DNS;
+
+mod common;
+use common::{read_table, wait_for};
 
 fn spawn(tag: &str) -> (Monitor, PathBuf) {
     let dir = std::env::temp_dir().join(format!("wabbit-dns-{tag}-{}", std::process::id()));
@@ -22,17 +25,6 @@ fn spawn(tag: &str) -> (Monitor, PathBuf) {
         Arc::new(|| {}),
     );
     (mon, dir)
-}
-
-fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    let t0 = Instant::now();
-    while t0.elapsed() < timeout {
-        if let Some(v) = f() {
-            return Some(v);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    None
 }
 
 fn done(mon: &Monitor, trigger: ProbeTrigger) -> Option<DnsCheckRecord> {
@@ -100,12 +92,26 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
     mon.settings.lock().unwrap().recording = false; // flush and close
     std::thread::sleep(Duration::from_millis(700));
     let text = std::fs::read_to_string(&csv).unwrap();
-    let mut lines = text.lines();
-    assert_eq!(lines.next(), Some(H_ACTIVE_DNS));
-    let rows: Vec<&str> = lines.collect();
+    assert_eq!(text.lines().next(), Some(H_ACTIVE_DNS));
+    let (header, rows) = read_table(&dir, "active_dns");
+    assert_eq!(header.join(","), H_ACTIVE_DNS);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(rows.iter().all(|r| r.contains(",google.com,")), "{rows:?}");
-    assert!(rows[0].contains(",10.20.0.53,") && rows[1].contains(",10.20.0.54,"));
+    // one check: both servers share session, run, check id, start time, BSSID, trigger and domain
+    for k in [
+        "session", "run", "check_id", "ts_ms", "bssid", "trigger", "domain",
+    ] {
+        assert_eq!(rows[0][k], rows[1][k], "{k}: {rows:?}");
+    }
+    assert!(rows.iter().all(|r| r["domain"] == "google.com"), "{rows:?}");
+    assert_eq!(rows[0]["server"], "10.20.0.53");
+    assert_eq!(rows[1]["server"], "10.20.0.54");
+    // times in ms where there is an answer, the response code always
+    for r in &rows {
+        assert!(!r["cached_result"].is_empty() && !r["uncached_result"].is_empty());
+        if r["uncached_result"] == "NXDOMAIN" {
+            assert!(r["uncached_ms"].parse::<f32>().is_ok(), "{r:?}");
+        }
+    }
     // never in a passive table
     let files: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()

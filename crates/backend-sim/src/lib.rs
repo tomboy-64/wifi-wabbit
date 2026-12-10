@@ -600,6 +600,7 @@ impl ActiveProbe for SimBackend {
             },
             _ => ProbeOutcome::Ok {
                 rtt_ms: 14 + r as u32 / 2,
+                status: 204,
             },
         }
     }

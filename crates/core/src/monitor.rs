@@ -302,6 +302,7 @@ impl Monitor {
             log_dir,
             stop: stop.clone(),
             sink: Arc::new(Mutex::new(None)),
+            session: now_ms(),
             probe_seq: Arc::new(AtomicU64::new(1)),
             correlator: Correlator::new(CorrelatorConfig::default()),
             rx: None,
@@ -350,6 +351,28 @@ fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
 
 type SharedSink = Arc<Mutex<Option<CsvSink>>>;
 
+/// Appends one row to a table (nothing happens while recording is off). A failed write goes to
+/// `UiState::csv_error`, which the recording panel shows – for every table, the active ones too.
+/// The sink lock is released before the state lock is taken.
+fn append_row(
+    sink: &SharedSink,
+    state: &Mutex<UiState>,
+    table: &'static str,
+    header: &str,
+    fields: &[String],
+) {
+    let written = lock(sink).as_mut().map(|s| s.append(table, header, fields));
+    if let Some(Err(e)) = written {
+        lock(state).csv_error = Some(format!("{table}: {e}"));
+    }
+}
+
+/// What [`Worker::start_checks`] started: the run and, if the HTTP check was one of them, its id.
+struct StartedRun {
+    run: u64,
+    http: Option<u64>,
+}
+
 struct Worker {
     src: Sources,
     settings: Arc<Mutex<Settings>>,
@@ -358,6 +381,9 @@ struct Worker {
     log_dir: PathBuf,
     stop: Arc<AtomicBool>,
     sink: SharedSink,
+    /// Program start (UTC ms): with `run` / `probe_id` / `check_id` – which restart at 1 with
+    /// every start – the key of a check across all CSV files.
+    session: TimestampMs,
     probe_seq: Arc<AtomicU64>,
     correlator: Correlator,
     rx: Option<Receiver<DiagEvent>>,
@@ -391,11 +417,7 @@ impl Worker {
     }
 
     fn rec(&self, table: &'static str, header: &str, fields: Vec<String>) {
-        if let Some(s) = lock(&self.sink).as_mut()
-            && let Err(e) = s.append(table, header, &fields)
-        {
-            lock(&self.state).csv_error = Some(e.to_string());
-        }
+        append_row(&self.sink, &self.state, table, header, &fields);
     }
 
     fn run(mut self) {
@@ -782,10 +804,12 @@ impl Worker {
                 let ssid = conn.map(|c| c.ssid.clone()).unwrap_or_default();
 
                 let mut probe = ProbeState::Off;
+                let mut run = None;
                 if cfg.probe_enabled || cfg.dns_enabled {
-                    let id = self.start_checks(iface, cfg, to, ProbeTrigger::PostRoam);
+                    let started = self.start_checks(iface, cfg, to, ProbeTrigger::PostRoam);
                     self.last_auto_probe = Some(Instant::now());
-                    if let Some(id) = id {
+                    run = started.as_ref().map(|r| r.run);
+                    if let Some(id) = started.and_then(|r| r.http) {
                         roam.probe_id = Some(id);
                         probe = ProbeState::Pending;
                     }
@@ -808,6 +832,8 @@ impl Worker {
                         opt(roam.beacon_loss_before),
                         opt(roam.rssi_before),
                         opt(roam.inferred_ft),
+                        self.session.to_string(),
+                        opt(run),
                         opt(roam.probe_id),
                         roam.finding.clone(),
                     ],
@@ -914,7 +940,10 @@ impl Worker {
             {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
-                if let Some(id) = self.start_checks(iface, cfg, c.bssid, trigger) {
+                if let Some(id) = self
+                    .start_checks(iface, cfg, c.bssid, trigger)
+                    .and_then(|r| r.http)
+                {
                     let mut st = lock(&self.state);
                     if let Some(v) = st.visits.last_mut()
                         && v.bssid == c.bssid
@@ -944,14 +973,18 @@ impl Worker {
     }
 
     /// Starts the selected checks (HTTP, DNS) together as **one run**, so the online-check pane
-    /// can show what ran in parallel. Returns the id of the HTTP check if one was started.
+    /// can show what ran in parallel and the CSV rows of both carry the same `run`.
+    /// `None` if no check is selected.
     fn start_checks(
         &self,
         iface: &str,
         cfg: &Settings,
         bssid: Bssid,
         trigger: ProbeTrigger,
-    ) -> Option<u64> {
+    ) -> Option<StartedRun> {
+        if !cfg.probe_enabled && !cfg.dns_enabled {
+            return None;
+        }
         let run = self.probe_seq.fetch_add(1, Ordering::Relaxed);
         let http = cfg
             .probe_enabled
@@ -959,7 +992,7 @@ impl Worker {
         if cfg.dns_enabled {
             self.spawn_dns_check(run, iface, &cfg.dns_domain, bssid, trigger);
         }
-        http
+        Some(StartedRun { run, http })
     }
 
     /// The active DNS check on its own thread: it asks the DNS servers the adapter got
@@ -994,6 +1027,7 @@ impl Worker {
             self.sink.clone(),
             self.waker.clone(),
         );
+        let session = self.session;
         let (iface, domain) = (iface.to_string(), domain.to_string());
         thread::spawn(move || {
             // Read the servers fresh: right after a connect the periodic network details can
@@ -1039,26 +1073,28 @@ impl Worker {
                 );
             }
             // Separate axis, separate file – one row per server.
-            if let Some(s) = lock(&sink).as_mut() {
-                for r in &check.servers {
-                    let _ = s.append(
-                        "active_dns",
-                        H_ACTIVE_DNS,
-                        &[
-                            id.to_string(),
-                            ts_cell(ts),
-                            bssid.to_string(),
-                            trigger.label().into(),
-                            check.domain.clone(),
-                            r.server.to_string(),
-                            opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
-                            r.cached.code(),
-                            opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
-                            r.uncached.code(),
-                            r.note().unwrap_or_default().into(),
-                        ],
-                    );
-                }
+            for r in &check.servers {
+                append_row(
+                    &sink,
+                    &state,
+                    "active_dns",
+                    H_ACTIVE_DNS,
+                    &[
+                        session.to_string(),
+                        run.to_string(),
+                        id.to_string(),
+                        ts_cell(ts),
+                        bssid.to_string(),
+                        trigger.label().into(),
+                        check.domain.clone(),
+                        r.server.to_string(),
+                        opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
+                        r.cached.code(),
+                        opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
+                        r.uncached.code(),
+                        r.csv_note(),
+                    ],
+                );
             }
             waker();
         });
@@ -1094,6 +1130,7 @@ impl Worker {
             self.sink.clone(),
             self.waker.clone(),
         );
+        let session = self.session;
         let (iface, url) = (iface.to_string(), url.to_string());
         thread::spawn(move || {
             let report = probe.probe_report(&iface, &url);
@@ -1127,20 +1164,24 @@ impl Worker {
                 );
             }
             // Separate axis, separate file – never into the passive tables.
-            if let Some(s) = lock(&sink).as_mut() {
-                let _ = s.append(
-                    "active_probes",
-                    H_ACTIVE_PROBES,
-                    &[
-                        id.to_string(),
-                        ts_cell(ts),
-                        url,
-                        outcome.code().into(),
-                        outcome.label(),
-                        opt(report.dns_ms),
-                    ],
-                );
-            }
+            append_row(
+                &sink,
+                &state,
+                "active_probes",
+                H_ACTIVE_PROBES,
+                &[
+                    session.to_string(),
+                    run.to_string(),
+                    id.to_string(),
+                    ts_cell(ts),
+                    url,
+                    outcome.code().into(),
+                    outcome.label(),
+                    outcome.duration_ms().to_string(),
+                    opt(outcome.http_status()),
+                    opt(report.dns_ms),
+                ],
+            );
             waker();
         });
         id
@@ -1178,6 +1219,27 @@ mod tests {
         fn seen(&self, last: u8) -> Option<TimestampMs> {
             self.known.get(&[0, 0, 0, 0, 0, last]).map(|k| k.seen_at)
         }
+    }
+
+    #[test]
+    fn a_failed_row_write_is_reported_for_every_table_and_recording_off_is_silent() {
+        let dir = std::env::temp_dir().join(format!("wabbit_append_row_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // limit 0: every row opens a new file – which cannot work once the directory is gone
+        let sink: SharedSink = Arc::new(Mutex::new(Some(CsvSink::new(&dir, 0).unwrap())));
+        let state = Mutex::new(UiState::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &["1".into()]);
+        let e = lock(&state)
+            .csv_error
+            .clone()
+            .expect("the failure is shown");
+        assert!(e.starts_with("active_dns: "), "{e}");
+        // recording off: the row is dropped without a message
+        *lock(&sink) = None;
+        lock(&state).csv_error = None;
+        append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &["1".into()]);
+        assert_eq!(lock(&state).csv_error, None);
     }
 
     #[test]
