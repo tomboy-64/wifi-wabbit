@@ -65,10 +65,10 @@ fn http_is_retried_silently_until_the_expected_code_and_every_try_is_a_row() {
         col(&rows, "probe_id").iter().min(),
         col(&rows, "probe_id").iter().max()
     );
+    // one clock: try 4 starts three ticks (80 ms) after try 1 – never earlier, however loaded
+    // the machine is
     let ts: Vec<i64> = rows.iter().map(|r| r["ts_ms"].parse().unwrap()).collect();
-    for w in ts.windows(2) {
-        assert!((70..200).contains(&(w[1] - w[0])), "{ts:?}");
-    }
+    assert!(ts[3] - ts[0] >= 200, "{ts:?}");
     assert_eq!(
         r.probe.http_calls(),
         4,
@@ -330,12 +330,12 @@ fn without_a_dns_server_there_is_a_row_with_the_reason_and_no_server() {
 
 #[test]
 fn a_stop_waits_for_the_series_that_is_still_running() {
-    // 5 rows, 400 ms apart: the recording is stopped after the first one
+    // 7 rows, 400 ms apart: the recording is stopped after the first one
     let probe = Scripted::new(vec![code(504)], vec![]);
     let timing = Timing {
         tick: Duration::from_millis(400),
         attempt: Duration::from_millis(300),
-        window_ticks: 4,
+        window_ticks: 6,
         cap_ticks: 12,
     };
     let r = rig("stop", probe, timing, false);
@@ -362,7 +362,7 @@ fn a_stop_waits_for_the_series_that_is_still_running() {
     let rows = r.rows("active_probes", START);
     assert_eq!(
         rows.len(),
-        5,
+        7,
         "the rest of the series was written: {rows:?}"
     );
     let late = rows

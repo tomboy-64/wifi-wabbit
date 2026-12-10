@@ -846,30 +846,31 @@ impl Worker {
                     if let Some(s) = guard.as_mut() {
                         s.flush();
                     }
-                    let span = {
-                        let mut st = lock(&self.state);
-                        if let Some(span) = st.recording_span.as_mut() {
-                            span.to = Some(now_ms());
-                        }
-                        st.recording_span.clone()
-                    };
-                    match span {
+                    drop(guard);
+                    // The end of the span and its log line appear together: whoever sees the
+                    // one finds the other (the sink lock is already released, see `append_row`).
+                    let mut st = lock(&self.state);
+                    let text = match st.recording_span.as_mut() {
                         Some(span) => {
-                            drop(guard);
-                            self.log(
-                                LogLevel::Info,
-                                format!(
-                                    "Recording stopped, files in {}, {}",
-                                    span.dir.display(),
-                                    span.timeframe()
-                                ),
-                            );
+                            span.to = Some(now_ms());
+                            format!(
+                                "Recording stopped, files in {}, {}",
+                                span.dir.display(),
+                                span.timeframe()
+                            )
                         }
-                        None => {
-                            drop(guard);
-                            self.log(LogLevel::Info, "Recording stopped");
-                        }
-                    }
+                        None => "Recording stopped".to_string(),
+                    };
+                    push_capped(
+                        &mut st.log,
+                        LogLine {
+                            ts: now_ms(),
+                            level: LogLevel::Info,
+                            text,
+                        },
+                        MAX_LOG,
+                    );
+                    drop(st);
                     return;
                 }
                 let waited = self

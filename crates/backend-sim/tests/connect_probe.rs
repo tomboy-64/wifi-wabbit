@@ -8,7 +8,7 @@ use wifi_wabbit_core::monitor::{Monitor, ProbeState, ProbeTrigger};
 use wifi_wabbit_core::sink::H_ACTIVE_PROBES;
 
 mod common;
-use common::{read_table, wait_for};
+use common::{gated, read_table, record_then_connect, wait_for};
 
 fn spawn() -> Monitor {
     let dir = std::env::temp_dir().join(format!(
@@ -100,12 +100,9 @@ fn own_ssid_access_points_are_listed_with_a_last_seen_time() {
 fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
     let dir = std::env::temp_dir().join(format!("wabbit-http-csv-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mon = Monitor::spawn(
-        SimBackend::new(Profile::Desktop).sources(),
-        dir.clone(),
-        Arc::new(|| {}),
-    );
-    mon.settings.lock().unwrap().recording = true;
+    let (src, gate) = gated(None, false);
+    let mon = Monitor::spawn(src, dir.clone(), Arc::new(|| {}));
+    record_then_connect(&mon, &gate);
     let csv = wait_for(Duration::from_secs(20), || {
         let st = mon.state.lock().unwrap();
         st.csv_files

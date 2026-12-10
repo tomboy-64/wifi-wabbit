@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -201,14 +201,21 @@ impl ActiveProbe for Scripted {
     }
 }
 
-/// The simulated Wi-Fi with another probe; no DNS servers where `no_dns`.
+/// The simulated connection, behind a gate: it reports "not connected" until the test opens the
+/// gate. The first check of a program start begins with the first sample that shows the
+/// connection, so a test that records from the start opens the gate only once the recording
+/// is running – otherwise the first try can fall before the files exist.
 struct Lease {
     inner: Arc<dyn ConnectionMonitor>,
     no_dns: bool,
+    gate: Arc<AtomicBool>,
 }
 
 impl ConnectionMonitor for Lease {
     fn current(&self, iface: &str) -> BResult<Option<wifi_wabbit_core::models::ConnectionInfo>> {
+        if !self.gate.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         self.inner.current(iface)
     }
     fn details(&self, iface: &str) -> BResult<NetworkDetails> {
@@ -218,6 +225,38 @@ impl ConnectionMonitor for Lease {
         }
         Ok(d)
     }
+}
+
+/// The sources of the simulation with the connection behind a gate (closed) and, optionally,
+/// another probe and no DNS servers.
+pub fn gated(probe: Option<Arc<Scripted>>, no_dns: bool) -> (Sources, Arc<AtomicBool>) {
+    let mut src: Sources = SimBackend::new(Profile::Desktop).sources();
+    if let Some(p) = probe {
+        src.probe = p;
+    }
+    let gate = Arc::new(AtomicBool::new(false));
+    src.connection = Arc::new(Lease {
+        inner: src.connection.clone(),
+        no_dns,
+        gate: gate.clone(),
+    });
+    (src, gate)
+}
+
+/// Starts recording, waits until the worker has opened the files, then lets the connection
+/// appear: the series of the first connection is recorded from its first try.
+pub fn record_then_connect(mon: &Monitor, gate: &AtomicBool) {
+    mon.settings.lock().unwrap().recording = true;
+    wait_for(Duration::from_secs(10), || {
+        mon.state
+            .lock()
+            .unwrap()
+            .recording_span
+            .as_ref()
+            .map(|_| ())
+    })
+    .expect("the recording did not start");
+    gate.store(true, Ordering::SeqCst);
 }
 
 /// Short ticks for tests: 5 attempts after the last change, 12 at most.
@@ -240,14 +279,9 @@ pub struct Rig {
 pub fn rig(tag: &str, probe: Arc<Scripted>, timing: Timing, no_dns: bool) -> Rig {
     let dir = std::env::temp_dir().join(format!("wabbit-series-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut src: Sources = SimBackend::new(Profile::Desktop).sources();
-    src.probe = probe.clone();
-    src.connection = Arc::new(Lease {
-        inner: src.connection.clone(),
-        no_dns,
-    });
+    let (src, gate) = gated(Some(probe.clone()), no_dns);
     let mon = Monitor::spawn_with(src, dir.clone(), Arc::new(|| {}), timing);
-    mon.settings.lock().unwrap().recording = true;
+    record_then_connect(&mon, &gate);
     Rig { mon, dir, probe }
 }
 

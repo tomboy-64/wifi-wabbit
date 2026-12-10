@@ -16,7 +16,7 @@ use wifi_wabbit_core::monitor::{
 use wifi_wabbit_core::sink::H_ACTIVE_DNS;
 
 mod common;
-use common::{read_table, wait_for};
+use common::{gated, read_table, record_then_connect, wait_for};
 
 fn spawn(tag: &str) -> (Monitor, PathBuf) {
     let dir = std::env::temp_dir().join(format!("wabbit-dns-{tag}-{}", std::process::id()));
@@ -39,9 +39,12 @@ fn done(mon: &Monitor, trigger: ProbeTrigger) -> Option<DnsCheckRecord> {
 
 #[test]
 fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
-    let (mon, dir) = spawn("start");
-    // Recording on from the start, so the row of the first check is written.
-    mon.settings.lock().unwrap().recording = true;
+    // Recording on before the connection appears, so the first row of the first check is written.
+    let dir = std::env::temp_dir().join(format!("wabbit-dns-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (src, gate) = gated(None, false);
+    let mon = Monitor::spawn(src, dir.clone(), Arc::new(|| {}));
+    record_then_connect(&mon, &gate);
     let rec = wait_for(Duration::from_secs(20), || done(&mon, ProbeTrigger::Start))
         .expect("no DNS check ran for the first connection");
     let DnsCheckState::Done(check) = &rec.state else {
