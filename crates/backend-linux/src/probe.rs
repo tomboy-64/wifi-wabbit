@@ -29,8 +29,14 @@ impl ActiveProbe for HttpProbe {
         ProbeReport { outcome, dns_ms }
     }
 
-    fn dns_check(&self, iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
-        dns_probe::run_ips(&|addr| udp(addr, Some(iface)), servers, domain)
+    fn dns_check_with(
+        &self,
+        iface: &str,
+        servers: &[IpAddr],
+        domain: &str,
+        opts: dns_probe::DnsOptions,
+    ) -> DnsCheck {
+        dns_probe::run_ips_opts(&|addr| udp(addr, Some(iface)), servers, domain, opts)
     }
 }
 

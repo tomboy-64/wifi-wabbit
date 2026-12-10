@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use crate::dns_probe::DnsCheck;
+use crate::dns_probe::{DnsCheck, DnsOptions};
 use crate::events::DiagEvent;
 use crate::models::*;
 
@@ -88,9 +88,21 @@ pub trait ActiveProbe: Send + Sync {
     }
 
     /// The active DNS check (cached vs. uncached, see `dns_probe`): asks the given DNS servers
-    /// **directly**, through the selected adapter. Backends that cannot bind a UDP socket to
-    /// the adapter keep the default and say so.
-    fn dns_check(&self, _iface: &str, _servers: &[IpAddr], domain: &str) -> DnsCheck {
+    /// **directly**, through the selected adapter. All three queries, normal time limits.
+    fn dns_check(&self, iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+        self.dns_check_with(iface, servers, domain, DnsOptions::FULL)
+    }
+
+    /// [`ActiveProbe::dns_check`] with options (what is asked, how long to wait) – the series
+    /// after a connect asks only the uncached name and waits 1 s. This is what a backend
+    /// implements; those that cannot bind a UDP socket to the adapter keep the default and say so.
+    fn dns_check_with(
+        &self,
+        _iface: &str,
+        _servers: &[IpAddr],
+        domain: &str,
+        _opts: DnsOptions,
+    ) -> DnsCheck {
         DnsCheck::nothing(domain, "not available on this platform")
     }
 }

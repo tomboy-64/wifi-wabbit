@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wifi_wabbit_core::dns_probe::{DnsCheck, DnsReply, Rcode, ServerCheck};
+use wifi_wabbit_core::dns_probe::{DnsCheck, DnsOptions, DnsReply, Rcode, ServerCheck};
 use wifi_wabbit_core::events::DiagEvent;
 use wifi_wabbit_core::ie_parser::parse_capabilities;
 use wifi_wabbit_core::models::*;
@@ -594,7 +594,7 @@ impl ActiveProbe for SimBackend {
         thread::sleep(Duration::from_millis(120 + r * 3));
         match r {
             0..=2 => ProbeOutcome::DnsError { duration_ms: 1200 },
-            3..=4 => ProbeOutcome::HttpError {
+            3..=4 => ProbeOutcome::Response {
                 status: 503,
                 rtt_ms: 80,
             },
@@ -614,9 +614,20 @@ impl ActiveProbe for SimBackend {
         ProbeReport { outcome, dns_ms }
     }
 
-    fn dns_check(&self, _iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+    fn dns_check_with(
+        &self,
+        _iface: &str,
+        servers: &[IpAddr],
+        domain: &str,
+        opts: DnsOptions,
+    ) -> DnsCheck {
         let black_hole = self.aps[self.w().cur].black_hole;
-        thread::sleep(Duration::from_millis(if black_hole { 1500 } else { 350 }));
+        let busy = match (black_hole, opts.uncached_only) {
+            (true, _) => Duration::from_millis(1500).min(opts.timeout),
+            (false, true) => Duration::from_millis(120),
+            (false, false) => Duration::from_millis(350),
+        };
+        thread::sleep(busy);
         let asked: Vec<IpAddr> = servers
             .iter()
             .copied()
@@ -636,13 +647,22 @@ impl ActiveProbe for SimBackend {
                 // Cached: the resolver is a few ms away; uncached: it has to recurse.
                 let near = 2.0 + w.rnd(0, 40) as f32 / 10.0;
                 let (cached, uncached) = if black_hole {
-                    (DnsReply::Timeout, DnsReply::Timeout)
+                    let first = if opts.uncached_only {
+                        DnsReply::NotAsked
+                    } else {
+                        DnsReply::Timeout
+                    };
+                    (first, DnsReply::Timeout)
                 } else {
                     (
-                        DnsReply::Answer {
-                            rtt_ms: near,
-                            rcode: Rcode::NoError,
-                            answers: 1,
+                        if opts.uncached_only {
+                            DnsReply::NotAsked
+                        } else {
+                            DnsReply::Answer {
+                                rtt_ms: near,
+                                rcode: Rcode::NoError,
+                                answers: 1,
+                            }
                         },
                         DnsReply::Answer {
                             rtt_ms: near + 20.0 + w.rnd(0, 700) as f32 / 10.0,

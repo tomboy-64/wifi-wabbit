@@ -318,10 +318,17 @@ impl ReasonCode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeOutcome {
-    /// `status` is the HTTP status that counted as reachable (2xx/3xx, `204` for `generate_204`).
+    /// The expected answer: `200`, or `204` for `…/generate_204`. The only result that ends a
+    /// series after a connect early.
     Ok {
         rtt_ms: u32,
         status: u16,
+    },
+    /// Any other HTTP answer (`302`, `418`, `504`, a captive portal's `200` on `generate_204` …).
+    /// The server – or a transparent proxy in the network – was reached; the code says more.
+    Response {
+        status: u16,
+        rtt_ms: u32,
     },
     DnsError {
         duration_ms: u32,
@@ -336,6 +343,7 @@ pub enum ProbeOutcome {
     Timeout {
         after_ms: u32,
     },
+    /// No usable answer: an invalid URL (`rtt_ms` 0) or an answer that was no HTTP status line.
     HttpError {
         status: u16,
         rtt_ms: u32,
@@ -343,12 +351,27 @@ pub enum ProbeOutcome {
 }
 
 impl ProbeOutcome {
+    /// The expected answer arrived.
     pub fn is_ok(&self) -> bool {
         matches!(self, ProbeOutcome::Ok { .. })
     }
+    /// The server or a proxy answered with some HTTP status (expected or not).
+    pub fn is_response(&self) -> bool {
+        matches!(
+            self,
+            ProbeOutcome::Ok { .. } | ProbeOutcome::Response { .. }
+        )
+    }
+    /// Same result as `other` for the purpose of "has it changed": the kind and, for an
+    /// HTTP answer, the status code – not the time it took.
+    pub fn same_result(&self, other: &ProbeOutcome) -> bool {
+        self.code() == other.code() && self.http_status() == other.http_status()
+    }
     pub fn label(&self) -> String {
         match self {
-            ProbeOutcome::Ok { rtt_ms, .. } => format!("OK · {rtt_ms} ms"),
+            ProbeOutcome::Ok { rtt_ms, status } | ProbeOutcome::Response { status, rtt_ms } => {
+                format!("{status} · {rtt_ms} ms")
+            }
             ProbeOutcome::DnsError { duration_ms } => format!("DNS error after {duration_ms} ms"),
             ProbeOutcome::TcpRefused { duration_ms } => {
                 format!("TCP refused after {duration_ms} ms")
@@ -360,14 +383,31 @@ impl ProbeOutcome {
                 format!("TLS error after {duration_ms} ms ({detail})")
             }
             ProbeOutcome::Timeout { after_ms } => format!("Timeout after {after_ms} ms"),
-            ProbeOutcome::HttpError { status, rtt_ms } => format!("HTTP {status} · {rtt_ms} ms"),
+            ProbeOutcome::HttpError { rtt_ms: 0, .. } => "invalid URL".into(),
+            ProbeOutcome::HttpError { rtt_ms, .. } => format!("no valid answer · {rtt_ms} ms"),
+        }
+    }
+    /// For the table: the HTTP status with the time, or one word for what went wrong.
+    pub fn short(&self) -> String {
+        match self {
+            ProbeOutcome::Ok { status, rtt_ms } | ProbeOutcome::Response { status, rtt_ms } => {
+                format!("{status} · {rtt_ms} ms")
+            }
+            ProbeOutcome::DnsError { .. } => "DNS error".into(),
+            ProbeOutcome::TcpRefused { .. } => "refused".into(),
+            ProbeOutcome::TlsError { .. } => "TLS error".into(),
+            ProbeOutcome::Timeout { .. } => "timeout".into(),
+            ProbeOutcome::HttpError { rtt_ms: 0, .. } => "invalid URL".into(),
+            ProbeOutcome::HttpError { .. } => "no valid answer".into(),
         }
     }
     /// Milliseconds from the start of the check until its result – whatever the result was
     /// (answer, error or timeout). For the CSV column `duration_ms`.
     pub fn duration_ms(&self) -> u32 {
         match self {
-            ProbeOutcome::Ok { rtt_ms, .. } | ProbeOutcome::HttpError { rtt_ms, .. } => *rtt_ms,
+            ProbeOutcome::Ok { rtt_ms, .. }
+            | ProbeOutcome::Response { rtt_ms, .. }
+            | ProbeOutcome::HttpError { rtt_ms, .. } => *rtt_ms,
             ProbeOutcome::DnsError { duration_ms }
             | ProbeOutcome::TcpRefused { duration_ms }
             | ProbeOutcome::TlsError { duration_ms, .. } => *duration_ms,
@@ -379,9 +419,9 @@ impl ProbeOutcome {
     /// For the CSV column `status`.
     pub fn http_status(&self) -> Option<u16> {
         match self {
-            ProbeOutcome::Ok { status, .. } | ProbeOutcome::HttpError { status, .. } => {
-                Some(*status).filter(|s| *s != 0)
-            }
+            ProbeOutcome::Ok { status, .. }
+            | ProbeOutcome::Response { status, .. }
+            | ProbeOutcome::HttpError { status, .. } => Some(*status).filter(|s| *s != 0),
             _ => None,
         }
     }
@@ -389,6 +429,7 @@ impl ProbeOutcome {
     pub fn code(&self) -> &'static str {
         match self {
             ProbeOutcome::Ok { .. } => "ok",
+            ProbeOutcome::Response { .. } => "response",
             ProbeOutcome::DnsError { .. } => "dns_error",
             ProbeOutcome::TcpRefused { .. } => "tcp_refused",
             ProbeOutcome::TlsError { .. } => "tls_error",
@@ -413,5 +454,42 @@ mod tests {
         assert_eq!(ch(5955), 1);
         assert_eq!(ch(5935), 2);
         assert_eq!(ch(6135), 37);
+    }
+
+    #[test]
+    fn the_table_shows_the_code_of_every_answer_and_one_word_for_the_rest() {
+        let ok = ProbeOutcome::Ok {
+            rtt_ms: 24,
+            status: 204,
+        };
+        let r504 = ProbeOutcome::Response {
+            status: 504,
+            rtt_ms: 80,
+        };
+        assert_eq!(ok.short(), "204 · 24 ms");
+        assert_eq!(r504.short(), "504 · 80 ms");
+        assert_eq!(ProbeOutcome::Timeout { after_ms: 1000 }.short(), "timeout");
+        assert_eq!(
+            ProbeOutcome::DnsError { duration_ms: 9 }.short(),
+            "DNS error"
+        );
+        assert_eq!(
+            ProbeOutcome::TcpRefused { duration_ms: 9 }.short(),
+            "refused"
+        );
+        assert_eq!(
+            ProbeOutcome::HttpError {
+                status: 0,
+                rtt_ms: 0
+            }
+            .short(),
+            "invalid URL"
+        );
+        // a response is a result, but only the expected code is "ok"
+        assert!(ok.is_ok() && !r504.is_ok());
+        assert!(ok.is_response() && r504.is_response());
+        assert!(!ProbeOutcome::Timeout { after_ms: 1 }.is_response());
+        assert_eq!(r504.code(), "response");
+        assert_eq!(r504.http_status(), Some(504));
     }
 }

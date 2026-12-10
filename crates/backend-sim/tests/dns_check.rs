@@ -1,13 +1,15 @@
-//! The active DNS check (cached vs. uncached) runs together with the HTTP check – at start, after
-//! every connect and AP change, and on demand through one "check" request – but is ticked
-//! separately and goes to its own CSV file, never into the passive tables. What was started
-//! together shares a `run`, so the Online-check table can show it in one row.
+//! The active DNS check runs together with the HTTP check – at start, after every connect and AP
+//! change (a series that asks the uncached name until every server answered), and on demand
+//! through one "check" request (one full check: cached and uncached) – but is ticked separately
+//! and goes to its own CSV file, never into the passive tables. What was started together shares
+//! a `run`, so the Online-check table can show it in one row. `series.rs` has the retry rules.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
+use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::monitor::{
     DnsCheckRecord, DnsCheckState, Monitor, ProbeState, ProbeTrigger, check_runs,
 };
@@ -52,12 +54,12 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
         "both DNS servers of the simulated lease"
     );
     for s in &check.servers {
-        // either a pair of answers (cached is the faster one) or a pair of timeouts
-        match (s.cached.rtt_ms(), s.uncached.rtt_ms()) {
-            (Some(c), Some(u)) => assert!(c < u, "{c} vs {u}"),
-            (None, None) => {}
-            other => panic!("{other:?}"),
-        }
+        // a series asks the uncached name only: an answer, or a timeout that kept coming
+        assert_eq!(s.cached, DnsReply::NotAsked, "{s:?}");
+        assert!(
+            matches!(s.uncached, DnsReply::Answer { .. } | DnsReply::Timeout),
+            "{s:?}"
+        );
     }
     // in the log under its trigger, once
     {
@@ -77,7 +79,7 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
             1
         );
     }
-    // CSV: its own file, one row per server, header as documented
+    // CSV: its own file, one row per server and tick, header as documented
     let csv = wait_for(Duration::from_secs(5), || {
         let st = mon.state.lock().unwrap();
         st.csv_files
@@ -95,7 +97,16 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
     assert_eq!(text.lines().next(), Some(H_ACTIVE_DNS));
     let (header, rows) = read_table(&dir, "active_dns");
     assert_eq!(header.join(","), H_ACTIVE_DNS);
-    assert_eq!(rows.len(), 2, "{rows:?}");
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|r| r["trigger"] == "at start")
+        .collect();
+    // the first tick asks both servers; the series goes on only for one that did not answer
+    assert!(rows.len() >= 2, "{rows:?}");
+    assert_eq!(
+        (rows[0]["tick"].as_str(), rows[1]["tick"].as_str()),
+        ("1", "1")
+    );
     // one check: both servers share session, run, check id, start time, BSSID, trigger and domain
     for k in [
         "session", "run", "check_id", "ts_ms", "bssid", "trigger", "domain",
@@ -105,9 +116,14 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
     assert!(rows.iter().all(|r| r["domain"] == "google.com"), "{rows:?}");
     assert_eq!(rows[0]["server"], "10.20.0.53");
     assert_eq!(rows[1]["server"], "10.20.0.54");
-    // times in ms where there is an answer, the response code always
+    // the response code of the uncached name always, its time where there is an answer; the
+    // cached name is not asked in a series
     for r in &rows {
-        assert!(!r["cached_result"].is_empty() && !r["uncached_result"].is_empty());
+        assert!(!r["uncached_result"].is_empty(), "{r:?}");
+        assert!(
+            r["cached_ms"].is_empty() && r["cached_result"].is_empty(),
+            "{r:?}"
+        );
         if r["uncached_result"] == "NXDOMAIN" {
             assert!(r["uncached_ms"].parse::<f32>().is_ok(), "{r:?}");
         }

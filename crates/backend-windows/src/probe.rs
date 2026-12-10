@@ -90,7 +90,13 @@ impl ActiveProbe for HttpProbe {
         ProbeReport { outcome, dns_ms }
     }
 
-    fn dns_check(&self, iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+    fn dns_check_with(
+        &self,
+        iface: &str,
+        servers: &[IpAddr],
+        domain: &str,
+        opts: dns_probe::DnsOptions,
+    ) -> DnsCheck {
         // An adapter we cannot resolve is a failure – never a measurement over some other adapter.
         let Some(guid) = util::guid_from_str(iface) else {
             return DnsCheck::nothing(domain, "adapter not found");
@@ -98,6 +104,6 @@ impl ActiveProbe for HttpProbe {
         let Ok(if_index) = iphlp::if_index(&guid) else {
             return DnsCheck::nothing(domain, "adapter not found");
         };
-        dns_probe::run_ips(&|addr| udp(addr, if_index), servers, domain)
+        dns_probe::run_ips_opts(&|addr| udp(addr, if_index), servers, domain, opts)
     }
 }

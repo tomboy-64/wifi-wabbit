@@ -125,9 +125,11 @@ fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
     );
     let (header, rows) = read_table(&dir, "active_probes");
     assert_eq!(header.join(","), H_ACTIVE_PROBES);
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    // one row per try; the simulated probe sometimes needs a second one
+    assert!(!rows.is_empty(), "{rows:?}");
+    assert_eq!(rows[0]["tick"], "1");
     let r = &rows[0];
-    // the key of the check: this start, the run, the HTTP check's own number
+    // the key of the check: this start, the run, the HTTP check's own number, the try
     assert!(r["session"].parse::<i64>().unwrap() > 1_000_000_000_000);
     assert!(r["run"].parse::<u64>().is_ok() && r["probe_id"].parse::<u64>().is_ok());
     // every outcome knows how long it took; the status exists only with a valid answer
@@ -138,7 +140,8 @@ fn the_http_check_has_its_own_csv_with_its_own_resolution_time() {
             // an answered check carries the resolution time it measured itself
             assert!(r["dns_ms"].parse::<u32>().is_ok(), "{r:?}");
         }
-        "http_error" => assert_eq!(r["status"], "503", "{r:?}"),
+        // any other answer keeps its code
+        "response" => assert_eq!(r["status"], "503", "{r:?}"),
         _ => assert_eq!(r["status"], "", "{r:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);

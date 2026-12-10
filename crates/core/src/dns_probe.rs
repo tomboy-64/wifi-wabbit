@@ -92,6 +92,9 @@ pub enum DnsReply {
     Timeout,
     /// Could not even ask (no route through the adapter, refused, …).
     Failed(String),
+    /// The query was not part of this round (the series after a connect asks only the
+    /// uncached name). Not a failure, and no number: an empty cell in the CSV.
+    NotAsked,
 }
 
 impl DnsReply {
@@ -112,15 +115,17 @@ impl DnsReply {
             DnsReply::Answer { rcode, .. } => rcode.label(),
             DnsReply::Timeout => "timeout".into(),
             DnsReply::Failed(e) => format!("error: {e}"),
+            DnsReply::NotAsked => "not asked".into(),
         }
     }
 
-    /// For the CSV: the response code, `timeout` or `error`.
+    /// For the CSV: the response code, `timeout` or `error`; empty if the query was not asked.
     pub fn code(&self) -> String {
         match self {
             DnsReply::Answer { rcode, .. } => rcode.label(),
             DnsReply::Timeout => "timeout".into(),
             DnsReply::Failed(_) => "error".into(),
+            DnsReply::NotAsked => String::new(),
         }
     }
 }
@@ -138,9 +143,17 @@ impl ServerCheck {
         Some((self.uncached.rtt_ms()? - self.cached.rtt_ms()?).max(0.0))
     }
 
-    /// Both queries got a usable answer and there is no reason to doubt the numbers.
+    /// Every query that was asked got a usable answer and there is no reason to doubt the numbers.
     pub fn succeeded(&self) -> bool {
-        self.cached.rtt_ms().is_some() && self.uncached.rtt_ms().is_some() && self.note().is_none()
+        let cached_ok = matches!(self.cached, DnsReply::NotAsked) || self.cached.rtt_ms().is_some();
+        cached_ok && self.uncached.rtt_ms().is_some() && self.note().is_none()
+    }
+
+    /// The intended answer of the series after a connect: the uncached name got a usable
+    /// reply (`NXDOMAIN`, or `NOERROR` from a resolver that rewrites). `SERVFAIL`, `REFUSED`,
+    /// a timeout or a local error do not count.
+    pub fn answered(&self) -> bool {
+        self.uncached.rtt_ms().is_some()
     }
 
     /// A reason not to trust the numbers, if there is one.
@@ -214,13 +227,14 @@ impl DnsCheck {
         }
         self.servers
             .iter()
-            .map(|s| {
-                format!(
+            .map(|s| match s.cached {
+                DnsReply::NotAsked => format!("{}: uncached {}", s.server, s.uncached.short()),
+                _ => format!(
                     "{}: cached {}, uncached {}",
                     s.server,
                     s.cached.short(),
                     s.uncached.short()
-                )
+                ),
             })
             .collect::<Vec<_>>()
             .join("; ")
@@ -348,14 +362,43 @@ fn query(binder: Binder<'_>, server: SocketAddr, name: &str, timeout: Duration) 
     }
 }
 
-/// The three queries for one server (see the module text).
+/// What one round of the check asks and how long it waits for each query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DnsOptions {
+    pub timeout: Duration,
+    /// Only the uncached name (a random one under the domain); the cached queries stay out.
+    pub uncached_only: bool,
+}
+
+impl DnsOptions {
+    /// The manual check: all three queries per server, up to 2 s each.
+    pub const FULL: DnsOptions = DnsOptions {
+        timeout: TIMEOUT,
+        uncached_only: false,
+    };
+    /// One round of the series after a connect or roam: just the uncached name, up to 1 s.
+    pub const SETTLE: DnsOptions = DnsOptions {
+        timeout: Duration::from_secs(1),
+        uncached_only: true,
+    };
+}
+
+/// The queries for one server (see the module text and [`DnsOptions`]).
 fn check_server(
     binder: Binder<'_>,
     server: SocketAddr,
     domain: &str,
-    timeout: Duration,
+    opts: DnsOptions,
 ) -> ServerCheck {
+    let timeout = opts.timeout;
     let uncached = query(binder, server, &unique_name(domain), timeout);
+    if opts.uncached_only {
+        return ServerCheck {
+            server: server.ip(),
+            cached: DnsReply::NotAsked,
+            uncached,
+        };
+    }
     // A local failure (no route through the adapter, …) will not get better: stop here.
     if matches!(uncached, DnsReply::Failed(_)) {
         return ServerCheck {
@@ -388,21 +431,9 @@ fn skip_reason(ip: &IpAddr) -> Option<&'static str> {
     }
 }
 
-/// The whole check for the DNS servers of an adapter. The servers are asked **in parallel**
-/// (each one its own three queries in a row), so the worst case is three timeouts, not nine.
-pub fn run_ips(binder: Binder<'_>, servers: &[IpAddr], domain: &str) -> DnsCheck {
-    run_ips_with(binder, servers, domain, TIMEOUT)
-}
-
-fn run_ips_with(
-    binder: Binder<'_>,
-    servers: &[IpAddr],
-    domain: &str,
-    timeout: Duration,
-) -> DnsCheck {
-    let Some(domain) = valid_domain(domain) else {
-        return DnsCheck::nothing(domain, "the domain name is not valid");
-    };
+/// Which of the adapter's DNS servers are asked (the first [`MAX_SERVERS`] that can be reached
+/// through the adapter) and which are not, with the reason.
+pub fn plan(servers: &[IpAddr]) -> (Vec<IpAddr>, Vec<(IpAddr, &'static str)>) {
     let mut wanted: Vec<IpAddr> = Vec::new();
     let mut skipped = Vec::new();
     for ip in servers {
@@ -417,11 +448,45 @@ fn run_ips_with(
             wanted.push(*ip);
         }
     }
+    (wanted, skipped)
+}
+
+/// Why there is nothing to ask, for the log and the CSV `note`.
+pub const NO_SERVER: &str = "no DNS server of this adapter can be asked directly";
+
+/// The whole check for the DNS servers of an adapter. The servers are asked **in parallel**
+/// (each one its own three queries in a row), so the worst case is three timeouts, not nine.
+pub fn run_ips(binder: Binder<'_>, servers: &[IpAddr], domain: &str) -> DnsCheck {
+    run_ips_opts(binder, servers, domain, DnsOptions::FULL)
+}
+
+#[cfg(test)]
+fn run_ips_with(
+    binder: Binder<'_>,
+    servers: &[IpAddr],
+    domain: &str,
+    timeout: Duration,
+) -> DnsCheck {
+    let opts = DnsOptions {
+        timeout,
+        uncached_only: false,
+    };
+    run_ips_opts(binder, servers, domain, opts)
+}
+
+/// [`run_ips`] with options: what is asked and how long to wait.
+pub fn run_ips_opts(
+    binder: Binder<'_>,
+    servers: &[IpAddr],
+    domain: &str,
+    opts: DnsOptions,
+) -> DnsCheck {
+    let Some(domain) = valid_domain(domain) else {
+        return DnsCheck::nothing(domain, "the domain name is not valid");
+    };
+    let (wanted, skipped) = plan(servers);
     if wanted.is_empty() {
-        let mut c = DnsCheck::nothing(
-            domain,
-            "no DNS server of this adapter can be asked directly",
-        );
+        let mut c = DnsCheck::nothing(domain, NO_SERVER);
         c.skipped = skipped;
         return c;
     }
@@ -430,7 +495,7 @@ fn run_ips_with(
             .iter()
             .map(|ip| {
                 let addr = SocketAddr::new(*ip, DNS_PORT);
-                s.spawn(move || check_server(binder, addr, domain, timeout))
+                s.spawn(move || check_server(binder, addr, domain, opts))
             })
             .collect();
         handles
@@ -561,6 +626,12 @@ mod tests {
     }
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+    fn full(t: Duration) -> DnsOptions {
+        DnsOptions {
+            timeout: t,
+            uncached_only: false,
+        }
+    }
 
     #[test]
     fn the_query_has_the_wire_format() {
@@ -621,7 +692,7 @@ mod tests {
                 Some((MS(0), reply(q, 0, 1)))
             }
         });
-        let c = check_server(&unbound, srv.addr, "example.test", MS(1500));
+        let c = check_server(&unbound, srv.addr, "example.test", full(MS(1500)));
         let (u, h) = (c.uncached.rtt_ms().unwrap(), c.cached.rtt_ms().unwrap());
         assert!(u >= 140.0, "uncached {u}");
         assert!(h < 100.0, "cached {h}");
@@ -634,7 +705,7 @@ mod tests {
     #[test]
     fn a_silent_server_is_a_timeout_not_a_number() {
         let srv = fake(|_, _, _| None);
-        let c = check_server(&unbound, srv.addr, "example.test", MS(120));
+        let c = check_server(&unbound, srv.addr, "example.test", full(MS(120)));
         assert_eq!(c.uncached, DnsReply::Timeout);
         assert_eq!(c.cached, DnsReply::Timeout);
         assert_eq!(c.recursion_ms(), None);
@@ -646,14 +717,14 @@ mod tests {
     fn nxdomain_rewriting_is_called_out() {
         // Answers every name with an address – also the one that cannot exist.
         let srv = fake(|_, _, q| Some((MS(0), reply(q, 0, 1))));
-        let c = check_server(&unbound, srv.addr, "example.test", MS(1500));
+        let c = check_server(&unbound, srv.addr, "example.test", full(MS(1500)));
         assert!(c.note().unwrap().contains("cannot exist"), "{:?}", c.note());
     }
 
     #[test]
     fn a_failing_resolver_is_shown_as_such() {
         let srv = fake(|_, _, q| Some((MS(0), reply(q, 5, 0)))); // REFUSED
-        let c = check_server(&unbound, srv.addr, "example.test", MS(1500));
+        let c = check_server(&unbound, srv.addr, "example.test", full(MS(1500)));
         assert_eq!(c.uncached.short(), "REFUSED");
         assert_eq!(c.uncached.rtt_ms(), None, "a refusal is no latency");
         assert!(c.note().is_some());
@@ -670,7 +741,7 @@ mod tests {
             &binder,
             "192.0.2.1:53".parse().unwrap(),
             "example.test",
-            MS(100),
+            full(MS(100)),
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(c.uncached, DnsReply::Failed("no route".into()));

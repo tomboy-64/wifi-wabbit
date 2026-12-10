@@ -1,6 +1,6 @@
 # CSV reference
 
-Version 0.8.13 · German: [CSV-de.md](CSV-de.md)
+Version 0.8.13
 
 wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell
@@ -48,8 +48,9 @@ generated traffic.
    `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move
    (from `connection`) – the columns `retries_before`, `beacon_loss_before`, `rssi_before` and the
    `finding` in `roaming` are the program's own summary of the same.
-4. Look at the checks that follow in the same `run` (`roaming.run`, or by time): did `active_probes`
-   say `ok`, how long did `duration_ms` take, did `active_dns` answer from every `server`.
+4. Look at the checks that follow in the same `run` (`roaming.run`, or by time): how long did the
+   network need until `active_probes` said `ok` and until every `server` in `active_dns` answered
+   (see "Time until the network was ready" below), and what did the tries before that say.
 5. Say what the data supports and what it does not; section 6 lists what the files cannot tell.
 
 **What a link loss looks like in the data** (seen on a real Linux recording with an Intel-class
@@ -72,12 +73,48 @@ driver; other drivers may differ):
   `active_dns` measures the DNS servers one by one. A slow or timing-out resolver shows in both and
   is **not** a Wi-Fi fault – compare with the cached time and with the same check on the other band
   or access point.
-* The `ts_ms` of an active row is the **start** of the check; the row is written when it ends, so
-  active tables are not sorted by `ts_ms`.
+* The `ts_ms` of an active row is the **start** of that try; the row is written when the try ends.
+* After a connect or roam the checks **try again every second** until they succeed (section 5): one
+  row per try, numbered by `tick`. A failure that is **followed by `ok` in the same run is
+  "settling"** – the network was not ready yet – and **not an outage**. Only a run that **ends on a
+  failure** (its last row is not `ok`) means the check never succeeded.
+* Not every `response` is a fault: `outcome = response` means the server – or a transparent proxy or
+  captive portal in the Wi-Fi – **answered** with another status than expected (see `status`).
 * Whether a difference is a *roaming* problem needs a comparison: the same check without a roam, or
   before and after.
+* A **manual** check (`trigger = manual`) is one single try with the normal time limits (5 s HTTP,
+  2 s DNS) and asks the cached name as well; the series after a connect asks only the uncached name
+  with 1 s limits. Do not compare their times one to one.
 * Quote the `ts_ms` (and the local time) of the rows a statement rests on, and count and sum with
   code, not by eye – the sample tables have two rows per second.
+
+**Time until the network was ready.** For one `run`, the HTTP check is ready at its first `ok` row;
+the time since the run started is `ts_ms + duration_ms` of that row minus the `ts_ms` of its
+`tick` 1. For DNS the same with the row of each `server` whose `uncached_result` is `NXDOMAIN` or
+`NOERROR` first (all servers answered = the last of them):
+
+```python
+import glob, pandas as pd
+read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"*_{t}.csv")))
+p, d = read("active_probes"), read("active_dns")
+key = ["session", "run"]
+
+# HTTP: first ok row, counted from the start of the first try
+start = p[p.tick == 1].groupby(key).ts_ms.min()
+ok = p[p.outcome == "ok"].sort_values("tick").groupby(key).first()
+http_ready_ms = ok.ts_ms + ok.duration_ms - start.reindex(ok.index)      # no row: never ok
+
+# DNS: when each server first answered the uncached name; ready = the last one of all servers
+d = d[d.server.notna()]                                                  # rows with a server
+good = d[d.uncached_result.isin(["NXDOMAIN", "NOERROR"])]
+first = (good.ts_ms + good.uncached_ms).groupby([good.session, good.run, good.server]).min()
+servers = d.groupby(key).server.nunique()
+ans = first.groupby(key).agg(["max", "count"])
+ans = ans[ans["count"] == servers.reindex(ans.index)]                    # every server answered
+dns_ready_ms = ans["max"] - d[d.tick == 1].groupby(key).ts_ms.min().reindex(ans.index)
+```
+
+A run without an `ok` row never got the expected answer (the series ended after its window, below).
 
 ## 1 · Files
 
@@ -90,7 +127,7 @@ driver; other drivers may differ):
 | **Quoting** | RFC 4180: a field containing `,` `"` CR or LF is put in double quotes, a `"` inside is doubled |
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
-| **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; open files are kept. **Both are applied when recording starts**, not continuously during a long recording |
+| **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; files that are open are never deleted. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
 | **Size** | about 35–40 MB per day at the default 500 ms (the two sample tables make up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 55–60 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
@@ -145,8 +182,8 @@ connection / link_stats   one row per sample, same ts_ms in both (while connecte
 roaming                   one row per roam ─ session, run, probe_id ─┐
 events, anomalies         by ts_ms, assoc                            │
                                                                      ▼
-active_probes             one row per HTTP check ── session + run ── active_dns   one row per DNS server
-(session, run, probe_id)                                             (session, run, check_id)
+active_probes             one row per try ───── session + run ───── active_dns   one row per server and try
+(session, run, probe_id, tick)                                      (session, run, check_id, tick)
 ```
 
 * **`session` + `assoc`** – one association: all rows of all tables that belong to it, e.g. to
@@ -154,9 +191,12 @@ active_probes             one row per HTTP check ── session + run ── act
 * **`run`** – what was started together by one trigger (start, connect, AP change, button): the HTTP
   check and the DNS check of a run have the same `run`. A run with only one check ticked has only
   rows of that check.
-* **`probe_id`** – the HTTP check; **`check_id`** – the DNS check. They are different numbers even
-  within one run (the `run` number, the HTTP check and the DNS check each take one from the same
-  counter), so join on `run`, not on the ids.
+* **`probe_id`** – the HTTP check; **`check_id`** – the DNS check. Each belongs to **one series of
+  tries**: all rows of a series share it. They are different numbers even within one run (the `run`
+  number, the HTTP check and the DNS check each take one from the same counter), so join on `run`,
+  not on the ids.
+* **`tick`** – the number of the try within its series (1, 2, 3 …). HTTP and DNS tries of one run run
+  on one clock, so `(session, run, tick)` joins an HTTP row with the DNS rows of the same second.
 * **`roaming.run`** is the run started by the roam; empty if no check was ticked. `roaming.probe_id`
   is the HTTP check of that run (empty if HTTP was not ticked – the DNS rows are still found by
   `run`).
@@ -167,8 +207,8 @@ active_probes             one row per HTTP check ── session + run ── act
 import glob, pandas as pd
 read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"*_{t}.csv")))
 probes, dns, roam = read("active_probes"), read("active_dns"), read("roaming")
-runs  = probes.merge(dns, on=["session", "run"], suffixes=("_http", "_dns"))   # both checks of a run
-after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # roam → its HTTP check
+runs  = probes.merge(dns, on=["session", "run", "tick"], suffixes=("_http", "_dns"))  # same second
+after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # roam → its tries
 
 ls = read("link_stats")                                                        # per association:
 ls["retries_diff"] = ls.groupby(["session", "assoc"])["retries"].diff()        # NaN on its first row
@@ -260,45 +300,90 @@ The checks **generate traffic**, so they have their own files and are never mixe
 ones. A check runs at program start, after every connect and AP change (each only if ticked), and on
 the **Check** button.
 
-* **`ts_ms` is the start of the check; the row is written when the check ends** (a timeout takes
-  seconds). Rows are therefore not ordered by `ts_ms` when checks overlap – sort before a time join.
-* A check that ends **after recording was stopped** leaves no row; a check that began before
-  recording started but ends during it does.
-* Each check takes its DNS servers from the adapter's current network details, at the time it runs.
-* First columns of both tables: `ts_ms, session, assoc, ssid, bssid` – the association the check
-  was started on and the AP it was started for – then `run`, the check's own id and `trigger`.
+**Series.** At program start, after a connect and after a roam, the network is often not ready yet
+(the resolver, the gateway, the captive proxy). These three triggers therefore run a **series of
+tries on a common 1 s clock**: HTTP and DNS try once per second, starting as soon as the adapter
+has an IPv4 address (after 20 s without one the series starts anyway). **Every try is one row.**
 
-### `active_probes` – HTTP check, one row per check
+* **HTTP.** The URL is asked once per tick with a limit of 1 s for the whole request (an attempt
+  that takes longer counts as `timeout` and is abandoned). **Every HTTP answer is a result** – the
+  server, or a transparent proxy in the network, was reached – and its code is in `status`. The
+  series ends at the **expected code**: 204 for a URL ending in `/generate_204`, else 200. Every
+  other result (another code, timeout, refused, …) is tried again; after **every change of the
+  result** (another code or another kind of failure) the series goes on for **10 more ticks**, and
+  never beyond **60 ticks**. A link that stays broken therefore stays broken in the data: the same
+  failure in 11 rows.
+* **DNS.** Each tick asks the **uncached** name of every server that has **not yet given a usable
+  answer** (`NOERROR` or `NXDOMAIN`), with a limit of 1 s per query. The cached name is not asked
+  in a series (`cached_ms` and `cached_result` are empty). The series ends when **all servers have
+  answered**, or 10 ticks after the last change (a server that answers is a change, so is another
+  result of a server), at most 60. The servers are read again every tick, so one that is handed out
+  late is asked too.
+* A new automatic series (another connect or roam) **cancels the running one**, so at most one
+  request per second leaves the program. A cancelled series simply ends with its last row.
+* The **manual** check (`trigger = manual`) is **one try** with the normal limits (HTTP 5 s, DNS
+  2 s) and all three DNS queries; its rows have `tick` = 1.
+
+General rules:
+
+* **`ts_ms` is the start of that try; the row is written when the try ends.** Rows of one series
+  are in `tick` order. Overlapping runs (a manual check during a series) can interleave – sort
+  before a time join.
+* **After Stop** the files stay open for checks that are still running, **at most 10 s**; their
+  remaining rows are written. The passive tables stop at once. A check that began before recording
+  started but ends during it leaves rows from then on.
+* Each try takes its DNS servers from the adapter's current network details, at the time it runs.
+* First columns of both tables: `ts_ms, session, assoc, ssid, bssid` – the association the check
+  was started on and the AP it was started for – then `run`, the check's own id, `tick` and
+  `trigger`. **All tries of a series share `run`, `probe_id` / `check_id`, `assoc`, `bssid`.**
+
+### `active_probes` – HTTP check, one row per try
 
 | column | type | meaning |
 |---|---|---|
-| `run`, `probe_id` | int | keys (section 3) |
+| `run`, `probe_id` | int | keys (section 3); `probe_id` is the same for the whole series |
+| `tick` | int | number of the try within the series, 1 for the first (and only, for `manual`). Counted from the start of the series, so try `n` starts about `n − 1` seconds after try 1 |
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `url` | text | the URL asked (plain `http://` – HTTPS is not implemented) |
-| `outcome` | text | `ok` (status 2xx/3xx; for `…/generate_204` only 204), `http_error` (other status – on `generate_204` also 200, which is what a captive portal answers), `dns_error`, `tcp_refused`, `tls_error`, `timeout` |
-| `detail` | text | the line shown in the UI (`OK · 24 ms`, `HTTP 503 · 80 ms`, `Timeout after 3000 ms` …); text for people, parse the numeric columns instead |
-| `duration_ms` | int | start of the check until its result, **whatever the result** (answer, error or timeout); includes name resolution and connecting |
+| `outcome` | text | `ok` (the expected code: 204 for `…/generate_204`, else 200), `response` (an answer with **any other status**, see `status` – e.g. `302`, `418`, `504`, or the `200` of a captive portal on `generate_204`), `http_error` (an answer that is no HTTP status line, or an invalid URL), `dns_error`, `tcp_refused`, `tls_error`, `timeout` |
+| `detail` | text | the line shown in the UI (`204 · 24 ms`, `504 · 80 ms`, `Timeout after 1000 ms` …); text for people, parse the numeric columns instead |
+| `duration_ms` | int | start of the try until its result, **whatever the result** (answer, error or timeout); includes name resolution and connecting |
 | `status` | int | HTTP status of the answer; empty if there was none (network errors, unreadable answer, invalid URL) |
 | `dns_ms` | int | time the **HTTP check itself** needed to resolve the name through the system resolver (what an application experiences, caches included); empty if the lookup failed or the host is an IP address. **Not** the result of the DNS check |
 
-### `active_dns` – DNS check, one row per DNS server of one check
+Reading a series: a series that ends with `ok` succeeded; every row before it is how the network
+settled (*settling*, not an outage). The **time until ready** is the first `ok` row's
+`ts_ms + duration_ms` minus the `ts_ms` of `tick` 1 (formula and code under "Start here"). A series
+whose last row is not `ok` ended without the expected answer; the kinds of failure in its rows say
+where it stuck (`timeout` – nothing came back; `dns_error` – the resolver; `response` – somebody
+answered, e.g. a captive portal).
 
-Per server the check asks a unique name that cannot exist (`wabbit-<random>.<domain>`, the resolver
-has to ask upstream – **uncached**, the answer is `NXDOMAIN`) and the domain itself twice (**cached**).
-At most three servers per check, in parallel; servers on loopback and link-local IPv6 are not asked.
+### `active_dns` – DNS check, one row per DNS server and try
+
+Per server a try asks a unique name that cannot exist (`wabbit-<random>.<domain>`, a fresh one every
+time, so the resolver has to ask upstream – **uncached**, the answer is `NXDOMAIN`). The **manual**
+check also asks the domain itself twice (**cached**). At most three servers per try, in parallel;
+servers on loopback and link-local IPv6 are not asked.
 
 | column | type | meaning |
 |---|---|---|
-| `run`, `check_id` | int | keys (section 3); all rows of one check share them, and `ts_ms` and the link columns |
+| `run`, `check_id` | int | keys (section 3); all rows of one series share them |
+| `tick` | int | number of the try within the series (as in `active_probes`). All servers asked in one tick share `tick` **and `ts_ms`**; later ticks ask only the servers that have not answered yet, so they have fewer rows |
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `domain` | text | the domain of the check (setting) |
-| `server` | text | the DNS server asked (IP address) |
-| `cached_ms`, `uncached_ms` | float | answer time in ms with two decimals; empty unless the answer was usable (`NOERROR` or `NXDOMAIN`) |
-| `cached_result`, `uncached_result` | text | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `rcode <n>`, `timeout`, or `error` (the query could not be sent – the reason is in `note`) |
+| `server` | text | the DNS server asked (IP address); **empty in a row that says there was nobody to ask** (see below) |
+| `cached_ms`, `uncached_ms` | float | answer time in ms with two decimals; empty unless the answer was usable (`NOERROR` or `NXDOMAIN`). `cached_*` are **always empty in a series** (not asked) |
+| `cached_result`, `uncached_result` | text | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `rcode <n>`, `timeout`, or `error` (the query could not be sent – the reason is in `note`); empty if that query was not asked |
 | `note` | text | empty if nothing is doubtful. Otherwise: why the numbers cannot be trusted (`answers a name that cannot exist …` – NXDOMAIN rewriting or a wildcard; `the resolver refused or failed the lookup`) and/or the reason for `error` (`queries failed: …`, `cached query failed: …`, `uncached query failed: …`), separated by `; ` |
 
-A DNS check that has **no server to ask** (none handed out, or only loopback/link-local ones) writes
-**no row**; the reason is only in the log.
+**No server to ask** (none handed out, or only loopback/link-local ones): the try writes **one row
+with an empty `server`** and the reason in `note` (`no DNS server of this adapter can be asked
+directly`); all result columns are empty. In a series that is repeated every tick, because the
+servers are read again – a late DHCP answer shows as the first row with a `server`.
+
+A server's time **until it answered**: `ts_ms + uncached_ms` of its first row with `NXDOMAIN` or
+`NOERROR`, minus the `ts_ms` of `tick` 1 (code under "Start here"). A server that never answers has
+only `timeout` rows; the series ends 10 ticks after the last change.
 
 ## 6 · What the files cannot tell
 
@@ -310,16 +395,23 @@ A DNS check that has **no server to ask** (none handed out, or only loopback/lin
   event reports is not either (Linux shows it in the falling counters). Very rarely an association
   is counted twice for one roam, when the sampled AP and the station counters change a tick apart.
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
-* **Active-table timestamps are start times**, the row order is completion order.
+* **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s, so
+  a slow answer (a resolver that needs 2 s) is a `timeout` in the series and shows its real time only
+  in a manual check. The abandoned request still ends in the background and warms the resolver cache
+  for the next try – the series therefore measures "when can the network answer within 1 s", not
+  "how long does the first lookup take".
 * **Counters are sampled**, not logged per frame: a roam between two samples shows in the difference
   of the surrounding rows; the 10 s window of `roaming` is a different, shorter view of the same data.
 * **A failed write** (disk full, folder gone) is shown in the recording panel as `CSV error: <table>:
-  <reason>`; the row is lost.
+  <reason>`; the row is lost. The message goes away with the next good write of the same table, and
+  when a recording starts.
+* **The series ends at a limit**, not when the network is fixed: after 10 ticks without a change or at
+  60 ticks. A failure in the last row means "not ready by then", not "never".
 
 ## 7 · Schema history
 
 | version | change |
 |---|---|
-| **0.8.13** | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. |
+| **0.8.13** | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
 | 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard (the full version history is in `CHANGELOG.md`) |

@@ -251,18 +251,23 @@ pub fn parse_status(head: &[u8]) -> Option<u16> {
     code.parse().ok()
 }
 
-/// 2xx/3xx = reachable. Exception `…/generate_204`: there anything other than 204
-/// indicates a captive portal or an intercepting proxy.
-pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
-    let ok = if path.ends_with("generate_204") {
-        status == 204
+/// The status a healthy network answers with: `204` for `…/generate_204`, `200` otherwise.
+pub fn expected_status(path: &str) -> u16 {
+    if path.ends_with("generate_204") {
+        204
     } else {
-        (200..400).contains(&status)
-    };
-    if ok {
+        200
+    }
+}
+
+/// Every HTTP answer is a result – the server, or a transparent proxy of the network, was
+/// reached. Only the expected status is `Ok`; any other one (a redirect, `418`, `504`, a captive
+/// portal's `200` on `generate_204`) is a [`ProbeOutcome::Response`] that carries its code.
+pub fn classify(status: u16, path: &str, rtt_ms: u32) -> ProbeOutcome {
+    if status == expected_status(path) {
         ProbeOutcome::Ok { rtt_ms, status }
     } else {
-        ProbeOutcome::HttpError { status, rtt_ms }
+        ProbeOutcome::Response { status, rtt_ms }
     }
 }
 
@@ -309,23 +314,43 @@ mod tests {
     }
 
     #[test]
-    fn captive_portal_detection() {
+    fn only_the_expected_status_is_ok_every_other_answer_keeps_its_code() {
+        assert_eq!(expected_status("/generate_204"), 204);
+        assert_eq!(expected_status("/"), 200);
         assert!(classify(204, "/generate_204", 5).is_ok());
+        assert!(classify(200, "/", 5).is_ok());
+        // a captive portal answers the 204 URL with a 200 – reached, but not what a healthy
+        // network says
         assert_eq!(
             classify(200, "/generate_204", 5),
-            ProbeOutcome::HttpError {
+            ProbeOutcome::Response {
                 status: 200,
                 rtt_ms: 5
             }
         );
-        assert!(classify(200, "/", 5).is_ok());
-        assert!(classify(302, "/", 5).is_ok());
-        assert_eq!(
-            classify(503, "/", 5),
-            ProbeOutcome::HttpError {
-                status: 503,
-                rtt_ms: 5
-            }
+        // 204 is no success for another URL, and redirects are an answer with a code, too
+        for (status, path) in [(204, "/"), (302, "/"), (418, "/"), (504, "/generate_204")] {
+            let o = classify(status, path, 5);
+            assert_eq!(o, ProbeOutcome::Response { status, rtt_ms: 5 });
+            assert!(o.is_response() && !o.is_ok());
+            assert_eq!(o.code(), "response");
+            assert_eq!(o.http_status(), Some(status));
+        }
+    }
+
+    #[test]
+    fn a_change_of_status_is_a_change_of_result_a_change_of_time_is_not() {
+        let r = |status, rtt_ms| ProbeOutcome::Response { status, rtt_ms };
+        assert!(r(504, 10).same_result(&r(504, 900)));
+        assert!(!r(504, 10).same_result(&r(503, 10)));
+        assert!(!r(504, 10).same_result(&ProbeOutcome::Timeout { after_ms: 1000 }));
+        assert!(
+            !ProbeOutcome::DnsError { duration_ms: 5 }
+                .same_result(&ProbeOutcome::Timeout { after_ms: 5 })
+        );
+        assert!(
+            ProbeOutcome::Timeout { after_ms: 1 }
+                .same_result(&ProbeOutcome::Timeout { after_ms: 2 })
         );
     }
 
@@ -360,7 +385,7 @@ mod tests {
         let p = serve_once(b"HTTP/1.1 200 OK\r\n\r\nPlease log in", true);
         assert!(matches!(
             go(&format!("http://127.0.0.1:{p}/generate_204")),
-            ProbeOutcome::HttpError { status: 200, .. }
+            ProbeOutcome::Response { status: 200, .. }
         ));
     }
 

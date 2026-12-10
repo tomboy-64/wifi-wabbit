@@ -291,6 +291,8 @@ pub fn probe_color(p: &ProbeState) -> Color32 {
         ProbeState::Off => MUTED,
         ProbeState::Pending => WARN,
         ProbeState::Done(o) if o.is_ok() => OK,
+        // an answer with another code: the server (or a proxy of the network) was reached
+        ProbeState::Done(o) if o.is_response() => WARN,
         ProbeState::Done(_) => BAD,
     }
 }

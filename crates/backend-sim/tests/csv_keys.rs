@@ -44,7 +44,7 @@ fn a_roam_is_joined_to_its_checks_and_every_table_names_the_link() {
         let (_, probes) = read_table(&dir, "active_probes");
         probes.iter().find(|p| p["run"] == roam["run"])?;
         let (_, dns) = read_table(&dir, "active_dns");
-        (dns.iter().filter(|d| d["run"] == roam["run"]).count() == 2).then_some(roam)
+        (dns.iter().filter(|d| d["run"] == roam["run"]).count() >= 2).then_some(roam)
     });
     mon.settings.lock().unwrap().recording = false;
     let roam = found.expect("no roam with a sample on the new AP and both of its checks");

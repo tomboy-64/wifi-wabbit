@@ -6,6 +6,7 @@
 //! grids lose columns. Nothing relies on horizontal scrolling except the
 //! roaming timeline, which is a time axis by nature.
 
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use eframe::egui::{
     self, Align, FontFamily, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
 };
 use wifi_wabbit_core::correlator::RoamingEvent;
-use wifi_wabbit_core::dns_probe::{DnsCheck, DnsReply, ServerCheck};
+use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
 
@@ -108,7 +109,7 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
                                     ui.label(match &v.probe {
                                         ProbeState::Off => muted("Check off"),
                                         ProbeState::Pending => RichText::new("checking …").color(WARN),
-                                        ProbeState::Done(o) => RichText::new(o.label()).color(color),
+                                        ProbeState::Done(o) => RichText::new(o.short()).color(color),
                                     });
                                 });
                                 if let Some(r) = &v.roam {
@@ -697,30 +698,35 @@ pub fn network_details(ui: &mut Ui, st: &UiState) {
 /// Rows of the check table that are visible at once; older ones are scrolled.
 const CHECK_ROWS_VISIBLE: usize = 30;
 
-const HTTP_BOX_TIP: &str = "HTTP check: requests the URL (below) through this adapter and shows the outcome with the time \
-the whole request took – OK, HTTP error, DNS error, TCP refused, TLS error or timeout.\n\
+const HTTP_BOX_TIP: &str = "HTTP check: requests the URL (below) through this adapter. Every answer is a result and shows its \
+status code and the time – the server, or a proxy of the network, was reached. Green = the expected code (204 for \
+…/generate_204, else 200), orange = another code, red = no answer (timeout, refused, DNS error).\n\
 Ticked = part of every online check, automatic or by \"Check\".";
 
-const DNS_BOX_TIP: &str = "DNS check: asks every DNS server of this adapter directly – for a name nobody can have cached (uncached) \
-and for a name just asked (cached). The difference is what the resolver needs upstream.\n\
+const DNS_BOX_TIP: &str = "DNS check: asks every DNS server of this adapter directly for a name nobody can have cached \
+(uncached) – the resolver has to look it up upstream. The \"Check\" button also asks for a name just asked (cached); \
+that time is in the tooltip of a line.\n\
 Servers on loopback (e.g. the systemd-resolved stub) are not asked.\n\
 Ticked = part of every online check, automatic or by \"Check\".";
 
-const CHECK_TIP: &str = "Runs the ticked checks now, in parallel, and adds one row to the table.\n\
-The same checks also run by themselves at start, after every connect and every AP change.\n\
-They generate traffic; results go to *_active_probes.csv and *_active_dns.csv, never into the passive tables.";
+const CHECK_TIP: &str = "Runs the ticked checks now, once, and adds one row to the table.\n\
+The same checks also run by themselves at start, after every connect and every AP change – there they retry \
+every second until the network answers as expected (HTTP: the expected code; DNS: every server), up to 10 s after the \
+last change, and show how long that took (+N s).\n\
+They generate traffic; results go to the *_active_probes.csv and *_active_dns.csv files, never into the passive tables.";
 
 const COL_WHEN_TIP: &str = "When the checks of this row started, what started them (program start, new connection, \
 AP change = roam, or the \"Check\" button) and the access point (last three bytes of its BSSID) the computer \
 was connected to. Hover a row for the details.";
 
-const COL_HTTP_TIP: &str = "Outcome of the HTTP check and how long the request took. Hover a result for the URL. \
+const COL_HTTP_TIP: &str = "Status code of the answer and how long the request took (or why there was none). \"+3 s\": the \
+result needed that long to appear; a trailing … means the check still retries. Hover a result for the URL. \
 \"–\" = the check was not ticked when this row ran.";
 
 const COL_DNS_TIP: &str = "One line per DNS server of the adapter, in the order the OS lists them (#1 first). \
-Dot: green = both answers usable, orange = the numbers look doubtful, red = no usable answer.\n\
-Numbers: answer time in ms, cached / uncached. Hover a line for the server's address and details. \
-\"–\" = the check was not ticked when this row ran.";
+Dot: green = usable answer, orange = the answer looks doubtful, red = no usable answer.\n\
+Number: answer time in ms for a name that is not cached; \"+3 s\" = the server needed that long to answer. \
+Hover a line for the server's address and details. \"–\" = the check was not ticked when this row ran.";
 
 const URL_TIP: &str = "Address requested by the HTTP check. It should answer quickly and without content \
 (the default returns an empty 204).";
@@ -768,24 +774,24 @@ pub fn active_probe(
                 s.check_now = true;
             }
         }
-        ui.add(
-            egui::Label::new(
-                if http_on || dns_on {
-                    muted("The ticked checks also run by themselves at start, after every connect and every AP change.")
-                } else {
-                    RichText::new("Nothing ticked: no check runs, neither by itself nor by \"Check\".")
-                        .color(WARN)
-                }
-                .small(),
-            )
-            .wrap(),
-        );
+        if !(http_on || dns_on) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Nothing ticked: no check runs, neither by itself nor by \"Check\".",
+                    )
+                    .color(WARN)
+                    .small(),
+                )
+                .wrap(),
+            );
+        }
 
         ui.add_space(6.0);
         if runs.is_empty() {
             ui.label(muted("no check yet"));
         } else {
-            check_table(ui, &runs);
+            check_table(ui, &runs, &st.breaks);
         }
 
         // What the checks ask for.
@@ -812,17 +818,6 @@ pub fn active_probe(
                 }
                 ui.end_row();
             });
-        ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(
-                muted(
-                    "Active results never go into the passive CSV files \
-                     (separate files *_active_probes.csv and *_active_dns.csv).",
-                )
-                .small(),
-            )
-            .wrap(),
-        );
     });
 }
 
@@ -841,10 +836,23 @@ fn cell(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     ui.with_layout(Layout::top_down(Align::Min), add).response
 }
 
+/// A run started this long before a break still counts as after it (the clocks of the event
+/// and of the run are not the same).
+const BREAK_SLACK_MS: i64 = 1_000;
+
+/// The row a break is drawn above: the first (newest) row that is older than the break.
+/// `runs.len()` = older than every row, so there is nothing below it to separate.
+fn break_slot(runs: &[CheckRun<'_>], b: &Break) -> usize {
+    runs.iter()
+        .position(|r| r.ts < b.ts - BREAK_SLACK_MS)
+        .unwrap_or(runs.len())
+}
+
 /// The runs, newest first: what was started together stands in one row, so one sees
-/// which HTTP and DNS checks happened in parallel. At most [`CHECK_ROWS_VISIBLE`] rows
-/// are visible at once, the older ones are scrolled.
-fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
+/// which HTTP and DNS checks happened in parallel. A red line marks a break (disconnect or
+/// roam) between two rows. At most [`CHECK_ROWS_VISIBLE`] rows are visible at once, the older
+/// ones are scrolled.
+fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>], breaks: &VecDeque<Break>) {
     let gap = 4.0;
     let max_col = ui.available_width() * 0.5;
     // Where the 31st row starts, measured while drawing and used for the height next frame:
@@ -854,7 +862,9 @@ fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
     let mut cut = None;
     let mut grid = |ui: &mut Ui| {
         let top = ui.cursor().min.y;
-        egui::Grid::new("check_run_grid")
+        // y of the top of every row, to draw the break lines afterwards
+        let mut row_top: Vec<f32> = Vec::with_capacity(runs.len());
+        let out = egui::Grid::new("check_run_grid")
             .num_columns(3)
             .spacing([12.0, gap])
             .max_col_width(max_col)
@@ -862,11 +872,7 @@ fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
             .show(ui, |ui| {
                 hint_label(ui, "When", Some(COL_WHEN_TIP));
                 hint_label(ui, "HTTP", Some(COL_HTTP_TIP));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    hint_label(ui, "DNS", Some(COL_DNS_TIP));
-                    ui.label(muted("cached / uncached ms").small());
-                });
+                hint_label(ui, "DNS", Some(COL_DNS_TIP));
                 ui.end_row();
                 for (i, r) in runs.iter().enumerate() {
                     let when = cell(ui, |ui| {
@@ -885,6 +891,7 @@ fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
                             r.bssid
                         ),
                     );
+                    row_top.push(when.rect.min.y - gap / 2.0);
                     if i == CHECK_ROWS_VISIBLE {
                         cut = Some(when.rect.min.y - top - gap / 2.0);
                     }
@@ -893,6 +900,24 @@ fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
                     ui.end_row();
                 }
             });
+        // a red line where the connection broke: above the first row that is older
+        let rect = out.response.rect;
+        for (n, b) in breaks.iter().enumerate() {
+            let Some(&y) = row_top.get(break_slot(runs, b)) else {
+                continue;
+            };
+            let line = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), y - 1.0),
+                egui::pos2(rect.right(), y + 1.0),
+            );
+            ui.painter().rect_filled(line, 0.0, BAD);
+            let hover = ui.interact(
+                line.expand2(egui::vec2(0.0, 3.0)),
+                ui.make_persistent_id(("check_break", n)),
+                egui::Sense::hover(),
+            );
+            tip_ui(hover, &format!("{}\n{}", fmt_datetime(b.ts), b.text));
+        }
     };
     if runs.len() > CHECK_ROWS_VISIBLE {
         ScrollArea::vertical()
@@ -911,24 +936,52 @@ fn check_table(ui: &mut Ui, runs: &[CheckRun<'_>]) {
     }
 }
 
+/// `+3 s` after a result that needed that long to appear; nothing if it was there right away.
+fn counter(ui: &mut Ui, at_ms: u32) {
+    if at_ms >= 1000 {
+        ui.label(muted(format!("+{} s", at_ms / 1000)).small());
+    }
+}
+
 fn http_cell(ui: &mut Ui, rec: Option<&ProbeRecord>) {
     let Some(p) = rec else {
         ui.label(muted("–"));
         return;
     };
-    let color = probe_color(&p.state);
+    let running = !matches!(p.state, ProbeState::Done(_));
+    let outcome = match &p.state {
+        ProbeState::Done(o) => Some(o),
+        _ => p.shown.as_ref(),
+    };
+    let color = match outcome {
+        Some(o) if o.is_ok() => OK,
+        Some(o) if o.is_response() => WARN,
+        Some(_) => BAD,
+        None => WARN,
+    };
     let r = ui
         .horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             dot(ui, color);
-            match &p.state {
-                ProbeState::Done(o) if o.is_ok() => ui.label(o.label()),
-                ProbeState::Done(o) => ui.label(RichText::new(o.label()).color(color)),
-                _ => ui.label(RichText::new("checking …").color(WARN)),
-            };
+            let mut text = outcome.map_or_else(|| "checking".to_string(), |o| o.short());
+            if running {
+                text.push_str(" …");
+            }
+            ui.label(RichText::new(text).color(if color == OK && !running {
+                ui.visuals().text_color()
+            } else {
+                color
+            }));
+            if outcome.is_some() {
+                counter(ui, p.shown_at_ms);
+            }
         })
         .response;
-    tip_ui(r, &format!("URL: {}", p.url));
+    let mut tip = format!("URL: {}", p.url);
+    if p.tries > 1 {
+        tip.push_str(&format!("\n{} attempts, one per second", p.tries));
+    }
+    tip_ui(r, &tip);
 }
 
 fn dns_cell(ui: &mut Ui, rec: Option<&DnsCheckRecord>) {
@@ -936,46 +989,50 @@ fn dns_cell(ui: &mut Ui, rec: Option<&DnsCheckRecord>) {
         ui.label(muted("–"));
         return;
     };
-    match &rec.state {
-        DnsCheckState::Pending => {
+    let running = rec.state == DnsCheckState::Pending;
+    if rec.lines.is_empty() {
+        if running && rec.tries == 0 {
             ui.label(RichText::new("checking …").color(WARN));
+            return;
         }
-        DnsCheckState::Done(c) if c.servers.is_empty() => {
-            let mut tip = c
-                .note
-                .clone()
-                .unwrap_or_else(|| "No DNS server was asked.".into());
-            for (ip, why) in &c.skipped {
-                tip.push_str(&format!("\nnot asked: {ip} – {why}"));
-            }
-            tip_ui(ui.label(RichText::new("no server asked").color(WARN)), &tip);
+        let note = match &rec.state {
+            DnsCheckState::Done(c) => c.note.clone(),
+            DnsCheckState::Pending => rec.note.clone(),
+        };
+        let mut tip = note.unwrap_or_else(|| "No DNS server was asked.".into());
+        for (ip, why) in &rec.skipped {
+            tip.push_str(&format!("\nnot asked: {ip} – {why}"));
         }
-        DnsCheckState::Done(c) => {
-            // One line per server: which of several succeeded is visible at a glance.
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let many = c.servers.len() > 1;
-                for (i, s) in c.servers.iter().enumerate() {
-                    dns_line(ui, many.then_some(i + 1), s, c);
-                }
-            });
-        }
+        let text = if running {
+            "no server asked …"
+        } else {
+            "no server asked"
+        };
+        tip_ui(ui.label(RichText::new(text).color(WARN)), &tip);
+        return;
     }
+    // One line per server: which of several succeeded is visible at a glance.
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let many = rec.lines.len() > 1;
+        for (i, l) in rec.lines.iter().enumerate() {
+            dns_line(ui, many.then_some(i + 1), l, rec, running);
+        }
+    });
 }
 
-/// `● #2  4.3 / 68.6` – dot (green / orange / red), server number if there are several,
-/// cached and uncached time. The tooltip has the address and the details.
-fn dns_line(ui: &mut Ui, number: Option<usize>, s: &ServerCheck, c: &DnsCheck) {
-    let color = if s.cached.rtt_ms().is_none() || s.uncached.rtt_ms().is_none() {
+/// `● #2  38.4 ms  +2 s` – dot (green / orange / red), server number if there are several, the
+/// uncached answer time (or why there was none) and how long the server needed to answer. The
+/// tooltip has the address and the details, the cached time included where it was asked.
+fn dns_line(ui: &mut Ui, number: Option<usize>, l: &DnsLine, rec: &DnsCheckRecord, running: bool) {
+    let s = &l.check;
+    let answered = s.answered();
+    let color = if !answered {
         BAD
     } else if s.note().is_some() {
         WARN
     } else {
         OK
-    };
-    let ms = |r: &DnsReply| match r.rtt_ms() {
-        Some(x) => mono(format!("{x:.1}")),
-        None => RichText::new(r.code()).color(BAD),
     };
     let line = ui
         .horizontal(|ui| {
@@ -984,26 +1041,39 @@ fn dns_line(ui: &mut Ui, number: Option<usize>, s: &ServerCheck, c: &DnsCheck) {
             if let Some(n) = number {
                 ui.label(muted(format!("#{n}")).small());
             }
-            ui.label(ms(&s.cached));
-            ui.label(muted("/"));
-            ui.label(ms(&s.uncached));
+            match s.uncached.rtt_ms() {
+                Some(x) => {
+                    ui.label(mono(format!("{x:.1} ms")));
+                }
+                None => {
+                    let mut t = s.uncached.code();
+                    if running {
+                        t.push_str(" …");
+                    }
+                    ui.label(RichText::new(t).color(BAD));
+                }
+            }
+            if answered {
+                counter(ui, l.at_ms);
+            }
         })
         .response;
 
-    let mut tip = format!(
-        "DNS server {}\ncached: {}\nuncached: {}",
-        s.server,
-        s.cached.short(),
-        s.uncached.short()
-    );
-    if let Some(d) = s.recursion_ms() {
-        tip.push_str(&format!(" (+{d:.0} ms upstream)"));
+    let mut tip = format!("DNS server {}\nuncached: {}", s.server, s.uncached.short());
+    if !matches!(s.cached, DnsReply::NotAsked) {
+        tip.push_str(&format!("\ncached: {}", s.cached.short()));
+        if let Some(d) = s.recursion_ms() {
+            tip.push_str(&format!(" (+{d:.0} ms upstream for the uncached name)"));
+        }
     }
-    tip.push_str(&format!("\ndomain: {}", c.domain));
+    tip.push_str(&format!("\ndomain: {}", rec.domain));
+    if rec.tries > 1 {
+        tip.push_str(&format!("\n{} rounds, one per second", rec.tries));
+    }
     if let Some(n) = s.note() {
         tip.push_str(&format!("\n\n{n}"));
     }
-    for (ip, why) in &c.skipped {
+    for (ip, why) in &rec.skipped {
         tip.push_str(&format!("\nnot asked: {ip} – {why}"));
     }
     tip_ui(line, &tip);
@@ -1153,6 +1223,9 @@ mod tests {
                     rtt_ms: 20,
                     status: 204,
                 }),
+                shown: None,
+                shown_at_ms: 0,
+                tries: 1,
             });
             st.dns_checks.push_back(DnsCheckRecord {
                 id: run,
@@ -1167,6 +1240,19 @@ mod tests {
                     skipped: vec![],
                     note: None,
                 }),
+                lines: vec![
+                    DnsLine {
+                        check: server("10.0.0.1"),
+                        at_ms: 0,
+                    },
+                    DnsLine {
+                        check: server("10.0.0.2"),
+                        at_ms: 0,
+                    },
+                ],
+                note: None,
+                skipped: Vec::new(),
+                tries: 1,
             });
         }
         st
@@ -1195,6 +1281,33 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         height
+    }
+
+    #[test]
+    fn a_break_stands_between_the_runs_before_it_and_the_runs_after_it() {
+        let run = |n: u64, ts: TimestampMs| CheckRun {
+            run: n,
+            ts,
+            bssid: Bssid([0, 0, 0, 0, 0, 1]),
+            trigger: ProbeTrigger::PostRoam,
+            http: None,
+            dns: None,
+        };
+        // newest first
+        let runs = [run(3, 300_000), run(2, 200_000), run(1, 100_000)];
+        let at = |ts| Break {
+            ts,
+            text: "Roamed".into(),
+        };
+        // between runs 2 and 3: the line is drawn above row 1 (run 2)
+        assert_eq!(break_slot(&runs, &at(250_000)), 1);
+        // the run that the break itself started counts as after it, within the clock slack
+        assert_eq!(break_slot(&runs, &at(200_500)), 2);
+        assert_eq!(break_slot(&runs, &at(200_000)), 2);
+        // before everything: nothing below it to separate
+        assert_eq!(break_slot(&runs, &at(50_000)), 3);
+        // after everything: above the first row
+        assert_eq!(break_slot(&runs, &at(900_000)), 0);
     }
 
     #[test]

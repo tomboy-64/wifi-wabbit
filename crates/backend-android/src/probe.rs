@@ -111,11 +111,17 @@ impl ActiveProbe for HttpProbe {
         self.probe_report(iface, url).outcome
     }
 
-    fn dns_check(&self, _iface: &str, servers: &[IpAddr], domain: &str) -> DnsCheck {
+    fn dns_check_with(
+        &self,
+        _iface: &str,
+        servers: &[IpAddr],
+        domain: &str,
+        opts: dns_probe::DnsOptions,
+    ) -> DnsCheck {
         let Some(handle) = wifi_handle() else {
             return DnsCheck::nothing(domain, "no Wi-Fi network to bind to");
         };
-        dns_probe::run_ips(&|addr| udp(addr, handle), servers, domain)
+        dns_probe::run_ips_opts(&|addr| udp(addr, handle), servers, domain, opts)
     }
 
     fn probe_report(&self, _iface: &str, url: &str) -> ProbeReport {

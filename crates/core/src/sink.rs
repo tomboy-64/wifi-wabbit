@@ -82,6 +82,11 @@ pub struct CsvSink {
     max_bytes: u64,
     tables: HashMap<&'static str, OpenTable>,
     seq: u32,
+    /// (retention, total cap), applied by [`maintain`](Self::maintain) – at the start and every
+    /// time a new file is opened, so a recording of weeks stays within the limits too.
+    limits: Option<(Duration, u64)>,
+    /// Files deleted by the limits since the last [`take_removed`](Self::take_removed).
+    removed: usize,
 }
 
 impl CsvSink {
@@ -93,7 +98,31 @@ impl CsvSink {
             max_bytes,
             tables: HashMap::new(),
             seq: 0,
+            limits: None,
+            removed: 0,
         })
+    }
+
+    /// Keep the folder within `retention` and `max_total` bytes, see [`maintain`](Self::maintain).
+    pub fn with_limits(mut self, retention: Duration, max_total: u64) -> Self {
+        self.limits = Some((retention, max_total));
+        self
+    }
+
+    /// Deletes what is older than the retention and then the oldest files while the total is
+    /// over the cap (the files this sink has open are never touched). Does nothing without
+    /// [`with_limits`](Self::with_limits). Errors are ignored: the limits are housekeeping.
+    pub fn maintain(&mut self) {
+        let Some((age, cap)) = self.limits else {
+            return;
+        };
+        self.removed += self.prune(age).unwrap_or(0);
+        self.removed += self.enforce_total_cap(cap).unwrap_or(0);
+    }
+
+    /// How many files the limits deleted since the last call.
+    pub fn take_removed(&mut self) -> usize {
+        std::mem::take(&mut self.removed)
     }
 
     pub fn dir(&self) -> &Path {
@@ -133,6 +162,8 @@ impl CsvSink {
         if rotate {
             let t = self.open_new(table, header)?;
             self.tables.insert(table, t);
+            // a new file is the moment the folder grows: keep it within the limits
+            self.maintain();
         }
         let t = self.tables.get_mut(table).expect("just created");
         let line = format!("{}\n", row(fields));
@@ -153,13 +184,16 @@ impl CsvSink {
         v
     }
 
-    /// Deletes `*.csv` in the log directory that are older than `max_age`.
+    /// Deletes `*.csv` in the log directory that are older than `max_age`. A file this sink has
+    /// open stays, however long nothing was written to it (a rarely used table).
     pub fn prune(&self, max_age: Duration) -> io::Result<usize> {
         let now = SystemTime::now();
+        let open = self.current_files();
         let mut removed = 0;
         for e in fs::read_dir(&self.dir)? {
             let p = e?.path();
             if p.extension().is_some_and(|x| x == "csv")
+                && !open.contains(&p)
                 && let Ok(age) = fs::metadata(&p)
                     .and_then(|m| m.modified())
                     .map(|m| now.duration_since(m).unwrap_or_default())
@@ -220,15 +254,16 @@ duration_ms,retries_before,rx_errors_before,beacon_loss_before,rssi_before,infer
 finding";
 pub const H_EVENTS: &str = "ts_ms,session,assoc,ssid,bssid,kind,detail";
 pub const H_ANOMALIES: &str = "ts_ms,session,assoc,ssid,bssid,metric,value,baseline,text";
-/// One row per HTTP check. `ts_ms` = start of the check, the row is written when it ends.
+/// One row per HTTP attempt (`tick`: 1 for a single check, 1, 2, … in the series after a connect
+/// or roam). `ts_ms` = start of the attempt, the row is written when it ends.
 /// `duration_ms` = start until result, whatever the result; `status` = HTTP status (empty without
-/// a valid answer); `dns_ms` = name resolution time of the check itself (empty = not measured,
+/// a valid answer); `dns_ms` = name resolution time of the attempt itself (empty = not measured,
 /// e.g. the lookup failed) – the measurement of the HTTP check, not of the DNS check.
-pub const H_ACTIVE_PROBES: &str = "ts_ms,session,assoc,ssid,bssid,run,probe_id,trigger,url,outcome,\
-detail,duration_ms,status,dns_ms";
-/// One row per DNS server of one check (`dns_probe`); times in ms, empty = not measurable.
-pub const H_ACTIVE_DNS: &str = "ts_ms,session,assoc,ssid,bssid,run,check_id,trigger,domain,server,\
-cached_ms,cached_result,uncached_ms,uncached_result,note";
+pub const H_ACTIVE_PROBES: &str = "ts_ms,session,assoc,ssid,bssid,run,probe_id,tick,trigger,url,\
+outcome,detail,duration_ms,status,dns_ms";
+/// One row per DNS server asked in one tick (`dns_probe`); times in ms, empty = not measurable or not asked.
+pub const H_ACTIVE_DNS: &str = "ts_ms,session,assoc,ssid,bssid,run,check_id,tick,trigger,domain,\
+server,cached_ms,cached_result,uncached_ms,uncached_result,note";
 
 pub fn ts_cell(ts: TimestampMs) -> String {
     ts.to_string()
@@ -378,15 +413,62 @@ mod tests {
     }
 
     #[test]
-    fn retention_loescht_alte_dateien() {
+    fn retention_loescht_alte_dateien_aber_nie_eine_offene() {
         let dir = tmp("ret");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("old.csv"), b"x").unwrap();
         let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
         s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()])
             .unwrap();
         s.flush();
         assert_eq!(s.prune(Duration::from_secs(3600)).unwrap(), 0);
         std::thread::sleep(Duration::from_millis(30));
+        // the old file goes, the one being written stays although it is just as "old"
         assert_eq!(s.prune(Duration::from_millis(1)).unwrap(), 1);
+        assert!(!dir.join("old.csv").exists());
+        assert_eq!(s.current_files().len(), 1);
+        assert!(s.current_files()[0].exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_limits_are_kept_while_recording_every_new_file_checks_them() {
+        let dir = tmp("rotlimit");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..4 {
+            fs::write(dir.join(format!("old_{i}.csv")), vec![b'x'; 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        // 400 B of foreign files, cap 250 B; the sink rotates at 60 B
+        let mut s = CsvSink::new(&dir, 60)
+            .unwrap()
+            .with_limits(Duration::from_secs(3600), 250);
+        assert_eq!(s.take_removed(), 0, "nothing happens before the first file");
+        s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()])
+            .unwrap();
+        assert_eq!(
+            s.take_removed(),
+            2,
+            "the first file already trims 400 B to 200 B"
+        );
+        assert_eq!(s.take_removed(), 0, "the counter is taken");
+        // fill: every rotation opens a new file and trims again; the open file survives
+        for i in 0..20 {
+            s.append(
+                "events",
+                H_EVENTS,
+                &[i.to_string(), "aaaaaaaaaa".into(), "b".into()],
+            )
+            .unwrap();
+        }
+        s.flush();
+        let total: u64 = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(total <= 250 + 60, "{total} B in the folder");
+        assert!(s.take_removed() > 0);
+        assert!(s.current_files().iter().all(|p| p.exists()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

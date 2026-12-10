@@ -3,19 +3,24 @@
 //! `UiState` and only writes `Settings`.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::correlator::{Anomaly, Correlator, CorrelatorConfig, RoamingEvent};
-use crate::dns_probe::{self, DnsCheck};
+use crate::dns_probe::{self, DnsCheck, DnsOptions, ServerCheck};
 use crate::events::DiagEvent;
 use crate::models::*;
 use crate::sink::*;
 use crate::traits::*;
+
+mod series;
+pub use series::Timing;
+use series::{Busy, CheckEnv, Job};
 
 /// RSSI graph window; samples are timestamped, so the time axis does not depend on the poll interval.
 pub const RSSI_WINDOW_MS: i64 = 120_000;
@@ -26,11 +31,14 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 const DETAILS_EVERY: Duration = Duration::from_secs(5);
 /// How long an AP of the connected SSID stays listed after it was last seen in a scan.
 pub const OWN_AP_KEEP_MS: i64 = 30 * 60_000;
-/// After a (re)connect: wait this long after an IPv4 address shows up before the online
-/// check (routes/DNS need a moment) …
-const CONNECT_PROBE_DELAY: Duration = Duration::from_secs(1);
+/// After a (re)connect the online check starts when the interface has an IPv4 address (the
+/// series retries while routes and DNS come up) …
 /// … and at most this long for the address; then check anyway (a failing check is evidence).
 const CONNECT_PROBE_MAX_WAIT: Duration = Duration::from_secs(20);
+/// After a Stop the files stay open at most this long for checks that are still running.
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
+/// Two breaks (disconnect, roam) this close are one for the red line in the check table.
+const BREAK_MERGE_MS: i64 = 5_000;
 /// Below this, a gap in the connection is a roam transition, not a new connection.
 const RECONNECT_AFTER: Duration = Duration::from_secs(3);
 /// No second automatic check this soon after another one (roam + connect event of one change).
@@ -168,7 +176,14 @@ pub struct ProbeRecord {
     pub url: String,
     pub bssid: Bssid,
     pub trigger: ProbeTrigger,
+    /// `Pending` while the series runs, then `Done` with the last result.
     pub state: ProbeState,
+    /// The latest result of the series, also while it still runs (`None` before the first).
+    pub shown: Option<ProbeOutcome>,
+    /// How many ms after the start of the series that result first appeared (0 = right away).
+    pub shown_at_ms: u32,
+    /// Attempts so far.
+    pub tries: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +199,14 @@ pub enum DnsCheckState {
     Done(DnsCheck),
 }
 
+/// The latest result for one DNS server and when it first looked like that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DnsLine {
+    pub check: ServerCheck,
+    /// Ms after the start of the series; 0 = right away.
+    pub at_ms: u32,
+}
+
 /// One run of the active DNS check (`dns_probe`).
 #[derive(Clone, Debug)]
 pub struct DnsCheckRecord {
@@ -194,7 +217,22 @@ pub struct DnsCheckRecord {
     pub bssid: Bssid,
     pub trigger: ProbeTrigger,
     pub domain: String,
+    /// `Pending` while the series runs, then `Done` with the last result of every server.
     pub state: DnsCheckState,
+    /// The latest result per server, also while the series runs.
+    pub lines: Vec<DnsLine>,
+    /// Why there is nobody to ask, while that is so.
+    pub note: Option<String>,
+    pub skipped: Vec<(IpAddr, &'static str)>,
+    /// Attempts so far.
+    pub tries: u32,
+}
+
+/// A break in the connection – a disconnect or a roam – for the red line in the check table.
+#[derive(Clone, Debug)]
+pub struct Break {
+    pub ts: TimestampMs,
+    pub text: String,
 }
 
 /// One row of the online-check table: the checks that were started together.
@@ -308,6 +346,8 @@ pub struct UiState {
     pub probes: VecDeque<ProbeRecord>,
     /// The active DNS checks, oldest first (separate axis, own CSV `*_active_dns.csv`).
     pub dns_checks: VecDeque<DnsCheckRecord>,
+    /// Disconnects and roams, oldest first.
+    pub breaks: VecDeque<Break>,
     pub csv_files: Vec<PathBuf>,
     /// The running recording or, after the stop, the last one.
     pub recording_span: Option<RecordingSpan>,
@@ -322,6 +362,11 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn spawn(src: Sources, log_dir: PathBuf, waker: Waker) -> Monitor {
+        Self::spawn_with(src, log_dir, waker, Timing::SETTLE)
+    }
+
+    /// [`Monitor::spawn`] with another clock for the series after a connect or roam (tests).
+    pub fn spawn_with(src: Sources, log_dir: PathBuf, waker: Waker, timing: Timing) -> Monitor {
         let settings = Arc::new(Mutex::new(Settings::default()));
         let state = Arc::new(Mutex::new(UiState {
             source_label: src.label.clone(),
@@ -355,6 +400,11 @@ impl Monitor {
             last_conn_ssid: None,
             connect_pending: None,
             last_auto_probe: None,
+            timing,
+            series_cancel: Arc::new(AtomicBool::new(false)),
+            pending: Arc::new(AtomicUsize::new(0)),
+            closing_since: None,
+            closing: Arc::new(AtomicBool::new(false)),
         };
         thread::Builder::new()
             .name("wabbit-monitor".into())
@@ -398,9 +448,42 @@ fn append_row(
     header: &str,
     fields: &[String],
 ) {
-    let written = lock(sink).as_mut().map(|s| s.append(table, header, fields));
-    if let Some(Err(e)) = written {
-        lock(state).csv_error = Some(format!("{table}: {e}"));
+    let (written, removed) = {
+        let mut guard = lock(sink);
+        match guard.as_mut() {
+            Some(s) => {
+                let w = s.append(table, header, fields);
+                (Some(w), s.take_removed())
+            }
+            None => (None, 0),
+        }
+    };
+    let mut st = lock(state);
+    match written {
+        Some(Err(e)) => st.csv_error = Some(format!("{table}: {e}")),
+        // the next good write of the table that failed clears its message
+        Some(Ok(()))
+            if st
+                .csv_error
+                .as_deref()
+                .is_some_and(|m| m.starts_with(&format!("{table}: "))) =>
+        {
+            st.csv_error = None;
+        }
+        Some(Ok(())) => {}
+        None => {}
+    }
+    if removed > 0 {
+        push_capped(&mut st.log, removed_line(removed), MAX_LOG);
+    }
+}
+
+/// The log line for files that the retention or the size cap deleted.
+fn removed_line(n: usize) -> LogLine {
+    LogLine {
+        ts: now_ms(),
+        level: LogLevel::Info,
+        text: format!("Deleted {n} old CSV file(s): older than 90 days or over the 2 GiB limit"),
     }
 }
 
@@ -656,6 +739,16 @@ struct Worker {
     last_conn_ssid: Option<String>,
     connect_pending: Option<(Instant, ProbeTrigger)>,
     last_auto_probe: Option<Instant>,
+    /// The clock of the series after a connect or roam.
+    timing: Timing,
+    /// Stops the running series when a newer one starts: one clock, one request per second.
+    series_cancel: Arc<AtomicBool>,
+    /// Check threads that are running; the recording is not closed while there are some.
+    pending: Arc<AtomicUsize>,
+    /// Since when the recording is waiting for running checks to end (after Stop).
+    closing_since: Option<Instant>,
+    /// Set from Stop until the files are closed: passive rows are no longer written.
+    closing: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -672,6 +765,11 @@ impl Worker {
     }
 
     fn rec(&self, table: &'static str, header: &str, fields: Vec<String>) {
+        // after Stop only the checks that are still running write (their rows are the point
+        // of waiting)
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
         append_row(&self.sink, &self.state, table, header, &fields);
     }
 
@@ -703,20 +801,29 @@ impl Worker {
         }
     }
 
-    fn handle_recording(&self, want: bool) {
+    fn handle_recording(&mut self, want: bool) {
         let mut guard = lock(&self.sink);
         match (want, guard.is_some()) {
             (true, false) => match CsvSink::new(&self.log_dir, DEFAULT_MAX_BYTES) {
                 Ok(s) => {
-                    let _ = s.prune(DEFAULT_RETENTION);
-                    let _ = s.enforce_total_cap(DEFAULT_MAX_TOTAL_BYTES);
+                    let mut s = s.with_limits(DEFAULT_RETENTION, DEFAULT_MAX_TOTAL_BYTES);
+                    s.maintain();
+                    let removed = s.take_removed();
                     *guard = Some(s);
                     drop(guard);
-                    lock(&self.state).recording_span = Some(RecordingSpan {
+                    self.closing_since = None;
+                    self.closing.store(false, Ordering::Relaxed);
+                    let mut st = lock(&self.state);
+                    st.csv_error = None;
+                    st.recording_span = Some(RecordingSpan {
                         from: now_ms(),
                         to: None,
                         dir: self.log_dir.clone(),
                     });
+                    drop(st);
+                    if removed > 0 {
+                        push_capped(&mut lock(&self.state).log, removed_line(removed), MAX_LOG);
+                    }
                     self.log(
                         LogLevel::Info,
                         format!("Recording started, files in {}", self.log_dir.display()),
@@ -730,32 +837,64 @@ impl Worker {
                 }
             },
             (false, true) => {
-                if let Some(s) = guard.as_mut() {
-                    s.flush();
-                }
-                *guard = None;
-                drop(guard);
-                let span = {
-                    let mut st = lock(&self.state);
-                    if let Some(span) = st.recording_span.as_mut() {
-                        span.to = Some(now_ms());
+                if self.closing_since.is_none() {
+                    // Stop: passive rows end now, the files stay open for checks that are
+                    // still running (at most CLOSE_WAIT) – the roam just tested is the one
+                    // whose check is likely still on its way
+                    self.closing_since = Some(Instant::now());
+                    self.closing.store(true, Ordering::Relaxed);
+                    if let Some(s) = guard.as_mut() {
+                        s.flush();
                     }
-                    st.recording_span.clone()
-                };
-                match span {
-                    Some(span) => self.log(
-                        LogLevel::Info,
-                        format!(
-                            "Recording stopped, files in {}, {}",
-                            span.dir.display(),
-                            span.timeframe()
-                        ),
-                    ),
-                    None => self.log(LogLevel::Info, "Recording stopped"),
+                    let span = {
+                        let mut st = lock(&self.state);
+                        if let Some(span) = st.recording_span.as_mut() {
+                            span.to = Some(now_ms());
+                        }
+                        st.recording_span.clone()
+                    };
+                    match span {
+                        Some(span) => {
+                            drop(guard);
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Recording stopped, files in {}, {}",
+                                    span.dir.display(),
+                                    span.timeframe()
+                                ),
+                            );
+                        }
+                        None => {
+                            drop(guard);
+                            self.log(LogLevel::Info, "Recording stopped");
+                        }
+                    }
+                    return;
+                }
+                let waited = self
+                    .closing_since
+                    .is_some_and(|t| t.elapsed() >= CLOSE_WAIT);
+                if self.pending.load(Ordering::SeqCst) == 0 || waited {
+                    if let Some(s) = guard.as_mut() {
+                        s.flush();
+                    }
+                    *guard = None;
+                    self.closing_since = None;
+                    self.closing.store(false, Ordering::Relaxed);
                 }
             }
             (true, true) => {
-                if let Some(s) = guard.as_mut() {
+                if self.closing_since.is_some() {
+                    // Record again before the files were closed: close the old recording now,
+                    // the new one starts with the next tick
+                    if let Some(s) = guard.as_mut() {
+                        s.flush();
+                    }
+                    *guard = None;
+                    self.closing_since = None;
+                    self.closing.store(false, Ordering::Relaxed);
+                } else if let Some(s) = guard.as_mut() {
                     s.flush();
                     let files = s.current_files();
                     drop(guard);
@@ -793,6 +932,7 @@ impl Worker {
             self.last_conn_ssid = None;
             self.connect_pending = None;
             self.last_auto_probe = None;
+            self.series_cancel.store(true, Ordering::Relaxed);
             self.correlator = Correlator::new(CorrelatorConfig::default());
             self.assoc.forget();
             let mut st = lock(&self.state);
@@ -1069,6 +1209,9 @@ impl Worker {
             ),
         };
         self.log(level, text.clone());
+        if matches!(ev, DiagEvent::Disconnect { .. } | DiagEvent::Roam { .. }) {
+            self.note_break(ev.ts(), &text);
+        }
         if matches!(ev, DiagEvent::BeaconLoss { .. }) {
             self.correlator.on_beacon_loss(ev.ts());
         }
@@ -1236,10 +1379,7 @@ impl Worker {
         }
         let waited = since.elapsed();
         match conn {
-            Some(c)
-                if (c.ipv4.is_some() && waited >= CONNECT_PROBE_DELAY)
-                    || waited >= CONNECT_PROBE_MAX_WAIT =>
-            {
+            Some(c) if c.ipv4.is_some() || waited >= CONNECT_PROBE_MAX_WAIT => {
                 self.connect_pending = None;
                 self.last_auto_probe = Some(Instant::now());
                 let link = self.assoc.current();
@@ -1277,9 +1417,11 @@ impl Worker {
 
     /// Starts the selected checks (HTTP, DNS) together as **one run**, so the online-check pane
     /// can show what ran in parallel and the CSV rows of both carry the same `run`.
-    /// `None` if no check is selected.
+    /// After a connect, a roam or at the start they run as a series on one clock (see
+    /// [`series`]); a newer series replaces the one still running. The manual check is a single
+    /// attempt. `None` if no check is selected.
     fn start_checks(
-        &self,
+        &mut self,
         iface: &str,
         cfg: &Settings,
         bssid: Bssid,
@@ -1290,205 +1432,116 @@ impl Worker {
             return None;
         }
         let run = self.probe_seq.fetch_add(1, Ordering::Relaxed);
-        let http = cfg
-            .probe_enabled
-            .then(|| self.spawn_probe(run, iface, &cfg.probe_url, bssid, link, trigger));
+        let series = trigger != ProbeTrigger::Manual;
+        let cancel = if series {
+            // one clock, one request per second: the series that is still running ends here
+            let fresh = Arc::new(AtomicBool::new(false));
+            let old = std::mem::replace(&mut self.series_cancel, fresh.clone());
+            old.store(true, Ordering::Relaxed);
+            fresh
+        } else {
+            Arc::new(AtomicBool::new(false))
+        };
+        // the link the checks are about is the AP they were started for
+        let link = LinkCtx {
+            bssid: Some(bssid),
+            ..link.clone()
+        };
+        let job = |id: u64| Job {
+            run,
+            id,
+            iface: iface.to_string(),
+            bssid,
+            link: link.clone(),
+            trigger,
+            series,
+            cancel: cancel.clone(),
+        };
+        let http = cfg.probe_enabled.then(|| {
+            let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
+            let url = cfg.probe_url.clone();
+            push_capped(
+                &mut lock(&self.state).probes,
+                ProbeRecord {
+                    id,
+                    run,
+                    ts: now_ms(),
+                    url: url.clone(),
+                    bssid,
+                    trigger,
+                    state: ProbeState::Pending,
+                    shown: None,
+                    shown_at_ms: 0,
+                    tries: 0,
+                },
+                MAX_LIST,
+            );
+            let (env, job, busy) = (self.env(), job(id), Busy::start(&self.pending));
+            thread::spawn(move || series::run_http(env, job, url, busy));
+            id
+        });
         if cfg.dns_enabled {
-            self.spawn_dns_check(run, iface, &cfg.dns_domain, bssid, link, trigger);
+            let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
+            let domain = cfg.dns_domain.clone();
+            push_capped(
+                &mut lock(&self.state).dns_checks,
+                DnsCheckRecord {
+                    id,
+                    run,
+                    ts: now_ms(),
+                    bssid,
+                    trigger,
+                    domain: domain.clone(),
+                    state: DnsCheckState::Pending,
+                    lines: Vec::new(),
+                    note: None,
+                    skipped: Vec::new(),
+                    tries: 0,
+                },
+                MAX_LIST,
+            );
+            let (env, job, busy) = (self.env(), job(id), Busy::start(&self.pending));
+            thread::spawn(move || series::run_dns(env, job, domain, busy));
         }
         Some(StartedRun { run, http })
     }
 
-    /// The active DNS check on its own thread: it asks the DNS servers the adapter got
-    /// (as shown in the network details), so it neither waits for nor delays the HTTP check.
-    fn spawn_dns_check(
-        &self,
-        run: u64,
-        iface: &str,
-        domain: &str,
-        bssid: Bssid,
-        link: &LinkCtx,
-        trigger: ProbeTrigger,
-    ) {
-        let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
-        let ts = now_ms();
-        push_capped(
-            &mut lock(&self.state).dns_checks,
-            DnsCheckRecord {
-                id,
-                run,
-                ts,
-                bssid,
-                trigger,
-                domain: domain.into(),
-                state: DnsCheckState::Pending,
-            },
-            MAX_LIST,
-        );
-        let (probe, connection, state, sink, waker) = (
-            self.src.probe.clone(),
-            self.src.connection.clone(),
-            self.state.clone(),
-            self.sink.clone(),
-            self.waker.clone(),
-        );
-        let session = self.session;
-        // the AP the check was started for, which is what the check says about
-        let link = LinkCtx {
-            bssid: Some(bssid),
-            ..link.clone()
-        };
-        let (iface, domain) = (iface.to_string(), domain.to_string());
-        thread::spawn(move || {
-            // Read the servers fresh: right after a connect the periodic network details can
-            // still describe the previous network (they are refreshed every few seconds).
-            let servers: Vec<std::net::IpAddr> = match connection.details(&iface) {
-                Ok(d) => {
-                    let s = d.dns.clone();
-                    lock(&state).details = Some(d);
-                    s
-                }
-                Err(_) => lock(&state)
-                    .details
-                    .as_ref()
-                    .map(|d| d.dns.clone())
-                    .unwrap_or_default(),
-            };
-            let check = probe.dns_check(&iface, &servers, &domain);
-            {
-                let mut st = lock(&state);
-                if let Some(r) = st.dns_checks.iter_mut().find(|r| r.id == id) {
-                    r.state = DnsCheckState::Done(check.clone());
-                }
-                let level = if check.servers.is_empty()
-                    || check.servers.iter().any(|s| s.note().is_some())
-                {
-                    LogLevel::Warn
-                } else {
-                    LogLevel::Info
-                };
-                push_capped(
-                    &mut st.log,
-                    LogLine {
-                        ts: now_ms(),
-                        level,
-                        text: format!(
-                            "DNS check ({}) {}: {}",
-                            trigger.label(),
-                            bssid.short(),
-                            check.summary()
-                        ),
-                    },
-                    MAX_LOG,
-                );
-            }
-            // Separate axis, separate file – one row per server.
-            for r in &check.servers {
-                let mut f = lead(ts, session, &link);
-                f.extend([
-                    run.to_string(),
-                    id.to_string(),
-                    trigger.label().into(),
-                    check.domain.clone(),
-                    r.server.to_string(),
-                    opt(r.cached.rtt_ms().map(|v| format!("{v:.2}"))),
-                    r.cached.code(),
-                    opt(r.uncached.rtt_ms().map(|v| format!("{v:.2}"))),
-                    r.uncached.code(),
-                    r.csv_note(),
-                ]);
-                append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &f);
-            }
-            waker();
-        });
+    /// What a check thread needs.
+    fn env(&self) -> CheckEnv {
+        CheckEnv {
+            probe: self.src.probe.clone(),
+            connection: self.src.connection.clone(),
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+            waker: self.waker.clone(),
+            session: self.session,
+            timing: self.timing,
+            stop: self.stop.clone(),
+        }
     }
 
-    fn spawn_probe(
-        &self,
-        run: u64,
-        iface: &str,
-        url: &str,
-        bssid: Bssid,
-        link: &LinkCtx,
-        trigger: ProbeTrigger,
-    ) -> u64 {
-        let id = self.probe_seq.fetch_add(1, Ordering::Relaxed);
-        let ts = now_ms();
-        push_capped(
-            &mut lock(&self.state).probes,
-            ProbeRecord {
-                id,
-                run,
-                ts,
-                url: url.into(),
-                bssid,
-                trigger,
-                state: ProbeState::Pending,
-            },
-            MAX_LIST,
-        );
-
-        let (probe, state, sink, waker) = (
-            self.src.probe.clone(),
-            self.state.clone(),
-            self.sink.clone(),
-            self.waker.clone(),
-        );
-        let session = self.session;
-        let link = LinkCtx {
-            bssid: Some(bssid),
-            ..link.clone()
-        };
-        let (iface, url) = (iface.to_string(), url.to_string());
-        thread::spawn(move || {
-            let report = probe.probe_report(&iface, &url);
-            let outcome = report.outcome;
-            {
-                let mut st = lock(&state);
-                if let Some(p) = st.probes.iter_mut().find(|p| p.id == id) {
-                    p.state = ProbeState::Done(outcome.clone());
-                }
-                if let Some(v) = st.visits.iter_mut().rev().find(|v| v.probe_id == Some(id)) {
-                    v.probe = ProbeState::Done(outcome.clone());
-                }
-                let level = if outcome.is_ok() {
-                    LogLevel::Info
-                } else {
-                    LogLevel::Error
-                };
-                let who = trigger.label();
-                push_capped(
-                    &mut st.log,
-                    LogLine {
-                        ts: now_ms(),
-                        level,
-                        text: format!(
-                            "Online check ({who}) {}: {}",
-                            bssid.short(),
-                            outcome.label()
-                        ),
-                    },
-                    MAX_LOG,
-                );
-            }
-            // Separate axis, separate file – never into the passive tables.
-            let mut f = lead(ts, session, &link);
-            f.extend([
-                run.to_string(),
-                id.to_string(),
-                trigger.label().into(),
-                url,
-                outcome.code().into(),
-                outcome.label(),
-                outcome.duration_ms().to_string(),
-                opt(outcome.http_status()),
-                opt(report.dns_ms),
-            ]);
-            append_row(&sink, &state, "active_probes", H_ACTIVE_PROBES, &f);
-            waker();
-        });
-        id
+    /// Remembers a disconnect or roam for the red line in the check table.
+    fn note_break(&self, ts: TimestampMs, text: &str) {
+        push_break(&mut lock(&self.state).breaks, ts, text);
     }
+}
+
+/// A disconnect and the reconnect that follows it within a few seconds are one break.
+fn push_break(breaks: &mut VecDeque<Break>, ts: TimestampMs, text: &str) {
+    if breaks
+        .back()
+        .is_some_and(|b| (ts - b.ts).abs() <= BREAK_MERGE_MS)
+    {
+        return;
+    }
+    push_capped(
+        breaks,
+        Break {
+            ts,
+            text: text.to_string(),
+        },
+        MAX_LIST,
+    );
 }
 
 #[cfg(test)]
@@ -1825,6 +1878,42 @@ mod tests {
     }
 
     #[test]
+    fn the_next_good_write_of_the_same_table_clears_its_error_message() {
+        let dir = std::env::temp_dir().join(format!("wabbit_csv_error_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sink: SharedSink = Arc::new(Mutex::new(Some(
+            CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap(),
+        )));
+        let state = Mutex::new(UiState::default());
+        lock(&state).csv_error = Some("active_dns: disk full".into());
+        // another table writing fine says nothing about this one
+        let row: Vec<String> = vec!["1".into()];
+        append_row(&sink, &state, "active_probes", H_ACTIVE_PROBES, &row);
+        assert_eq!(
+            lock(&state).csv_error.as_deref(),
+            Some("active_dns: disk full")
+        );
+        // the table that failed writes again: the message goes
+        append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &row);
+        assert_eq!(lock(&state).csv_error, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_disconnect_and_its_reconnect_are_one_break_a_later_roam_is_another() {
+        let mut b = VecDeque::new();
+        push_break(&mut b, 100_000, "Disconnected");
+        push_break(&mut b, 102_500, "Roamed"); // 2.5 s later: the same break
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].ts, b[0].text.as_str()), (100_000, "Disconnected"));
+        push_break(&mut b, 140_000, "Roamed");
+        assert_eq!(
+            b.iter().map(|x| x.ts).collect::<Vec<_>>(),
+            [100_000, 140_000]
+        );
+    }
+
+    #[test]
     fn own_aps_survive_the_scan_cache_dropping_them() {
         let mut m = Mem::default();
         let scan = [
@@ -1920,6 +2009,9 @@ mod tests {
             bssid: b,
             trigger: ProbeTrigger::Start,
             state: ProbeState::Pending,
+            shown: None,
+            shown_at_ms: 0,
+            tries: 0,
         };
         let dns = |id, run, ts| DnsCheckRecord {
             id,
@@ -1929,6 +2021,10 @@ mod tests {
             trigger: ProbeTrigger::Start,
             domain: "example.org".into(),
             state: DnsCheckState::Pending,
+            lines: Vec::new(),
+            note: None,
+            skipped: Vec::new(),
+            tries: 0,
         };
         let mut st = UiState::default();
         // run 1: both; run 4: only DNS (HTTP switched off); run 6: only HTTP
