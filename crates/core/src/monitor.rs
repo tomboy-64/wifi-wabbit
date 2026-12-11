@@ -1403,6 +1403,8 @@ impl Worker {
             f.extend([
                 opt(stats.rx_bytes),
                 opt(stats.tx_bytes),
+                opt(stats.rx_packets),
+                opt(stats.tx_packets),
                 opt(stats.rx_errors),
                 opt(stats.tx_errors),
                 opt(stats.rx_dropped),

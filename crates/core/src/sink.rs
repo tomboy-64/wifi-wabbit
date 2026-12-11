@@ -252,11 +252,11 @@ pub const H_SESSIONS: &str =
 ///
 /// `link`: one row per tick, also while disconnected (then `rssi_dbm` up to `ipv4` are empty and
 /// the counters go on): the radio link (`rssi_dbm` … `link_width_mhz`), the address (`ipv4`), the
-/// interface and station counters (`rx_bytes` … `beacon_loss`) and the TCP values
+/// interface and station counters (`rx_bytes` … `beacon_loss`, packets after the bytes) and the TCP values
 /// (`tcp_rtt_ms` …).
 pub const H_LINK: &str = "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,\
-rx_mbps,tx_mbps,link_width_mhz,ipv4,rx_bytes,tx_bytes,rx_errors,tx_errors,rx_dropped,tx_dropped,\
-retries,beacon_loss,tcp_rtt_ms,tcp_retrans_pct,tcp_connections";
+rx_mbps,tx_mbps,link_width_mhz,ipv4,rx_bytes,tx_bytes,rx_packets,tx_packets,rx_errors,tx_errors,\
+rx_dropped,tx_dropped,retries,beacon_loss,tcp_rtt_ms,tcp_retrans_pct,tcp_connections";
 /// `assoc` = the association the roam created; `run`, `probe_id`: the check(s) started because of
 /// this roam (empty = none ticked). `duration_baseline_ms` and `rssi_baseline_dbm` = the medians
 /// of the last five minutes the correlator compared with; `anomaly` = what it flagged

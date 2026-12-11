@@ -53,7 +53,7 @@ generated traffic.
    Whether a roam was a Fast Transition is `associations.ft` of the association the roam created
    (**proven**, where the platform shows the exchange); `roaming.inferred_ft` is only a guess from
    the duration, and empty on Linux, which gives no duration.
-3. For each of them look at `link` in the 10–20 s before: did `rx_bytes` stop growing, did
+3. For each of them look at `link` in the 10–20 s before: did `rx_bytes` / `rx_packets` stop growing, did
    `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move,
    did `tcp_rtt_ms` / `tcp_retrans_pct` rise – and did `ipv4` change afterwards (another network
    or VLAN behind the new access point). The columns `retries_before`, `beacon_loss_before`,
@@ -139,7 +139,7 @@ A run without an `ok` row never got the expected answer (the series ended after 
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
 | **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; files that are open are never deleted. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
-| **Size** | about 30 MB per day at the default 500 ms (`link` makes up almost all of it; 0.8.14 and earlier wrote 35–40 MB in the two tables it replaces). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 65–70 days of uninterrupted recording |
+| **Size** | about 33 MB per day at the default 500 ms (`link` makes up almost all of it; 0.8.14 and earlier wrote 35–40 MB in the two tables it replaces). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 60–65 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
 **Empty cell = not measurable** (the platform does not provide the value, or there was none). It never
@@ -286,6 +286,7 @@ The counters. All are **cumulative**, not per interval – take differences **wi
 | column | Linux | Windows | Android |
 |---|---|---|---|
 | `rx_bytes`, `tx_bytes` | interface counter (sysfs) | interface counter | traffic statistics of the device |
+| `rx_packets`, `tx_packets` | interface counter (sysfs) | interface counter: unicast + non-unicast (broadcast, multicast) packets | traffic statistics of the device |
 | `rx_errors`, `tx_errors`, `rx_dropped`, `tx_dropped` | interface counter (sysfs) | interface counter (`errors`, `discards`) | empty |
 | `retries` | MAC TX retries of the **station, since association – back to 0 at every roam** | empty | empty |
 | `beacon_loss` | beacon-loss count of the **station, since association – back to 0 at every roam**; some drivers never move it (0 throughout, while `events` lists beacon losses) | empty | empty |
@@ -496,8 +497,8 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 * **What the files do not contain:** the other access points of a scan (their signal, channels,
   load – so "was a better AP in reach" cannot be answered), the gateway, DNS servers, DHCP lease and
   proxy (only `ipv4`, and the DNS servers the check asked, `active_dns.server`), the adapter's MAC
-  address, the regulatory domain and the channels the adapter may use, throughput (difference
-  `rx_bytes` / `tx_bytes` and divide by the time), and the 802.11 frames themselves.
+  address, the regulatory domain and the channels the adapter may use, throughput and packet rate (difference
+  of `rx_bytes` / `tx_bytes` or `rx_packets` / `tx_packets` and divide by the time), and the 802.11 frames themselves.
 * **`link.link_width_mhz` is the width of the rates in use, not a setting.** Linux reads it
   from the width flag of the last transmit and receive rate; an idle link can show a narrow rate in
   one direction, so the program takes the wider one. A single narrow value is not proof of a
@@ -521,7 +522,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 | version | change |
 |---|---|
-| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. |
+| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `rx_packets` and `tx_packets` (after the byte counters), `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. |
 | 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
 | 0.8.14 | none (the headers equal those of 0.8.13) |
 | 0.8.12 | none (the headers equal those of 0.8.11) |

@@ -285,7 +285,14 @@ fn a_link_row_has_the_radio_link_the_address_and_the_counters_of_one_tick() {
         // … the address (the simulation's one) …
         assert_eq!(r["ipv4"], "10.20.4.87");
         // … the counters of the same tick …
-        for k in ["rx_bytes", "tx_bytes", "retries", "beacon_loss"] {
+        for k in [
+            "rx_bytes",
+            "tx_bytes",
+            "rx_packets",
+            "tx_packets",
+            "retries",
+            "beacon_loss",
+        ] {
             r[k].parse::<u64>().unwrap_or_else(|_| panic!("{k}: {r:?}"));
         }
         // … and the TCP values (the simulated desktop has them: decimals, a count)
