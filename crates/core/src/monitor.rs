@@ -24,6 +24,8 @@ use series::{Busy, CheckEnv, Job};
 
 /// RSSI graph window; samples are timestamped, so the time axis does not depend on the poll interval.
 pub const RSSI_WINDOW_MS: i64 = 120_000;
+/// The throughput graph shows the same stretch of time as the RSSI graph above it.
+pub const RATE_WINDOW_MS: i64 = RSSI_WINDOW_MS;
 const RSSI_MAX_SAMPLES: usize = 2400; // 2 min at the fastest poll (100 ms) is 1200
 const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
@@ -342,6 +344,8 @@ pub struct UiState {
     pub perf: PerformanceSample,
     /// (timestamp, dBm) of the last [`RSSI_WINDOW_MS`].
     pub rssi_history: VecDeque<(TimestampMs, i16)>,
+    /// The data rate of every tick of the last [`RATE_WINDOW_MS`] (graph under the RSSI graph).
+    pub rate_history: VecDeque<RateSample>,
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
@@ -397,7 +401,7 @@ impl Monitor {
             subscribed: None,
             last_scan: None,
             last_details: None,
-            last_bytes: None,
+            last_counts: None,
             own_map: HashMap::new(),
             own_ssid: None,
             was_connected: false,
@@ -433,6 +437,59 @@ impl Drop for Monitor {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner()) // ignore poisoning: the UI must never crash
+}
+
+/// The data rate over one tick, from two readings of the interface counters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RateSample {
+    pub ts: TimestampMs,
+    /// Bit/s received / sent.
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    /// Packets/s received / sent; `None` where the platform has no packet counter.
+    pub rx_pps: Option<f64>,
+    pub tx_pps: Option<f64>,
+}
+
+/// One reading of the byte and packet counters.
+#[derive(Clone, Copy, Debug)]
+struct Counts {
+    at: Instant,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    rx_packets: Option<u64>,
+    tx_packets: Option<u64>,
+}
+
+impl Counts {
+    /// `None` without byte counters: there is no rate then.
+    fn of(s: &LinkStats, at: Instant) -> Option<Self> {
+        Some(Self {
+            at,
+            rx_bytes: s.rx_bytes?,
+            tx_bytes: s.tx_bytes?,
+            rx_packets: s.rx_packets,
+            tx_packets: s.tx_packets,
+        })
+    }
+}
+
+/// The rates between two readings, stamped `ts`. `None` if no time passed. A counter that went
+/// back (the interface was re-created) counts as no traffic for that tick.
+fn rate_between(before: &Counts, now: &Counts, ts: TimestampMs) -> Option<RateSample> {
+    let dt = now.at.checked_duration_since(before.at)?.as_secs_f64();
+    if dt <= 0.0 {
+        return None;
+    }
+    let per_s = |a: u64, b: u64| a.saturating_sub(b) as f64 / dt;
+    let packets = |a: Option<u64>, b: Option<u64>| Some(per_s(a?, b?));
+    Some(RateSample {
+        ts,
+        rx_bps: per_s(now.rx_bytes, before.rx_bytes) * 8.0,
+        tx_bps: per_s(now.tx_bytes, before.tx_bytes) * 8.0,
+        rx_pps: packets(now.rx_packets, before.rx_packets),
+        tx_pps: packets(now.tx_packets, before.tx_packets),
+    })
 }
 
 fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
@@ -894,7 +951,7 @@ struct Worker {
     subscribed: Option<String>,
     last_scan: Option<Instant>,
     last_details: Option<Instant>,
-    last_bytes: Option<(Instant, u64, u64)>,
+    last_counts: Option<Counts>,
     /// Memory of the connected SSID's APs, see [`merge_own_aps`].
     own_map: HashMap<[u8; 6], OwnAp>,
     own_ssid: Option<String>,
@@ -1095,7 +1152,7 @@ impl Worker {
             self.subscribed = Some(iface.to_string());
             self.last_scan = None;
             self.last_details = None;
-            self.last_bytes = None;
+            self.last_counts = None;
             self.own_map.clear();
             self.own_ssid = None;
             self.was_connected = false;
@@ -1113,6 +1170,7 @@ impl Worker {
             st.own_aps.clear();
             st.visits.clear();
             st.rssi_history.clear();
+            st.rate_history.clear();
             st.anomalies.clear();
             st.probes.clear();
             st.dns_checks.clear();
@@ -1153,23 +1211,14 @@ impl Worker {
             self.settle_assoc_row(iface, now, true); // the link is gone: nothing more will come
         }
 
-        // 3) Throughput from byte counters (C1) – differencing only
-        let throughput = match (stats.rx_bytes, stats.tx_bytes, self.last_bytes) {
-            (Some(rx), Some(tx), Some((t0, rx0, tx0))) => {
-                let dt = t0.elapsed().as_secs_f64();
-                (dt > 0.0).then(|| {
-                    (
-                        rx.saturating_sub(rx0) as f64 * 8.0 / dt,
-                        tx.saturating_sub(tx0) as f64 * 8.0 / dt,
-                    )
-                })
-            }
+        // 3) Data rates from the byte and packet counters (C1) – differencing only
+        let counts = Counts::of(&stats, Instant::now());
+        let rate = match (&self.last_counts, &counts) {
+            (Some(before), Some(now_)) => rate_between(before, now_, now),
             _ => None,
         };
-        self.last_bytes = match (stats.rx_bytes, stats.tx_bytes) {
-            (Some(rx), Some(tx)) => Some((Instant::now(), rx, tx)),
-            _ => None,
-        };
+        let throughput = rate.map(|r| (r.rx_bps, r.tx_bps));
+        self.last_counts = counts;
 
         // An error is a reason, not a blank: the counters show it as the tooltip of "not measurable".
         let perf = self
@@ -1197,6 +1246,16 @@ impl Worker {
             st.stats = stats;
             st.stats_err = stats_err;
             st.throughput_bps = throughput;
+            if let Some(r) = rate {
+                push_capped(&mut st.rate_history, r, RSSI_MAX_SAMPLES);
+                while st
+                    .rate_history
+                    .front()
+                    .is_some_and(|s| now - s.ts > RATE_WINDOW_MS)
+                {
+                    st.rate_history.pop_front();
+                }
+            }
             st.perf = perf;
             if let Some(r) = rssi {
                 push_capped(&mut st.rssi_history, (now, r), RSSI_MAX_SAMPLES);
@@ -2591,6 +2650,70 @@ mod tests {
             (get(&c, "ft").as_str(), get(&c, "pmf").as_str()),
             ("false", "false")
         );
+    }
+
+    fn counts(at: Instant, bytes: (u64, u64), packets: Option<(u64, u64)>) -> Counts {
+        Counts {
+            at,
+            rx_bytes: bytes.0,
+            tx_bytes: bytes.1,
+            rx_packets: packets.map(|p| p.0),
+            tx_packets: packets.map(|p| p.1),
+        }
+    }
+
+    #[test]
+    fn the_rates_are_the_difference_of_two_readings_per_second() {
+        let t0 = Instant::now();
+        let a = counts(t0, (1_000_000, 500_000), Some((1_000, 800)));
+        let b = counts(
+            t0 + Duration::from_millis(500),
+            (1_250_000, 525_000),
+            Some((1_300, 850)),
+        );
+        let r = rate_between(&a, &b, 42).unwrap();
+        assert_eq!(r.ts, 42);
+        assert_eq!(r.rx_bps, 250_000.0 * 8.0 * 2.0); // 4 Mbit/s
+        assert_eq!(r.tx_bps, 25_000.0 * 8.0 * 2.0);
+        assert_eq!(r.rx_pps, Some(600.0));
+        assert_eq!(r.tx_pps, Some(100.0));
+    }
+
+    #[test]
+    fn without_a_packet_counter_the_bytes_still_give_a_rate() {
+        let t0 = Instant::now();
+        let a = counts(t0, (0, 0), None);
+        let b = counts(t0 + Duration::from_secs(1), (125_000, 0), None);
+        let r = rate_between(&a, &b, 1).unwrap();
+        assert_eq!(r.rx_bps, 1_000_000.0);
+        assert_eq!((r.rx_pps, r.tx_pps), (None, None));
+        // one reading with packets, the other without: no packet rate, no guess
+        let c = counts(t0 + Duration::from_secs(2), (250_000, 0), Some((10, 10)));
+        assert_eq!(rate_between(&b, &c, 2).unwrap().rx_pps, None);
+    }
+
+    #[test]
+    fn no_time_between_two_readings_gives_no_rate_and_a_counter_that_went_back_gives_zero() {
+        let t0 = Instant::now();
+        let a = counts(t0, (100, 100), Some((10, 10)));
+        assert!(rate_between(&a, &a, 1).is_none());
+        let b = counts(t0 + Duration::from_secs(1), (50, 100), Some((5, 10)));
+        let r = rate_between(&a, &b, 1).unwrap();
+        assert_eq!((r.rx_bps, r.rx_pps), (0.0, Some(0.0)));
+    }
+
+    #[test]
+    fn readings_need_the_byte_counters() {
+        let t = Instant::now();
+        assert!(Counts::of(&LinkStats::default(), t).is_none());
+        let s = LinkStats {
+            rx_bytes: Some(1),
+            tx_bytes: Some(2),
+            rx_packets: Some(3),
+            ..Default::default()
+        };
+        let c = Counts::of(&s, t).unwrap();
+        assert_eq!((c.rx_packets, c.tx_packets), (Some(3), None));
     }
 
     #[test]

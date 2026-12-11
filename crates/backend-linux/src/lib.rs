@@ -390,6 +390,8 @@ impl LinkStatsSource for Nl80211 {
         Ok(LinkStats {
             rx_bytes: sysnet::stat(iface, "rx_bytes"),
             tx_bytes: sysnet::stat(iface, "tx_bytes"),
+            rx_packets: sysnet::stat(iface, "rx_packets"),
+            tx_packets: sysnet::stat(iface, "tx_packets"),
             rx_errors: sysnet::stat(iface, "rx_errors"),
             tx_errors: sysnet::stat(iface, "tx_errors"),
             rx_dropped: sysnet::stat(iface, "rx_dropped"),

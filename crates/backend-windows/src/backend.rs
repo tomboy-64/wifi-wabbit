@@ -294,6 +294,8 @@ impl LinkStatsSource for Windows {
         Ok(LinkStats {
             rx_bytes: Some(c.in_octets),
             tx_bytes: Some(c.out_octets),
+            rx_packets: Some(c.in_packets),
+            tx_packets: Some(c.out_packets),
             rx_errors: Some(c.in_errors),
             tx_errors: Some(c.out_errors),
             rx_dropped: Some(c.in_discards),

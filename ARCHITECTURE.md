@@ -180,7 +180,7 @@ Mapping of the seven NetHawk functional areas:
 |---|---|---|---|
 | 1 | Real-time roaming timeline (failed check ⇒ AP red) | timeline with probe status per AP | `timeline` |
 | 2 | Adapter selection and isolation | header, requirement A0 | `header` |
-| 3 | Current connection (500 ms) | connection card, RSSI history, counters | `link` |
+| 3 | Current connection (500 ms) | connection card, RSSI history, rate history, counters | `link` |
 | 4 | Access points of the connected SSID | AP table with k/v/r chips (green check offered, red cross not offered, blue ? unknown; tooltips say what k, v, r do) and a channel tooltip (width, area, E1b); **remembered across scans** with a "last seen" age (see below) | `own_ssid_aps` |
 | 5 | Other detected Wi-Fi networks | foreign-network table, hidden SSIDs | `other_networks` |
 | 6 | Recording & log analysis (CSV, reason code) | sink + log pane (opened by the Log button, H5) | `log`, `recording_info` |
@@ -331,7 +331,7 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 **Android:** **Limited.** `TrafficStats.getUidRxBytes/getUidTxBytes` return app throughput, `getTotalRxBytes/getTotalTxBytes` device-wide sums over all interfaces; there are no interface errors. `WifiInfo` exposes no error counters. `NetworkStatsManager` (with `PACKAGE_USAGE_STATS`) allows aggregated byte counting but no error rates. List as a documented gap.
 
-**Implemented (`backend-android`):** byte counters only; interface errors, discards, retries and beacon loss are **not measurable** (no such source for apps).
+**Implemented (`backend-android`):** byte and packet counters only; interface errors, discards, retries and beacon loss are **not measurable** (no such source for apps).
 
 #### B2 · Disconnect and roam causes
 
@@ -371,11 +371,11 @@ Every source reports **why it had nothing** (not installed, no file, exit status
 
 #### C1 · Throughput from cumulative byte counters
 
-**What:** `rx_bytes`/`tx_bytes` at two points in time → bit/s. Differencing only, no traffic of our own.
+**What:** `rx_bytes`/`tx_bytes` at two points in time → bit/s; since 0.8.15 also `rx_packets`/`tx_packets` → packets/s. Differencing only, no traffic of our own. The monitor turns every tick into a `RateSample` (`monitor::rate_between`; a counter that went back counts as 0 for that tick, a missing packet counter leaves the packet rates empty) and keeps the last 120 s in `UiState.rate_history`; the numbers of the counters card (`throughput_bps`) are the latest sample.
 
 **Why:** Throughput actually experienced instead of the link-layer rate.
 
-**Windows:** `GetIfTable2` (`InOctets`, `OutOctets`). **Linux:** `/sys/class/net/<iface>/statistics/{rx_bytes,tx_bytes}`.
+**Windows:** `GetIfTable2` (`InOctets`, `OutOctets`; packets: `InUcastPkts` + `InNUcastPkts`, `OutUcastPkts` + `OutNUcastPkts`). **Linux:** `/sys/class/net/<iface>/statistics/{rx_bytes,tx_bytes,rx_packets,tx_packets}`. **Android:** `TrafficStats.getTotal…Bytes/Packets` minus `getMobile…Bytes/Packets` (all non-cellular traffic of the device; a failing packet call leaves only the packets empty).
 
 **Implemented (`backend-windows`):** `GetIfEntry2` (`InOctets`/`OutOctets`) for the selected adapter, read through its interface GUID → LUID → index.
 
@@ -614,6 +614,8 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 - **Short windows** (< 480 points high, e.g. a landscape phone): the header scrolls with the page, so content gets the full height.
 - **The log is the one thing that is not on the page (0.8.15).** Until 0.8.14 it was a card at the end of the page, or a panel docked at the bottom in windows ≥ 880 points high. Now the **Log** button – first item of the title row, last item of the jump bar – opens it; it is closed at every start. **From 960 points of window width** (a third of that, 320, is about the least a log line needs) it is a panel on the left under the title row: at least a third of the window, at most two thirds, resizable, and the page keeps the rest and reflows (`columns_for` gets the remaining width; 3 columns can become 2 or 1, and the jump bar then sits under the page only). **Below 960 points** (phones, tablets in portrait, narrow windows, large text sizes) it is a pane of its own that replaces the page; the title row stays pinned, and a section button of the jump bar closes it and scrolls. Both have their own **Close** button, because the title row can scroll away in short windows. **Esc** and Android's **Back** (winit reports it as `NamedKey::BrowserBack`, egui-winit as `Key::BrowserBack`) close it; Esc is left to a focused text field and to an open pop-up (the adapter list) first, and nothing is consumed while the log is closed – Back then does what it did before. If the window changes size while the log is open it switches between panel and pane, still open. **Unseen lines:** the button counts the warnings and errors newer than the newest line seen while the log was open (amber for warnings, red when an error is among them) and is red for a CSV write error (`csv_error`, which was visible only in the log before). The state is not stored: closed, width reset at every start. The Back handling has not been tried on a phone.
 - **Text size is the escape hatch:** `A-` / `%` / `A+` in the header (and Ctrl +/-/0 on desktop) zoom everything in 10 % steps; the layout reflows into fewer columns instead of shrinking or clipping. Header items and badges wrap as whole widgets and are never cut off at the window edge.
+
+**Data-rate graph (0.8.15):** under the RSSI graph, same 120 s window and time axis. Left axis Mbit/s – *Down* (rx, blue = `PASSIVE`) and *Up* (tx, pink = `RATE_UP`) as solid lines; right axis packets per second – the same two colours, thin and dashed. Both axes start at 0, have four intervals and scale themselves to the highest value of the window (`theme::axis_step`: the smallest 1 · 2 · 5 × 10ⁿ step that reaches the maximum, at least 0.5 Mbit/s and 10 packets/s), so the grid is the same for both and every label is a round number. A header row names the units over their axes and carries the legend (left out when the width does not hold it); hovering shows Down and Up in Mbit/s and packets/s of the reading under the cursor, then the explanation. Without a packet counter the right axis and the dashed lines are not drawn; without byte counters the graph says "not measurable". Drawn by `theme::rate_graph`; tested for its axis texts, the empty cases and `axis_step` (the look has not been checked on a screen). The CSV is unchanged: the packet counters are not recorded.
 
 **RSSI graph:** y-axis in dBm with the quality thresholds at -60 and -70 dBm (green / yellow / red zones), a time axis ("2 min ago … now") backed by real timestamps (120 s window), and the current value as a label at the line's end. The row label has a tooltip explaining RSSI (units, direction of the scale, rule of thumb, what RSSI does not include). The *Signal* row shows dBm, a percentage and a quality word in the same color, plus a bar.
 

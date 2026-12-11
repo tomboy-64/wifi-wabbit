@@ -378,6 +378,9 @@ pub struct AdapterChannels {
 pub struct LinkStats {
     pub rx_bytes: Option<u64>,
     pub tx_bytes: Option<u64>,
+    /// Packets received / sent (all packets the interface counts, unicast and broadcast).
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
     pub rx_errors: Option<u64>,
     pub tx_errors: Option<u64>,
     pub rx_dropped: Option<u64>,

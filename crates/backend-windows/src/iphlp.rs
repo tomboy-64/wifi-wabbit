@@ -101,6 +101,9 @@ pub fn if_index(guid: &GUID) -> Result<u32, u32> {
 pub struct IfCounters {
     pub in_octets: u64,
     pub out_octets: u64,
+    /// Unicast + non-unicast (broadcast, multicast) packets.
+    pub in_packets: u64,
+    pub out_packets: u64,
     pub in_errors: u64,
     pub out_errors: u64,
     pub in_discards: u64,
@@ -117,6 +120,8 @@ pub fn if_counters(guid: &GUID) -> Result<IfCounters, u32> {
         ERROR_SUCCESS => Ok(IfCounters {
             in_octets: row.InOctets,
             out_octets: row.OutOctets,
+            in_packets: row.InUcastPkts.saturating_add(row.InNUcastPkts),
+            out_packets: row.OutUcastPkts.saturating_add(row.OutNUcastPkts),
             in_errors: row.InErrors,
             out_errors: row.OutErrors,
             in_discards: row.InDiscards,

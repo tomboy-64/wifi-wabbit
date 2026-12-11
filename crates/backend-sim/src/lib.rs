@@ -59,6 +59,8 @@ struct World {
     beacon_loss: u64,
     rx_bytes: u64,
     tx_bytes: u64,
+    rx_packets: u64,
+    tx_packets: u64,
 }
 
 impl World {
@@ -79,8 +81,13 @@ impl World {
             return;
         }
         let (rx_rate, tx_rate) = (self.rnd(300_000, 1_500_000), self.rnd(80_000, 400_000));
-        self.rx_bytes += (rx_rate as f64 * dt) as u64;
-        self.tx_bytes += (tx_rate as f64 * dt) as u64;
+        let (rx, tx) = ((rx_rate as f64 * dt) as u64, (tx_rate as f64 * dt) as u64);
+        self.rx_bytes += rx;
+        self.tx_bytes += tx;
+        // Downloads come in large frames, uploads are mostly small ones and acknowledgements.
+        let (rx_size, tx_size) = (self.rnd(700, 1400), self.rnd(150, 700));
+        self.rx_packets += rx / rx_size;
+        self.tx_packets += tx / tx_size;
         self.retries += self.rnd(0, 3);
         if self.rnd(0, 40) == 0 {
             self.rx_err += 1;
@@ -368,6 +375,8 @@ impl SimBackend {
                 beacon_loss: 0,
                 rx_bytes: 4_200_000_000,
                 tx_bytes: 640_000_000,
+                rx_packets: 3_400_000,
+                tx_packets: 2_100_000,
             }),
         }))
     }
@@ -714,6 +723,8 @@ impl LinkStatsSource for SimBackend {
             Profile::Desktop => LinkStats {
                 rx_bytes: Some(w.rx_bytes),
                 tx_bytes: Some(w.tx_bytes),
+                rx_packets: Some(w.rx_packets),
+                tx_packets: Some(w.tx_packets),
                 rx_errors: Some(w.rx_err),
                 tx_errors: Some(w.tx_err),
                 rx_dropped: Some(w.rx_drop),
@@ -721,10 +732,12 @@ impl LinkStatsSource for SimBackend {
                 retries: Some(w.retries),
                 beacon_loss: Some(w.beacon_loss),
             },
-            // TrafficStats: byte counters only, no interface errors
+            // TrafficStats: byte and packet counters only, no interface errors
             Profile::AndroidLike => LinkStats {
                 rx_bytes: Some(w.rx_bytes),
                 tx_bytes: Some(w.tx_bytes),
+                rx_packets: Some(w.rx_packets),
+                tx_packets: Some(w.tx_packets),
                 ..Default::default()
             },
         })

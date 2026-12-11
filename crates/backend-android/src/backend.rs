@@ -242,16 +242,18 @@ impl WifiScanner for Android {
 
 impl LinkStatsSource for Android {
     fn read(&self, _iface: &str) -> BResult<LinkStats> {
-        let (rx, tx) = with_env(|env, _| wifi_api::read_traffic(env)).map_err(to_error)?;
-        if rx.is_none() && tx.is_none() {
+        let t = with_env(|env, _| wifi_api::read_traffic(env)).map_err(to_error)?;
+        if t.rx_bytes.is_none() && t.tx_bytes.is_none() {
             return Err(BackendError::Unsupported(
                 "this device does not count traffic (TrafficStats)",
             ));
         }
         // No error counters, retries or beacon loss exist for apps: they stay `None`.
         Ok(LinkStats {
-            rx_bytes: rx,
-            tx_bytes: tx,
+            rx_bytes: t.rx_bytes,
+            tx_bytes: t.tx_bytes,
+            rx_packets: t.rx_packets,
+            tx_packets: t.tx_packets,
             ..Default::default()
         })
     }

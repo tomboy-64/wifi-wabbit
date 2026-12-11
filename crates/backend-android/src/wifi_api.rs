@@ -161,20 +161,32 @@ pub fn read_bands(env: &mut JNIEnv, wifi: &JObject, sdk: i32) -> Vec<(Band, bool
     v
 }
 
-/// `TrafficStats`: bytes of all traffic minus mobile traffic, `(rx, tx)`. `None` where the
-/// device does not count (Android answers -1).
-pub fn read_traffic(env: &mut JNIEnv) -> JResult<(Option<u64>, Option<u64>)> {
+/// What `TrafficStats` counts: all traffic minus mobile traffic. `None` where the device does
+/// not count (Android answers -1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
+}
+
+pub fn read_traffic(env: &mut JNIEnv) -> JResult<Traffic> {
     const C: &str = "android/net/TrafficStats";
     let diff = |total: i64, mobile: i64| {
         (total >= 0 && mobile >= 0).then(|| total.saturating_sub(mobile).max(0) as u64)
     };
-    let rx = diff(
-        call_static_long(env, C, "getTotalRxBytes")?,
-        call_static_long(env, C, "getMobileRxBytes")?,
-    );
-    let tx = diff(
-        call_static_long(env, C, "getTotalTxBytes")?,
-        call_static_long(env, C, "getMobileTxBytes")?,
-    );
-    Ok((rx, tx))
+    let mut get = |total: &str, mobile: &str| -> JResult<Option<u64>> {
+        Ok(diff(
+            call_static_long(env, C, total)?,
+            call_static_long(env, C, mobile)?,
+        ))
+    };
+    Ok(Traffic {
+        rx_bytes: get("getTotalRxBytes", "getMobileRxBytes")?,
+        tx_bytes: get("getTotalTxBytes", "getMobileTxBytes")?,
+        // The packets are a bonus: a device that fails here still has its bytes.
+        rx_packets: get("getTotalRxPackets", "getMobileRxPackets").unwrap_or(None),
+        tx_packets: get("getTotalTxPackets", "getMobileTxPackets").unwrap_or(None),
+    })
 }

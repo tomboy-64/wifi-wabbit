@@ -10,11 +10,11 @@
 use std::collections::VecDeque;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect,
-    Response, RichText, Sense, Shape, Stroke, TextStyle, Ui, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2,
+    Rect, Response, RichText, Sense, Shape, Stroke, TextStyle, Ui, pos2, vec2,
 };
 use wifi_wabbit_core::models::{Feature, TimestampMs, now_ms};
-use wifi_wabbit_core::monitor::{ProbeState, RSSI_WINDOW_MS};
+use wifi_wabbit_core::monitor::{ProbeState, RATE_WINDOW_MS, RSSI_WINDOW_MS, RateSample};
 
 pub const BG: Color32 = Color32::from_rgb(17, 17, 17); // like NetHawk theme-color #111111
 pub const CARD: Color32 = Color32::from_rgb(28, 30, 34);
@@ -26,6 +26,9 @@ pub const ACTIVE: Color32 = Color32::from_rgb(255, 166, 64);
 pub const OK: Color32 = Color32::from_rgb(76, 200, 120);
 pub const BAD: Color32 = Color32::from_rgb(235, 80, 80);
 pub const WARN: Color32 = Color32::from_rgb(240, 192, 64);
+/// Download (rx) is [`PASSIVE`] blue, upload (tx) this pink: two lines that stay apart for
+/// everyone, and neither is a status colour.
+pub const RATE_UP: Color32 = Color32::from_rgb(232, 138, 214);
 
 // ───────────────────────── Type scale (points) ─────────────────────────
 
@@ -428,6 +431,288 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
             ui.separator();
         }
         ui.add(egui::Label::new(RSSI_TIP).wrap());
+    });
+}
+
+/// Explains the throughput graph (hint of its heading and hover text).
+pub const RATE_TIP: &str = "Data rate of this adapter over the last 2 minutes, one point per reading, from its byte and packet counters \
+(difference between two readings). All traffic of this computer on the adapter counts; it is not a speed test, and the graph is \
+flat at 0 when idle. Passive: it creates no traffic of its own.\n\
+Solid lines, left axis: Mbit/s – Down (received) and Up (sent). Dashed lines, right axis: packets per second. \
+Both axes scale themselves to the highest value in the window.\n\
+Many small packets at a low Mbit/s (right axis high, left low) mean a chatty or busy network – acknowledgements, voice, \
+broadcasts; few large ones mean bulk transfer. Packets are counted as the system counts them (including broadcast and multicast).";
+
+/// The step of a 4-interval axis that reaches `max`: the smallest 1 · 2 · 5 × 10ⁿ that is at least
+/// `max / 4`, but not below `floor`. The axis then runs from 0 to `4 · step` and every line of the
+/// grid is a round number.
+pub fn axis_step(max: f64, floor: f64) -> f64 {
+    let need = (max / 4.0).max(floor);
+    let mut base = 10f64.powf(need.log10().floor());
+    // The mantissa of `need` is in [1, 10): pick the next of 1, 2, 5, 10.
+    loop {
+        for m in [1.0, 2.0, 5.0] {
+            let step = m * base;
+            if step >= need * (1.0 - 1e-9) {
+                return step;
+            }
+        }
+        base *= 10.0;
+    }
+}
+
+/// Axis label: whole numbers from a step of 1 up, one decimal below (steps are 0.5 at the least).
+fn axis_label(v: f64, step: f64) -> String {
+    if step >= 1.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+/// `1234` → `1234`, `12.345` → `12.3`, `0.04` → `0.04`: a rate with as many digits as it can use.
+fn rate_text(v: f64) -> String {
+    match v {
+        v if v >= 100.0 => format!("{v:.0}"),
+        v if v >= 10.0 => format!("{v:.1}"),
+        v => format!("{v:.2}"),
+    }
+}
+
+/// Rolling graph of the data rate: Mbit/s on the left axis (Down solid, Up solid), packets/s on
+/// the right axis (dashed, same colours). Both axes start at 0 and scale to the highest value of the
+/// window. `counted` = the platform has byte counters at all. Samples are placed by their
+/// timestamp, like the RSSI graph.
+pub fn rate_graph(ui: &mut Ui, data: &VecDeque<RateSample>, counted: bool, height: f32) {
+    const HEAD: f32 = 17.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height + HEAD), Sense::hover());
+    let p = ui.painter_at(rect);
+    let font = FontId::new(SMALL, FontFamily::Proportional);
+    let now = now_ms();
+    let window: Vec<&RateSample> = data
+        .iter()
+        .filter(|s| now - s.ts <= RATE_WINDOW_MS)
+        .collect();
+    let has_packets = window
+        .iter()
+        .any(|s| s.rx_pps.is_some() || s.tx_pps.is_some());
+
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 38.0, rect.top() + HEAD + 4.0),
+        pos2(
+            rect.right() - if has_packets { 44.0 } else { 4.0 },
+            rect.bottom() - 20.0,
+        ),
+    );
+    p.rect_filled(plot, 4.0, Color32::from_rgb(12, 12, 14));
+
+    // Scales: one per axis, both from 0.
+    let max_mbit = window
+        .iter()
+        .map(|s| s.rx_bps.max(s.tx_bps))
+        .fold(0.0, f64::max)
+        / 1e6;
+    let max_pps = window
+        .iter()
+        .map(|s| s.rx_pps.unwrap_or(0.0).max(s.tx_pps.unwrap_or(0.0)))
+        .fold(0.0, f64::max);
+    let (step_l, step_r) = (axis_step(max_mbit, 0.5), axis_step(max_pps, 10.0));
+    let (top_l, top_r) = (step_l * 4.0, step_r * 4.0);
+    let y_frac = |f: f64| plot.bottom() - f as f32 * plot.height();
+
+    // Header: the units over their axes, the legend between them if it fits.
+    let head_y = rect.top() + 1.0;
+    p.text(
+        pos2(rect.left(), head_y),
+        Align2::LEFT_TOP,
+        "Mbit/s",
+        font.clone(),
+        MUTED,
+    );
+    if has_packets {
+        p.text(
+            pos2(rect.right(), head_y),
+            Align2::RIGHT_TOP,
+            "packets/s",
+            font.clone(),
+            MUTED,
+        );
+    }
+    let legend: Vec<(&str, Color32, bool)> = if has_packets {
+        vec![
+            ("Down", PASSIVE, false),
+            ("Up", RATE_UP, false),
+            ("dashed: packets", MUTED, true),
+        ]
+    } else {
+        vec![("Down", PASSIVE, false), ("Up", RATE_UP, false)]
+    };
+    let galleys: Vec<_> = legend
+        .iter()
+        .map(|(t, c, _)| p.layout_no_wrap(t.to_string(), font.clone(), *c))
+        .collect();
+    let legend_w: f32 = galleys.iter().map(|g| g.size().x + 30.0).sum();
+    let free = rect.width() - 2.0 * 76.0;
+    if legend_w <= free {
+        let mut x = rect.center().x - legend_w / 2.0;
+        for ((_, c, dashed), g) in legend.iter().zip(galleys) {
+            let y = head_y + g.size().y / 2.0;
+            let line = [pos2(x, y), pos2(x + 20.0, y)];
+            if *dashed {
+                p.extend(Shape::dashed_line(&line, Stroke::new(1.5, *c), 4.0, 3.0));
+            } else {
+                p.line_segment(line, Stroke::new(2.0, *c));
+            }
+            p.galley(pos2(x + 24.0, head_y), g.clone(), *c);
+            x += g.size().x + 30.0;
+        }
+    }
+
+    // Grid and both axes.
+    for i in 0..=4 {
+        let f = i as f64 / 4.0;
+        let y = y_frac(f);
+        p.line_segment(
+            [pos2(plot.left(), y), pos2(plot.right(), y)],
+            Stroke::new(
+                1.0,
+                CARD_BORDER.gamma_multiply(if i == 0 { 1.0 } else { 0.7 }),
+            ),
+        );
+        p.text(
+            pos2(plot.left() - 5.0, y),
+            Align2::RIGHT_CENTER,
+            axis_label(f * top_l, step_l),
+            font.clone(),
+            MUTED,
+        );
+        if has_packets {
+            p.text(
+                pos2(plot.right() + 5.0, y),
+                Align2::LEFT_CENTER,
+                axis_label(f * top_r, step_r),
+                font.clone(),
+                MUTED,
+            );
+        }
+    }
+    // time axis, as under the RSSI graph
+    let ty = plot.bottom() + 3.0;
+    for (x, align, text) in [
+        (plot.left(), Align2::LEFT_TOP, "2 min ago"),
+        (plot.center().x, Align2::CENTER_TOP, "1 min"),
+        (plot.right(), Align2::RIGHT_TOP, "now"),
+    ] {
+        p.text(pos2(x, ty), align, text, font.clone(), MUTED);
+    }
+
+    let x_of = |t: TimestampMs| {
+        plot.left()
+            + ((t - (now - RATE_WINDOW_MS)) as f32 / RATE_WINDOW_MS as f32).clamp(0.0, 1.0)
+                * plot.width()
+    };
+    if window.len() < 2 {
+        let msg = if counted {
+            "waiting for samples …"
+        } else {
+            "not measurable: no counters on this platform"
+        };
+        p.text(plot.center(), Align2::CENTER_CENTER, msg, font, MUTED);
+        return;
+    }
+
+    // Packets first (thin, dashed), the Mbit/s lines over them.
+    let pps_line = |get: &dyn Fn(&RateSample) -> Option<f64>| -> Vec<Pos2> {
+        window
+            .iter()
+            .filter_map(|s| get(s).map(|v| pos2(x_of(s.ts), y_frac((v / top_r).clamp(0.0, 1.0)))))
+            .collect()
+    };
+    if has_packets {
+        for (pts, c) in [
+            (pps_line(&|s| s.rx_pps), PASSIVE),
+            (pps_line(&|s| s.tx_pps), RATE_UP),
+        ] {
+            if pts.len() >= 2 {
+                p.extend(Shape::dashed_line(
+                    &pts,
+                    Stroke::new(1.2, c.gamma_multiply(0.8)),
+                    5.0,
+                    3.0,
+                ));
+            }
+        }
+    }
+    let bps_line = |get: &dyn Fn(&RateSample) -> f64| -> Vec<Pos2> {
+        window
+            .iter()
+            .map(|s| pos2(x_of(s.ts), y_frac((get(s) / 1e6 / top_l).clamp(0.0, 1.0))))
+            .collect()
+    };
+    p.add(Shape::line(
+        bps_line(&|s| s.rx_bps),
+        Stroke::new(2.0, PASSIVE),
+    ));
+    p.add(Shape::line(
+        bps_line(&|s| s.tx_bps),
+        Stroke::new(2.0, RATE_UP),
+    ));
+
+    // Hover: the reading under the cursor
+    let hovered = resp
+        .hover_pos()
+        .filter(|h| plot.contains(*h))
+        .and_then(|h| {
+            window
+                .iter()
+                .min_by(|a, b| {
+                    (x_of(a.ts) - h.x)
+                        .abs()
+                        .total_cmp(&(x_of(b.ts) - h.x).abs())
+                })
+                .copied()
+        });
+    if let Some(s) = hovered {
+        let x = x_of(s.ts);
+        p.line_segment(
+            [pos2(x, plot.top()), pos2(x, plot.bottom())],
+            Stroke::new(1.0, TEXT.gamma_multiply(0.5)),
+        );
+        for (v, c) in [(s.rx_bps, PASSIVE), (s.tx_bps, RATE_UP)] {
+            p.circle_stroke(
+                pos2(x, y_frac((v / 1e6 / top_l).clamp(0.0, 1.0))),
+                4.5,
+                Stroke::new(1.5, c),
+            );
+        }
+    }
+    let max = (ui.ctx().content_rect().width() - 32.0).clamp(160.0, 380.0);
+    resp.on_hover_ui_at_pointer(|ui| {
+        ui.set_max_width(max);
+        if let Some(s) = hovered {
+            let ago = (now - s.ts).max(0) / 1000;
+            let line = |name: &str, bps: f64, pps: Option<f64>| {
+                let mut t = format!("{name} {} Mbit/s", rate_text(bps / 1e6));
+                if let Some(v) = pps {
+                    t += &format!(" · {} packets/s", rate_text(v));
+                }
+                t
+            };
+            ui.label(
+                RichText::new(line("Down", s.rx_bps, s.rx_pps))
+                    .strong()
+                    .color(PASSIVE),
+            );
+            ui.label(
+                RichText::new(line("Up", s.tx_bps, s.tx_pps))
+                    .strong()
+                    .color(RATE_UP),
+            );
+            ui.label(muted(format!("{ago} s ago")));
+            ui.separator();
+        }
+        ui.add(egui::Label::new(RATE_TIP).wrap());
     });
 }
 
