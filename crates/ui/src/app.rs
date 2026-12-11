@@ -56,8 +56,7 @@ enum Card {
     Profile,
     Findings,
     Probe,
-    OwnAps,
-    OtherAps,
+    Networks,
 }
 
 /// Targets of the jump bar.
@@ -83,7 +82,7 @@ fn section_start(c: Card) -> Option<Section> {
     match c {
         Card::Connection => Some(Section::Live),
         Card::Timeline => Some(Section::Roaming),
-        Card::OwnAps => Some(Section::Scan),
+        Card::Networks => Some(Section::Scan),
         Card::Probe => Some(Section::Active),
         _ => None,
     }
@@ -101,21 +100,15 @@ fn layout(cols: usize) -> (&'static [Card], &'static [&'static [Card]]) {
     match cols {
         1 => (
             &[],
-            &[&[
-                Connection, Profile, Timeline, Findings, OwnAps, OtherAps, Probe,
-            ]],
+            &[&[Connection, Profile, Timeline, Findings, Networks, Probe]],
         ),
         2 => (
             &[Timeline],
-            &[&[Connection, Findings, Probe], &[Profile, OwnAps, OtherAps]],
+            &[&[Connection, Findings, Probe], &[Profile, Networks]],
         ),
         _ => (
             &[Timeline],
-            &[
-                &[Connection, Findings],
-                &[Profile, Probe],
-                &[OwnAps, OtherAps],
-            ],
+            &[&[Connection, Findings], &[Profile, Probe], &[Networks]],
         ),
     }
 }
@@ -412,8 +405,7 @@ impl WabbitApp {
             }
             Card::Profile => panels::network_details(ui, st),
             Card::Findings => panels::findings(ui, st),
-            Card::OwnAps => panels::own_ssid_aps(ui, st),
-            Card::OtherAps => panels::other_networks(ui, st),
+            Card::Networks => panels::wifi_networks(ui, st),
             Card::Probe => {
                 let settings = self.settings();
                 panels::active_probe(ui, st, &settings, &mut self.url_edit, &mut self.domain_edit);
@@ -543,16 +535,14 @@ mod tests {
                 .copied()
                 .chain(columns.iter().flat_map(|c| c.iter().copied()))
                 .collect();
-            for card in [
-                Timeline, Connection, Profile, Findings, Probe, OwnAps, OtherAps,
-            ] {
+            for card in [Timeline, Connection, Profile, Findings, Probe, Networks] {
                 assert_eq!(
                     drawn.iter().filter(|&&c| c == card).count(),
                     1,
                     "{cols} columns"
                 );
             }
-            assert_eq!(drawn.len(), 7);
+            assert_eq!(drawn.len(), 6);
         }
     }
 

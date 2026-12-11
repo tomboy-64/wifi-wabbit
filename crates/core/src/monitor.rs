@@ -36,8 +36,16 @@ const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const DETAILS_EVERY: Duration = Duration::from_secs(5);
-/// How long an AP of the connected SSID stays listed after it was last seen in a scan.
+/// How long an AP of the connected network stays listed after the first scan that did not contain it.
 pub const OWN_AP_KEEP_MS: i64 = 30 * 60_000;
+/// The same for the APs of all other networks.
+pub const OTHER_AP_KEEP_MS: i64 = 10 * 60_000;
+/// The APs of one scan were last seen at most this far apart (a scan visits the channels one after
+/// the other, and while connected it keeps returning to the operating channel).
+pub const SCAN_SPAN_MS: i64 = 15_000;
+/// A scan counts as finished when no AP has been sighted for this long – until then the APs it has
+/// not reached yet are not judged.
+pub const SCAN_SETTLE_MS: i64 = 3_000;
 /// After a (re)connect the online check starts when the interface has an IPv4 address (the
 /// series retries while routes and DNS come up) …
 /// … and at most this long for the address; then check anyway (a failing check is evidence).
@@ -130,52 +138,103 @@ impl ProbeTrigger {
     }
 }
 
-/// An access point of the connected SSID, remembered across scans: the OS cache
-/// drops entries after ~30 s without a scan, but the alternatives are still
-/// worth knowing – with the time they were last seen.
+/// An access point, remembered across scans: the OS cache drops entries after ~30 s without a
+/// scan, but the networks around are worth knowing for longer.
 #[derive(Clone, Debug)]
-pub struct OwnAp {
+pub struct KnownAp {
     pub ap: ApEntry,
+    /// When the OS last saw it (a scan, or – for the connected AP – a beacon).
     pub seen_at: TimestampMs,
+    /// `None`: it was in the latest scan (it stays "present" until the next scan has finished).
+    /// `Some(t)`: the first scan that did not contain it was at `t`; the retention counts from there.
+    pub missed_since: Option<TimestampMs>,
 }
 
-/// Folds a fresh scan into the memory of the connected SSID's APs.
+impl KnownAp {
+    /// In the latest scan (or the connected AP).
+    pub fn present(&self) -> bool {
+        self.missed_since.is_none()
+    }
+}
+
+/// When the latest scan was: the newest sighting of an AP we are not connected to (the beacons of
+/// the connected AP refresh its entry all the time and say nothing about scans).
+pub fn last_scan_at<'a>(
+    known: impl IntoIterator<Item = &'a KnownAp>,
+    connected: Option<Bssid>,
+) -> Option<TimestampMs> {
+    known
+        .into_iter()
+        .filter(|k| Some(k.ap.bssid) != connected)
+        .map(|k| k.seen_at)
+        .max()
+}
+
+/// Folds what the OS has cached into the memory of all APs.
 ///
-/// * A different (non-empty) SSID starts a new list; a short disconnect does not.
-/// * Entries missing from the scan are kept (with their old `seen_at`), up to
-///   [`OWN_AP_KEEP_MS`].
-pub fn merge_own_aps(
-    known: &mut HashMap<[u8; 6], OwnAp>,
-    known_ssid: &mut Option<String>,
-    conn_ssid: Option<&str>,
+/// * An AP is **present** as long as it was in the latest scan, however long ago that was: nothing
+///   is dropped because time passes (the kernel's cache forgets after ~30 s, this does not).
+/// * When a scan has **finished** ([`SCAN_SETTLE_MS`] without a new sighting) the APs it did not
+///   reach (last seen more than [`SCAN_SPAN_MS`] before its newest sighting) are marked
+///   missed, from that scan's time. A later scan that contains one again makes it present.
+/// * Missed APs are forgotten [`OWN_AP_KEEP_MS`] (`own_ssid`'s network) or [`OTHER_AP_KEEP_MS`]
+///   (the rest) after that scan.
+/// * A backend that cannot say when an AP was seen (no ages at all) gives complete scans: what
+///   is in the list is present, the rest has been missed since now.
+pub fn merge_known_aps(
+    known: &mut HashMap<[u8; 6], KnownAp>,
+    own_ssid: Option<&str>,
+    connected: Option<Bssid>,
     fresh: &[ApEntry],
     now: TimestampMs,
 ) {
-    if let Some(s) = conn_ssid.filter(|s| !s.is_empty())
-        && known_ssid.as_deref() != Some(s)
-    {
-        known.clear();
-        *known_ssid = Some(s.to_string());
-    }
-    let Some(ssid) = known_ssid.as_deref() else {
-        return;
-    };
-    for ap in fresh.iter().filter(|a| a.ssid.as_deref() == Some(ssid)) {
+    let complete_scan = !fresh.is_empty() && fresh.iter().all(|a| a.seen_ms_ago.is_none());
+    for ap in fresh {
         let seen_at = now - i64::from(ap.seen_ms_ago.unwrap_or(0));
-        match known.get(&ap.bssid.0) {
+        match known.get_mut(&ap.bssid.0) {
             Some(old) if old.seen_at > seen_at => {} // never go back in time
+            Some(old) if old.seen_at == seen_at => old.ap = ap.clone(), // the same sighting again
             _ => {
                 known.insert(
                     ap.bssid.0,
-                    OwnAp {
+                    KnownAp {
                         ap: ap.clone(),
                         seen_at,
+                        missed_since: None,
                     },
                 );
             }
         }
     }
-    known.retain(|_, k| now - k.seen_at <= OWN_AP_KEEP_MS);
+    if complete_scan {
+        let listed: std::collections::HashSet<[u8; 6]> = fresh.iter().map(|a| a.bssid.0).collect();
+        for k in known.values_mut() {
+            if listed.contains(&k.ap.bssid.0) || connected == Some(k.ap.bssid) {
+                k.missed_since = None;
+            } else if k.missed_since.is_none() {
+                k.missed_since = Some(now);
+            }
+        }
+    } else if let Some(scan) = last_scan_at(known.values(), connected)
+        && now - scan >= SCAN_SETTLE_MS
+    {
+        for k in known.values_mut() {
+            if connected == Some(k.ap.bssid) || k.seen_at + SCAN_SPAN_MS >= scan {
+                k.missed_since = None;
+            } else if k.missed_since.is_none() {
+                k.missed_since = Some(scan);
+            }
+        }
+    }
+    let own = own_ssid.filter(|s| !s.is_empty());
+    known.retain(|_, k| {
+        let keep = if own.is_some() && k.ap.ssid.as_deref() == own {
+            OWN_AP_KEEP_MS
+        } else {
+            OTHER_AP_KEEP_MS
+        };
+        k.missed_since.is_none_or(|t| now - t <= keep)
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -343,8 +402,8 @@ pub struct UiState {
     pub association: Option<AssocNow>,
     pub details: Option<NetworkDetails>,
     pub aps: Vec<ApEntry>,
-    /// APs of the connected SSID, remembered across scans (strongest first).
-    pub own_aps: Vec<OwnAp>,
+    /// All APs seen, remembered across scans (strongest first); see [`merge_known_aps`].
+    pub known_aps: Vec<KnownAp>,
     pub scan_err: Option<String>,
     pub stats: LinkStats,
     pub stats_err: Option<String>,
@@ -421,7 +480,7 @@ impl Monitor {
             last_details: None,
             last_counts: None,
             last_faults: None,
-            own_map: HashMap::new(),
+            known_map: HashMap::new(),
             own_ssid: None,
             was_connected: false,
             connected_once: false,
@@ -1070,8 +1129,9 @@ struct Worker {
     last_details: Option<Instant>,
     last_counts: Option<Counts>,
     last_faults: Option<Faults>,
-    /// Memory of the connected SSID's APs, see [`merge_own_aps`].
-    own_map: HashMap<[u8; 6], OwnAp>,
+    /// Memory of all APs, see [`merge_known_aps`].
+    known_map: HashMap<[u8; 6], KnownAp>,
+    /// The network we were connected to last (a short disconnect keeps it): its APs are kept longer.
     own_ssid: Option<String>,
     /// Connect/start detection for the automatic online check.
     was_connected: bool,
@@ -1272,7 +1332,7 @@ impl Worker {
             self.last_details = None;
             self.last_counts = None;
             self.last_faults = None;
-            self.own_map.clear();
+            self.known_map.clear();
             self.own_ssid = None;
             self.was_connected = false;
             self.connected_once = false;
@@ -1286,7 +1346,7 @@ impl Worker {
             self.assoc_row = None;
             self.facts_stash = None;
             let mut st = lock(&self.state);
-            st.own_aps.clear();
+            st.known_aps.clear();
             st.visits.clear();
             st.rssi_history.clear();
             st.rate_history.clear();
@@ -1454,16 +1514,21 @@ impl Worker {
                         st.aps = aps.clone();
                         st.scan_err = None;
                     }
-                    merge_own_aps(
-                        &mut self.own_map,
-                        &mut self.own_ssid,
-                        conn.as_ref().map(|c| c.ssid.as_str()),
+                    if let Some(c) = conn.as_ref().filter(|c| !c.ssid.is_empty())
+                        && self.own_ssid.as_deref() != Some(c.ssid.as_str())
+                    {
+                        self.own_ssid = Some(c.ssid.clone());
+                    }
+                    merge_known_aps(
+                        &mut self.known_map,
+                        self.own_ssid.as_deref(),
+                        conn.as_ref().map(|c| c.bssid),
                         &aps,
                         now,
                     );
-                    let mut own: Vec<OwnAp> = self.own_map.values().cloned().collect();
-                    own.sort_by_key(|k| std::cmp::Reverse(k.ap.rssi_dbm));
-                    lock(&self.state).own_aps = own;
+                    let mut known: Vec<KnownAp> = self.known_map.values().cloned().collect();
+                    known.sort_by_key(|k| std::cmp::Reverse(k.ap.rssi_dbm));
+                    lock(&self.state).known_aps = known;
                 }
                 Err(e) => lock(&self.state).scan_err = Some(e.to_string()),
             }
@@ -1604,10 +1669,9 @@ impl Worker {
         );
     }
 
-    /// The AP's entry in the last scan: the connected SSID's APs are remembered, the rest is the
-    /// last result.
+    /// The AP's entry: every AP seen is remembered, the last result is the fallback.
     fn ap_of(&self, b: Bssid) -> Option<ApEntry> {
-        if let Some(o) = self.own_map.get(&b.0) {
+        if let Some(o) = self.known_map.get(&b.0) {
             return Some(o.ap.clone());
         }
         lock(&self.state).aps.iter().find(|a| a.bssid == b).cloned()
@@ -2134,16 +2198,22 @@ mod tests {
 
     #[derive(Default)]
     struct Mem {
-        known: HashMap<[u8; 6], OwnAp>,
-        ssid: Option<String>,
+        known: HashMap<[u8; 6], KnownAp>,
+        connected: Option<Bssid>,
     }
 
     impl Mem {
-        fn merge(&mut self, conn: Option<&str>, fresh: &[ApEntry], now: TimestampMs) {
-            merge_own_aps(&mut self.known, &mut self.ssid, conn, fresh, now);
+        fn merge(&mut self, own_ssid: Option<&str>, fresh: &[ApEntry], now: TimestampMs) {
+            merge_known_aps(&mut self.known, own_ssid, self.connected, fresh, now);
         }
         fn seen(&self, last: u8) -> Option<TimestampMs> {
             self.known.get(&[0, 0, 0, 0, 0, last]).map(|k| k.seen_at)
+        }
+        /// `None`: not remembered; `Some(None)`: in the latest scan; `Some(Some(t))`: missed since `t`.
+        fn missed(&self, last: u8) -> Option<Option<TimestampMs>> {
+            self.known
+                .get(&[0, 0, 0, 0, 0, last])
+                .map(|k| k.missed_since)
         }
     }
 
@@ -2485,7 +2555,7 @@ mod tests {
     }
 
     #[test]
-    fn own_aps_survive_the_scan_cache_dropping_them() {
+    fn aps_stay_present_until_the_next_scan_however_long_that_takes() {
         let mut m = Mem::default();
         let scan = [
             ap(1, Some("Corp"), -50, Some(400)),
@@ -2493,22 +2563,134 @@ mod tests {
             ap(9, Some("Other"), -40, Some(0)),
         ];
         m.merge(Some("Corp"), &scan, 100_000);
-        // only the same SSID is remembered, with the time the OS last saw it
+        // every network is remembered, with the time the OS last saw it
         assert_eq!(
             (m.seen(1), m.seen(2), m.seen(9)),
-            (Some(99_600), Some(98_000), None)
+            (Some(99_600), Some(98_000), Some(100_000))
         );
-        // The kernel cache expired everything (no scan for 30 s): the list must stay.
-        m.merge(Some("Corp"), &[], 140_000);
-        assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(98_000)));
-        // A later scan sees one of them again: its age resets, the other keeps counting.
+        // the scan has finished: all of them were in it
+        m.merge(Some("Corp"), &[], 104_000);
+        assert_eq!(
+            (m.missed(1), m.missed(2), m.missed(9)),
+            (Some(None), Some(None), Some(None))
+        );
+        // The kernel cache expired everything (no scan for 30 s, or for hours): nothing is judged.
+        for now in [140_000, 3_600_000, 86_400_000] {
+            m.merge(Some("Corp"), &[], now);
+            assert_eq!(
+                (m.missed(1), m.missed(2), m.missed(9)),
+                (Some(None), Some(None), Some(None)),
+                "at {now}"
+            );
+        }
+        assert_eq!(m.seen(9), Some(100_000));
+    }
+
+    #[test]
+    fn the_first_finished_scan_without_an_ap_starts_its_timer_and_a_stale_entry_does_not_end_it() {
+        let mut m = Mem::default();
         m.merge(
             Some("Corp"),
-            &[ap(2, Some("Corp"), -58, Some(100))],
-            150_000,
+            &[
+                ap(1, Some("Corp"), -50, Some(0)),
+                ap(2, Some("Corp"), -60, Some(0)),
+                ap(9, Some("Other"), -40, Some(0)),
+            ],
+            0,
         );
-        assert_eq!((m.seen(1), m.seen(2)), (Some(99_600), Some(149_900)));
+        m.merge(Some("Corp"), &[], 10_000);
+        // a scan at 60 s that sees only AP 1 – while it is still running nothing is judged
+        let later = [ap(1, Some("Corp"), -52, Some(0))];
+        m.merge(Some("Corp"), &later, 60_000);
+        assert_eq!((m.missed(2), m.missed(9)), (Some(None), Some(None)));
+        // 3 s after the last sighting the scan counts as finished: 2 and 9 missed it, at 60 s
+        m.merge(Some("Corp"), &[], 63_000);
+        assert_eq!(m.missed(1), Some(None));
+        assert_eq!(
+            (m.missed(2), m.missed(9)),
+            (Some(Some(60_000)), Some(Some(60_000)))
+        );
+        // the kernel still lists AP 9 with its old sighting: that is no new sighting, the timer stays
+        let old9 = [ap(9, Some("Other"), -40, Some(70_000))];
+        m.merge(Some("Corp"), &old9, 70_000);
+        assert_eq!(m.missed(9), Some(Some(60_000)));
+        // retention counts from the scan without it: 10 min for another network, 30 for ours
+        m.merge(Some("Corp"), &later, 60_000 + OTHER_AP_KEEP_MS);
+        assert!(
+            m.missed(9).is_some(),
+            "exactly at the limit it is still listed"
+        );
+        m.merge(Some("Corp"), &later, 60_000 + OTHER_AP_KEEP_MS + 1);
+        assert_eq!((m.missed(9), m.missed(2)), (None, Some(Some(60_000))));
+        m.merge(Some("Corp"), &later, 60_000 + OWN_AP_KEEP_MS);
+        assert!(
+            m.missed(2).is_some(),
+            "exactly at the limit it is still listed"
+        );
+        m.merge(Some("Corp"), &later, 60_000 + OWN_AP_KEEP_MS + 1);
+        assert_eq!(m.missed(2), None);
+    }
+
+    #[test]
+    fn a_later_scan_with_the_ap_in_it_makes_it_present_again() {
+        let mut m = Mem::default();
+        let a = ap(1, Some("Corp"), -50, Some(0));
+        let b = ap(2, Some("Corp"), -60, Some(0));
+        m.merge(Some("Corp"), &[a.clone(), b.clone()], 0);
+        m.merge(Some("Corp"), std::slice::from_ref(&a), 60_000);
+        m.merge(Some("Corp"), &[], 64_000);
+        assert_eq!(m.missed(2), Some(Some(60_000)));
+        // it comes back
+        let b2 = ap(2, Some("Corp"), -58, Some(100));
+        m.merge(Some("Corp"), &[a, b2], 120_000);
+        assert_eq!(m.missed(2), Some(None));
+        assert_eq!(m.seen(2), Some(119_900));
         assert_eq!(m.known[&[0, 0, 0, 0, 0, 2]].ap.rssi_dbm, -58);
+    }
+
+    #[test]
+    fn nothing_is_judged_while_a_scan_is_still_reaching_its_channels() {
+        let mut m = Mem::default();
+        m.merge(
+            Some("Corp"),
+            &[
+                ap(1, Some("Corp"), -50, Some(0)),
+                ap(2, Some("Corp"), -60, Some(0)),
+            ],
+            0,
+        );
+        // a new scan has reached AP 1 and is going on; AP 2 is sighted 1.5 s later
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(500))], 60_500);
+        assert_eq!(m.missed(2), Some(None));
+        m.merge(Some("Corp"), &[ap(2, Some("Corp"), -60, Some(0))], 62_000);
+        m.merge(Some("Corp"), &[], 66_000);
+        assert_eq!((m.missed(1), m.missed(2)), (Some(None), Some(None)));
+    }
+
+    #[test]
+    fn the_connected_ap_is_never_missed_and_its_beacons_are_no_scan() {
+        let mut m = Mem {
+            connected: Some(Bssid([0, 0, 0, 0, 0, 1])),
+            ..Default::default()
+        };
+        m.merge(
+            Some("Corp"),
+            &[
+                ap(1, Some("Corp"), -50, Some(0)),
+                ap(2, Some("Corp"), -60, Some(0)),
+            ],
+            0,
+        );
+        // minutes later: only the connected AP is in the cache (its beacons keep it fresh)
+        for now in [60_000, 120_000, 180_000] {
+            m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], now);
+        }
+        assert_eq!((m.missed(1), m.missed(2)), (Some(None), Some(None)));
+        // the latest scan was at 0, not at 180 s
+        assert_eq!(last_scan_at(m.known.values(), m.connected), Some(0));
+        // after a roam to AP 2 the other one is the alternative
+        m.connected = Some(Bssid([0, 0, 0, 0, 0, 2]));
+        assert_eq!(last_scan_at(m.known.values(), m.connected), Some(180_000));
     }
 
     #[test]
@@ -2529,44 +2711,36 @@ mod tests {
     }
 
     #[test]
-    fn entries_without_age_count_as_seen_at_scan_time() {
+    fn a_backend_without_ages_gives_complete_scans() {
         let mut m = Mem::default();
-        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, None)], 5_000);
-        assert_eq!(m.seen(1), Some(5_000));
-    }
-
-    #[test]
-    fn another_ssid_starts_a_new_list_but_a_short_disconnect_keeps_it() {
-        let mut m = Mem::default();
-        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], 10_000);
-        // disconnected (no connection, or SSID not known yet): list stays, nothing new is added
-        m.merge(None, &[ap(7, Some("Home"), -40, Some(0))], 12_000);
-        m.merge(Some(""), &[], 13_000);
-        assert_eq!((m.seen(1), m.seen(7)), (Some(10_000), None));
-        // connected to another network: the old list is void
         m.merge(
-            Some("Home"),
+            Some("Corp"),
             &[
-                ap(7, Some("Home"), -40, Some(0)),
-                ap(1, Some("Corp"), -50, Some(0)),
+                ap(1, Some("Corp"), -50, None),
+                ap(2, Some("Corp"), -60, None),
             ],
-            20_000,
+            5_000,
         );
-        assert_eq!((m.seen(1), m.seen(7)), (None, Some(20_000)));
-        assert_eq!(m.ssid.as_deref(), Some("Home"));
+        assert_eq!(m.seen(1), Some(5_000));
+        assert_eq!((m.missed(1), m.missed(2)), (Some(None), Some(None)));
+        // the next list lacks AP 2: that scan had no AP 2
+        m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, None)], 7_000);
+        assert_eq!((m.missed(1), m.missed(2)), (Some(None), Some(Some(7_000))));
+        // an empty list is no scan
+        m.merge(Some("Corp"), &[], 9_000);
+        assert_eq!(m.missed(1), Some(None));
     }
 
     #[test]
-    fn entries_expire_after_half_an_hour() {
+    fn the_network_we_were_on_keeps_its_longer_retention_through_a_disconnect() {
         let mut m = Mem::default();
         m.merge(Some("Corp"), &[ap(1, Some("Corp"), -50, Some(0))], 0);
-        m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS);
-        assert!(
-            m.seen(1).is_some(),
-            "exactly at the limit it is still listed"
-        );
-        m.merge(Some("Corp"), &[], OWN_AP_KEEP_MS + 1);
-        assert!(m.seen(1).is_none());
+        m.merge(Some("Corp"), &[ap(7, Some("Home"), -40, Some(0))], 60_000);
+        m.merge(Some("Corp"), &[], 64_000);
+        assert_eq!(m.missed(1), Some(Some(60_000)));
+        // disconnected: the caller keeps passing the SSID we were on
+        m.merge(Some("Corp"), &[], 60_000 + OTHER_AP_KEEP_MS + 5);
+        assert!(m.missed(1).is_some());
     }
 
     #[test]
@@ -2619,14 +2793,20 @@ mod tests {
     }
 
     #[test]
-    fn hidden_ssid_aps_are_not_mixed_into_a_named_network() {
+    fn hidden_ssid_aps_are_remembered_like_the_others() {
         let mut m = Mem::default();
         m.merge(
             Some("Corp"),
             &[ap(1, None, -50, Some(0)), ap(2, Some("Corp"), -60, Some(0))],
             1_000,
         );
-        assert_eq!((m.seen(1), m.seen(2)), (None, Some(1_000)));
+        assert_eq!((m.seen(1), m.seen(2)), (Some(1_000), Some(1_000)));
+        // a hidden network is not "ours" – it gets the shorter retention
+        m.merge(Some("Corp"), &[ap(2, Some("Corp"), -60, Some(0))], 61_000);
+        m.merge(Some("Corp"), &[], 65_000);
+        assert_eq!(m.missed(1), Some(Some(61_000)));
+        m.merge(Some("Corp"), &[], 61_000 + OTHER_AP_KEEP_MS + 1);
+        assert_eq!((m.missed(1), m.missed(2)), (None, Some(None)));
     }
 
     #[test]

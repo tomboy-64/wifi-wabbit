@@ -28,9 +28,8 @@ use crate::theme::*;
 
 pub type SharedSettings = Arc<Mutex<Settings>>;
 
-/// Card width from which the AP table is drawn as a table (without / with SSID column).
+/// Card width from which the AP table is drawn as a table.
 const AP_TABLE_MIN: f32 = 540.0;
-const AP_TABLE_MIN_SSID: f32 = 680.0;
 /// Width of one label+value pair in the counter grid.
 const COUNTER_PAIR_W: f32 = 215.0;
 
@@ -191,12 +190,8 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
              -50 dBm = 100 % on Linux). Rely on the dBm value."
         );
         let channel_tip = connection_channel_tip(st, c);
-        let now = now_ms();
-        let bands = ssid_bands(st, c, now);
-        let band_tips: Vec<String> = bands
-            .iter()
-            .map(|(b, _)| band_tip(st, c, *b, now))
-            .collect();
+        let bands = ssid_bands(st, c);
+        let band_tips: Vec<String> = bands.iter().map(|(b, _)| band_tip(st, c, *b)).collect();
         kv_table(
             ui,
             "conn_grid",
@@ -367,7 +362,7 @@ A change while connected is a roam.";
 const CHANNEL_TIP: &str = "Channel: the numbered slice of the band the AP transmits in (centre frequency in MHz in brackets).\n\
 Band: 2.4 GHz reaches far but is crowded and slow (only channels 1, 6 and 11 do not overlap). \
 5 GHz is faster and less crowded, with a shorter range. 6 GHz (Wi-Fi 6E / 7) is the cleanest and has the shortest range.\n\n\
-Network seen on: the bands in which access points of this network were seen during the last minute, \
+Network seen on: the bands in which access points of this network were in the latest scan, \
 with their number (the band you are on is highlighted). It shows where a roam could lead.\n\n\
 Hover the channel for the width of this AP and the channels available; hover a band entry for the access points seen there \
 and for what your adapter can use in that band.";
@@ -468,9 +463,14 @@ const TCP_RETRANS_TIP: &str = "Share of TCP segments that had to be sent again b
 for the connections currently running over this adapter. A few percent already slow transfers noticeably. \
 Passive: no packets of our own. Needs some traffic to be meaningful.";
 
-/// Bands the connected network is offered on right now (APs seen during the last minute,
-/// the connected one always counts), with the number of APs per band.
-fn ssid_bands(st: &UiState, c: &ConnectionInfo, now: TimestampMs) -> Vec<(Band, usize)> {
+/// An AP of the connected network that was in the latest scan (see [`KnownAp::present`]).
+fn in_connected_network(k: &KnownAp, c: &ConnectionInfo) -> bool {
+    k.present() && k.ap.ssid.as_deref().unwrap_or("") == c.ssid
+}
+
+/// Bands the connected network is offered on right now (APs of the latest scan, the connected
+/// one always counts), with the number of APs per band.
+fn ssid_bands(st: &UiState, c: &ConnectionInfo) -> Vec<(Band, usize)> {
     let mut n = [0usize; 3];
     let idx = |b: Band| match b {
         Band::Ghz2_4 => 0,
@@ -478,7 +478,7 @@ fn ssid_bands(st: &UiState, c: &ConnectionInfo, now: TimestampMs) -> Vec<(Band, 
         Band::Ghz6 => 2,
     };
     let mut connected_seen = false;
-    for k in st.own_aps.iter().filter(|k| now - k.seen_at <= STALE_MS) {
+    for k in st.known_aps.iter().filter(|k| in_connected_network(k, c)) {
         n[idx(k.ap.band)] += 1;
         connected_seen |= k.ap.bssid == c.bssid;
     }
@@ -909,11 +909,28 @@ fn adapter_part(st: &UiState, band: Band, remark: bool) -> Option<String> {
 /// The connected AP's entry from the last scans, if there is one.
 fn connected_ap<'a>(st: &'a UiState, c: &ConnectionInfo) -> Option<&'a ApEntry> {
     st.aps.iter().find(|a| a.bssid == c.bssid).or_else(|| {
-        st.own_aps
+        st.known_aps
             .iter()
             .map(|k| &k.ap)
             .find(|a| a.bssid == c.bssid)
     })
+}
+
+/// What is known of the connected AP when no scan lists it: the connection's own values; the
+/// capabilities stay unknown.
+fn synth_ap(c: &ConnectionInfo) -> ApEntry {
+    ApEntry {
+        bssid: c.bssid,
+        ssid: Some(c.ssid.clone()),
+        rssi_dbm: c.rssi_dbm,
+        channel: c.channel,
+        freq_mhz: c.freq_mhz,
+        band: c.band,
+        standard: c.standard,
+        caps: NetworkCapabilities::default(),
+        radio: RadioInfo::default(),
+        seen_ms_ago: None,
+    }
 }
 
 /// Tooltip of the connected channel: this AP's width and area, and what the adapter may
@@ -921,22 +938,8 @@ fn connected_ap<'a>(st: &'a UiState, c: &ConnectionInfo) -> Option<&'a ApEntry> 
 fn connection_channel_tip(st: &UiState, c: &ConnectionInfo) -> String {
     let mut t = match connected_ap(st, c) {
         Some(a) => ap_channel_text(a),
-        None => {
-            // Not in a scan yet: nothing is known about the beacon.
-            let a = ApEntry {
-                bssid: c.bssid,
-                ssid: Some(c.ssid.clone()),
-                rssi_dbm: c.rssi_dbm,
-                channel: c.channel,
-                freq_mhz: c.freq_mhz,
-                band: c.band,
-                standard: c.standard,
-                caps: NetworkCapabilities::default(),
-                radio: RadioInfo::default(),
-                seen_ms_ago: None,
-            };
-            ap_channel_text(&a)
-        }
+        // Not in a scan yet: nothing is known about the beacon.
+        None => ap_channel_text(&synth_ap(c)),
     };
     if let Some(p) = adapter_part(st, c.band, true) {
         t.push_str("\n\n");
@@ -954,13 +957,13 @@ struct BandAp {
     connected: bool,
 }
 
-/// The APs of the connected network seen in `band` during the last minute (the connected
-/// one always counts) – the same set `ssid_bands` counts.
-fn ssid_aps_in_band(st: &UiState, c: &ConnectionInfo, band: Band, now: TimestampMs) -> Vec<BandAp> {
+/// The APs of the connected network in `band` that were in the latest scan (the connected one
+/// always counts) – the same set `ssid_bands` counts.
+fn ssid_aps_in_band(st: &UiState, c: &ConnectionInfo, band: Band) -> Vec<BandAp> {
     let mut v: Vec<BandAp> = st
-        .own_aps
+        .known_aps
         .iter()
-        .filter(|k| now - k.seen_at <= STALE_MS && k.ap.band == band)
+        .filter(|k| in_connected_network(k, c) && k.ap.band == band)
         .map(|k| BandAp {
             bssid: k.ap.bssid,
             channel: k.ap.channel,
@@ -984,11 +987,11 @@ fn ssid_aps_in_band(st: &UiState, c: &ConnectionInfo, band: Band, now: Timestamp
 
 /// Tooltip of one band entry of "network seen on": the APs there and what the adapter
 /// may use in that band.
-fn band_tip(st: &UiState, c: &ConnectionInfo, band: Band, now: TimestampMs) -> String {
-    let aps = ssid_aps_in_band(st, c, band, now);
+fn band_tip(st: &UiState, c: &ConnectionInfo, band: Band) -> String {
+    let aps = ssid_aps_in_band(st, c, band);
     let n = aps.len();
     let mut t = format!(
-        "{}: {n} access point{} of this network seen in the last minute",
+        "{}: {n} access point{} of this network in the latest scan",
         band.label(),
         if n == 1 { "" } else { "s" }
     );
@@ -1011,36 +1014,35 @@ fn band_tip(st: &UiState, c: &ConnectionInfo, band: Band, now: TimestampMs) -> S
     t
 }
 
-fn ap_ssid(a: &ApEntry) -> RichText {
-    match &a.ssid {
-        Some(s) => RichText::new(s),
-        None => muted("(hidden)").italics(),
-    }
-}
-
-/// `3 s`, `2 min`, `1 h 5 min` – how long ago something was last seen.
-fn fmt_age(ms: i64) -> String {
-    let s = (ms.max(0) / 1000) as u64;
-    match s {
-        0..60 => format!("{s} s"),
-        60..3600 => format!("{} min", s / 60),
-        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
-    }
-}
-
-/// Past this age the cached signal value of an AP is shown as stale.
-const STALE_MS: i64 = 60_000;
-
-/// One AP row; `age_ms` = time since the OS last saw the AP (own-SSID list only).
-type ApRow<'a> = (&'a ApEntry, Option<i64>);
-
-fn age_text(age_ms: i64) -> RichText {
-    let t = RichText::new(fmt_age(age_ms));
-    if age_ms > STALE_MS {
-        t.color(WARN)
+/// `5 sec`, `4 min 5 sec`, `3 hrs 4 min 5 sec`, `1 d 0 hrs 5 min 3 sec`: the outer units appear
+/// once they are non-zero and then stay, down to the seconds.
+fn fmt_scan_age(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    let (d, h, m, sec) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60, s % 60);
+    if d > 0 {
+        format!("{d} d {h} hrs {m} min {sec} sec")
+    } else if h > 0 {
+        format!("{h} hrs {m} min {sec} sec")
+    } else if m > 0 {
+        format!("{m} min {sec} sec")
     } else {
-        t.color(MUTED)
+        format!("{sec} sec")
     }
+}
+
+/// The scan timer turns orange after this long without a scan.
+const SCAN_OLD_MS: i64 = 60_000;
+
+const SCAN_TIMER_TIP: &str = "Time since the operating system last scanned for networks. \
+Orange: it has been a while.\n\n\
+Passive: this program starts no scans, it reads what the OS has collected. \
+Access points the latest scan did not contain are greyed out and forgotten after a while \
+(sooner for other networks than for yours).";
+
+/// One AP row; `absent`: it was not in the latest scan (greyed).
+struct ApRow<'a> {
+    ap: &'a ApEntry,
+    absent: bool,
 }
 
 /// Wide: a table. Narrow: one compact two-line entry per AP – same information.
@@ -1049,31 +1051,17 @@ fn ap_table(
     id: &str,
     rows: &[ApRow],
     connected: Option<Bssid>,
-    show_ssid: bool,
     details: Option<&NetworkDetails>,
 ) {
-    let with_age = rows.iter().any(|r| r.1.is_some());
-    let need = (if show_ssid {
-        AP_TABLE_MIN_SSID
-    } else {
-        AP_TABLE_MIN
-    }) + if with_age { 80.0 } else { 0.0 };
-    if ui.available_width() >= need {
+    let tone = |absent: bool, c: egui::Color32| if absent { MUTED } else { c };
+    if ui.available_width() >= AP_TABLE_MIN {
         ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
             egui::Grid::new(id)
                 .striped(true)
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     ui.label("");
-                    let mut heads: Vec<&str> = if show_ssid {
-                        vec!["SSID", "BSSID", "Channel", "dBm", "Standard", "k · v · r"]
-                    } else {
-                        vec!["BSSID", "Channel", "dBm", "Standard", "k · v · r"]
-                    };
-                    if with_age {
-                        heads.push("Last seen");
-                    }
-                    for h in heads {
+                    for h in ["BSSID", "Channel", "dBm", "Standard", "k · v · r"] {
                         let r = ui.label(RichText::new(h).strong().color(MUTED));
                         match h {
                             "Channel" => tip_text(ui, r, MUTED, CHANNEL_HEAD_TIP),
@@ -1082,37 +1070,32 @@ fn ap_table(
                         };
                     }
                     ui.end_row();
-                    for (a, age) in rows {
-                        let stale = age.is_some_and(|m| m > STALE_MS);
+                    for ApRow { ap: a, absent } in rows {
                         if connected == Some(a.bssid) {
                             dot(ui, PASSIVE);
                         } else {
                             ui.label("");
                         }
-                        if show_ssid {
-                            ui.label(ap_ssid(a));
-                        }
-                        ui.label(mono(a.bssid.to_string()));
-                        let r = ui.label(format!("{} · {}", a.channel, a.band.label()));
+                        ui.label(mono(a.bssid.to_string()).color(tone(*absent, TEXT)));
+                        let r = ui.label(
+                            RichText::new(format!("{} · {}", a.channel, a.band.label()))
+                                .color(tone(*absent, TEXT)),
+                        );
                         let tip = ap_channel_tip(a, adapter_blocks(details, a).as_deref());
                         tip_text(ui, r, MUTED, &tip);
                         ui.label(
                             RichText::new(a.rssi_dbm.to_string())
-                                .color(if stale { MUTED } else { rssi_color(a.rssi_dbm) })
+                                .color(tone(*absent, rssi_color(a.rssi_dbm)))
                                 .strong(),
                         );
-                        ui.label(a.standard.label());
+                        ui.label(RichText::new(a.standard.label()).color(tone(*absent, TEXT)));
                         ui.horizontal(|ui| cap_chips(ui, a));
-                        if let Some(m) = age {
-                            ui.label(age_text(*m));
-                        }
                         ui.end_row();
                     }
                 });
         });
     } else {
-        for (i, (a, age)) in rows.iter().enumerate() {
-            let stale = age.is_some_and(|m| m > STALE_MS);
+        for (i, ApRow { ap: a, absent }) in rows.iter().enumerate() {
             if i > 0 {
                 ui.separator();
             }
@@ -1120,19 +1103,19 @@ fn ap_table(
                 if connected == Some(a.bssid) {
                     dot(ui, PASSIVE);
                 }
-                ui.label(mono(a.bssid.to_string()).strong());
+                ui.label(
+                    mono(a.bssid.to_string())
+                        .strong()
+                        .color(tone(*absent, TEXT)),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} dBm", a.rssi_dbm))
-                            .color(if stale { MUTED } else { rssi_color(a.rssi_dbm) })
+                            .color(tone(*absent, rssi_color(a.rssi_dbm)))
                             .strong(),
                     );
                 });
             });
-            // the network's name has a line of its own (the table has a column for it)
-            if show_ssid {
-                ui.label(ap_ssid(a));
-            }
             ui.horizontal_wrapped(|ui| {
                 let r = ui.add(
                     egui::Label::new(muted(format!(
@@ -1147,82 +1130,146 @@ fn ap_table(
                 tip_text(ui, r, MUTED, &tip);
                 ui.label(muted("·"));
                 cap_chips(ui, a);
-                if let Some(m) = age {
-                    ui.label(muted("·"));
-                    ui.label(age_text(*m));
-                }
             });
         }
     }
 }
 
-pub fn own_ssid_aps(ui: &mut Ui, st: &UiState) {
-    card(
+/// One network of the "Wi-Fi networks in range" card: its name and its APs.
+struct Network<'a> {
+    /// `None`: hidden.
+    ssid: Option<&'a str>,
+    aps: Vec<ApRow<'a>>,
+    /// The network we are connected to.
+    connected: bool,
+}
+
+/// The remembered APs grouped by network, in display order: the connected network first, the
+/// others by their strongest AP; inside a network the connected AP first, then the strongest.
+/// APs that were in the latest scan come before those that were not (greyed out), also across
+/// networks: a network none of whose APs was in it goes last.
+fn networks<'a>(
+    st: &'a UiState,
+    connected: Option<Bssid>,
+    extra: Option<&'a ApEntry>,
+) -> Vec<Network<'a>> {
+    fn push<'a>(nets: &mut Vec<Network<'a>>, ap: &'a ApEntry, absent: bool) {
+        let ssid = ap.ssid.as_deref().filter(|s| !s.is_empty());
+        let row = ApRow { ap, absent };
+        match nets.iter_mut().find(|n| n.ssid == ssid) {
+            Some(n) => n.aps.push(row),
+            None => nets.push(Network {
+                ssid,
+                aps: vec![row],
+                connected: false,
+            }),
+        }
+    }
+    let mut nets: Vec<Network> = Vec::new();
+    for k in &st.known_aps {
+        // the connected AP is present by definition (its beacons keep it fresh)
+        push(
+            &mut nets,
+            &k.ap,
+            !k.present() && Some(k.ap.bssid) != connected,
+        );
+    }
+    if let Some(a) = extra {
+        push(&mut nets, a, false);
+    }
+    for n in &mut nets {
+        n.connected = connected.is_some_and(|b| n.aps.iter().any(|r| r.ap.bssid == b));
+        n.aps.sort_by_key(|r| {
+            (
+                Some(r.ap.bssid) != connected,
+                r.absent,
+                std::cmp::Reverse(r.ap.rssi_dbm),
+            )
+        });
+    }
+    nets.sort_by_key(|n| {
+        (
+            !n.connected,
+            n.aps.iter().all(|r| r.absent),
+            std::cmp::Reverse(n.aps.first().map_or(i16::MIN, |r| r.ap.rssi_dbm)),
+            n.ssid,
+        )
+    });
+    nets
+}
+
+/// All Wi-Fi networks around, one box per network, with one scan timer in the header.
+pub fn wifi_networks(ui: &mut Ui, st: &UiState) {
+    let now = now_ms();
+    let conn = st.connection.as_ref();
+    let connected = conn.map(|c| c.bssid);
+    let scan_age = last_scan_at(&st.known_aps, connected).map(|t| now - t);
+    // The connected AP may not be remembered yet (or not listed by the OS at all).
+    let extra: Option<ApEntry> = conn
+        .filter(|c| !st.known_aps.iter().any(|k| k.ap.bssid == c.bssid))
+        .map(|c| connected_ap(st, c).cloned().unwrap_or_else(|| synth_ap(c)));
+    card_with(
         ui,
-        "Access points of the connected SSID",
+        "Wi-Fi networks in range",
         Some(Axis::Passive),
+        |ui| {
+            if let Some(age) = scan_age {
+                let color = if age > SCAN_OLD_MS { WARN } else { MUTED };
+                let r = ui.label(RichText::new(fmt_scan_age(age)).color(color));
+                tip_text(ui, r, color, SCAN_TIMER_TIP);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        },
         |ui| {
             if let Some(e) = &st.scan_err {
                 ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
             }
-            // The list is remembered across scans (the OS cache forgets APs after ~30 s without
-            // a scan), so the alternatives stay visible – with the time they were last seen.
-            let now = now_ms();
-            let connected = st.connection.as_ref().map(|c| c.bssid);
-            let rows: Vec<ApRow> = st
-                .own_aps
-                .iter()
-                .map(|k| (&k.ap, Some(now - k.seen_at)))
-                .collect();
-            if rows.is_empty() {
-                ui.label(muted(
-                    "No entries yet (SSID unknown or no scan results so far)",
-                ));
-                return;
+            let nets = networks(st, connected, extra.as_ref());
+            if nets.is_empty() {
+                ui.label(muted("No Wi-Fi networks seen yet"));
             }
-            // "Last scanned" refers to the alternatives: the connected AP is refreshed by its beacons all the time.
-            let newest_alt = st
-                .own_aps
-                .iter()
-                .filter(|k| Some(k.ap.bssid) != connected)
-                .map(|k| k.seen_at)
-                .max();
-            ui.horizontal_wrapped(|ui| match newest_alt {
-                Some(t) => {
-                    ui.label(muted("Alternatives last scanned"));
-                    ui.label(age_text(now - t));
-                    ui.label(muted("ago"));
+            for (i, n) in nets.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(6.0);
                 }
-                None => {
-                    ui.label(muted("No alternative AP seen yet"));
-                }
-            });
-            ap_table(ui, "ap_own", &rows, connected, false, st.details.as_ref());
-        },
-    );
-}
-
-pub fn other_networks(ui: &mut Ui, st: &UiState) {
-    card(
-        ui,
-        "Other detected Wi-Fi networks",
-        Some(Axis::Passive),
-        |ui| {
-            let ssid = st.connection.as_ref().map(|c| c.ssid.as_str());
-            let mut rows: Vec<ApRow> = st
-                .aps
-                .iter()
-                .filter(|a| ssid.is_none() || a.ssid.as_deref() != ssid)
-                .map(|a| (a, None))
-                .collect();
-            rows.sort_by_key(|r| std::cmp::Reverse(r.0.rssi_dbm));
-            if rows.is_empty() {
-                ui.label(muted("No other networks visible"));
-            } else {
-                ap_table(ui, "ap_other", &rows, None, true, st.details.as_ref());
+                Frame::new()
+                    .fill(BG)
+                    .stroke(Stroke::new(1.0, CARD_BORDER))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            match n.ssid {
+                                Some(s) => ui.label(RichText::new(s).strong().size(15.0)),
+                                None => ui.label(muted("Hidden network").italics()),
+                            };
+                            if n.connected {
+                                ui.label(muted("· connected"));
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ap_table(
+                            ui,
+                            &format!("ap_net_{i}"),
+                            &n.aps,
+                            connected,
+                            st.details.as_ref(),
+                        );
+                    });
             }
             ui.add_space(4.0);
-            ui.add(egui::Label::new(muted("Passive: only the scan results already collected by the operating system are read.").small()).wrap());
+            ui.add(
+                egui::Label::new(
+                    muted(
+                        "Passive: only the scan results already collected by the operating system are read. \
+                         Greyed out: not in the latest scan, kept for a while (30 min for your network, 10 min for the others).",
+                    )
+                    .small(),
+                )
+                .wrap(),
+            );
         },
     );
 }
@@ -1758,8 +1805,8 @@ pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
 mod tests {
     use super::*;
 
-    fn own(last: u8, band: Band, freq_mhz: u32, seen_at: TimestampMs) -> OwnAp {
-        OwnAp {
+    fn own(last: u8, band: Band, freq_mhz: u32, seen_at: TimestampMs) -> KnownAp {
+        KnownAp {
             ap: ApEntry {
                 bssid: Bssid([0, 0, 0, 0, 0, last]),
                 ssid: Some("Corp".into()),
@@ -1773,7 +1820,14 @@ mod tests {
                 seen_ms_ago: None,
             },
             seen_at,
+            missed_since: None,
         }
+    }
+
+    /// The AP was not in the latest scan.
+    fn missed(mut k: KnownAp, since: TimestampMs) -> KnownAp {
+        k.missed_since = Some(since);
+        k
     }
 
     fn conn(last: u8, band: Band, freq_mhz: u32) -> ConnectionInfo {
@@ -1845,26 +1899,35 @@ mod tests {
     }
 
     #[test]
-    fn bands_count_recent_aps_and_always_include_the_connected_one() {
+    fn bands_count_the_aps_of_the_latest_scan_and_always_include_the_connected_one() {
         let now = 1_000_000;
         let st = UiState {
-            own_aps: vec![
+            known_aps: vec![
                 own(1, Band::Ghz5, 5180, now - 2_000),
                 own(2, Band::Ghz5, 5240, now - 5_000),
                 own(3, Band::Ghz2_4, 2437, now - 1_000),
-                // remembered, but not seen for a long time: not offered right now
-                own(4, Band::Ghz6, 5955, now - 10 * 60_000),
+                // remembered, but the last scan did not have it: not offered right now
+                missed(
+                    own(4, Band::Ghz6, 5955, now - 10 * 60_000),
+                    now - 9 * 60_000,
+                ),
+                // present, but another network
+                {
+                    let mut k = own(5, Band::Ghz6, 5955, now);
+                    k.ap.ssid = Some("Guest".into());
+                    k
+                },
             ],
             ..Default::default()
         };
         // connected to AP 1 (in the list): 5 GHz ×2, 2.4 GHz ×1, no 6 GHz
-        let b = ssid_bands(&st, &conn(1, Band::Ghz5, 5180), now);
+        let b = ssid_bands(&st, &conn(1, Band::Ghz5, 5180));
         assert_eq!(b, vec![(Band::Ghz2_4, 1), (Band::Ghz5, 2)]);
         // connected AP not (yet) in the scan memory: its band still counts
-        let b = ssid_bands(&st, &conn(9, Band::Ghz6, 5955), now);
+        let b = ssid_bands(&st, &conn(9, Band::Ghz6, 5955));
         assert_eq!(b, vec![(Band::Ghz2_4, 1), (Band::Ghz5, 2), (Band::Ghz6, 1)]);
         // nothing remembered at all: just the band we are on
-        let b = ssid_bands(&UiState::default(), &conn(1, Band::Ghz5, 5180), now);
+        let b = ssid_bands(&UiState::default(), &conn(1, Band::Ghz5, 5180));
         assert_eq!(b, vec![(Band::Ghz5, 1)]);
     }
 
@@ -2146,9 +2209,9 @@ mod tests {
         assert!(adapter_band_text(&world, Band::Ghz2_4).contains("00 = world"));
     }
 
-    fn state_with(own: Vec<OwnAp>, details: Option<NetworkDetails>) -> UiState {
+    fn state_with(own: Vec<KnownAp>, details: Option<NetworkDetails>) -> UiState {
         UiState {
-            own_aps: own,
+            known_aps: own,
             details,
             ..Default::default()
         }
@@ -2164,7 +2227,7 @@ mod tests {
         let mut a2 = own(2, Band::Ghz5, 5500, now);
         a2.ap.rssi_dbm = -70;
         let a3 = own(3, Band::Ghz2_4, 2437, now);
-        let stale = own(4, Band::Ghz5, 5745, now - 5 * STALE_MS);
+        let stale = missed(own(4, Band::Ghz5, 5745, now - 300_000), now - 240_000);
         let details = NetworkDetails {
             adapter_channels: Some(AdapterChannels {
                 regdomain: Some("DE".into()),
@@ -2179,9 +2242,9 @@ mod tests {
             ..Default::default()
         };
         let st = state_with(vec![a1, a2, a3, stale], Some(details));
-        let t = band_tip(&st, &c, Band::Ghz5, now);
+        let t = band_tip(&st, &c, Band::Ghz5);
         assert!(
-            t.starts_with("5 GHz: 2 access points of this network seen in the last minute"),
+            t.starts_with("5 GHz: 2 access points of this network in the latest scan"),
             "{t}"
         );
         let (l1, l2) = (t.lines().nth(1).unwrap(), t.lines().nth(2).unwrap());
@@ -2198,11 +2261,11 @@ mod tests {
             "{t}"
         );
         // the same entry on a platform without the adapter list: nothing about the adapter
-        let st = state_with(st.own_aps.clone(), None);
-        assert!(!band_tip(&st, &c, Band::Ghz5, now).contains("adapter"));
+        let st = state_with(st.known_aps.clone(), None);
+        assert!(!band_tip(&st, &c, Band::Ghz5).contains("adapter"));
         // the connected AP counts even when the scan list does not have it (as ssid_bands does)
         let st = state_with(vec![], None);
-        let t = band_tip(&st, &c, Band::Ghz5, now);
+        let t = band_tip(&st, &c, Band::Ghz5);
         assert!(t.starts_with("5 GHz: 1 access point of"), "{t}");
         assert!(
             t.contains("ch 36 · width unknown · -60 dBm") && t.ends_with("(connected)"),
@@ -2351,7 +2414,7 @@ mod tests {
         let c = conn(1, Band::Ghz5, 5180);
         let st = state_with(vec![own(1, Band::Ghz5, 5180, now)], Some(d));
         assert!(
-            band_tip(&st, &c, Band::Ghz6, now)
+            band_tip(&st, &c, Band::Ghz6)
                 .contains("Your device reports that it does not support 6 GHz.")
         );
         let t = connection_channel_tip(&st, &c);
@@ -2362,7 +2425,7 @@ mod tests {
             "{t}"
         );
         // 2.4 GHz: no flag, no sentence in a band entry
-        assert!(!band_tip(&st, &c, Band::Ghz2_4, now).contains("device"));
+        assert!(!band_tip(&st, &c, Band::Ghz2_4).contains("device"));
     }
     #[test]
     fn the_timeline_shows_a_proven_fast_transition_before_a_guess() {
@@ -2405,8 +2468,194 @@ mod tests {
         out
     }
 
+    /// Draws the "Wi-Fi networks in range" card `frames` times and returns what it drew.
+    fn networks_texts(st: &UiState, width: f32) -> Vec<(String, egui::FontFamily, egui::Color32)> {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| wifi_networks(ui, st));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        drawn_texts(&shapes)
+    }
+
+    fn ssid_of(mut k: KnownAp, ssid: Option<&str>, rssi: i16) -> KnownAp {
+        k.ap.ssid = ssid.map(str::to_string);
+        k.ap.rssi_dbm = rssi;
+        k
+    }
+
     #[test]
-    fn the_ap_rows_show_k_v_r_as_grey_text_after_a_dot_and_the_age_without_words() {
+    fn the_scan_timer_is_the_bare_time_in_nested_units() {
+        let f = fmt_scan_age;
+        assert_eq!(f(0), "0 sec");
+        assert_eq!(f(5_999), "5 sec");
+        assert_eq!(f(60_000), "1 min 0 sec");
+        assert_eq!(f(4 * 60_000 + 5_000), "4 min 5 sec");
+        assert_eq!(f(3_600_000), "1 hrs 0 min 0 sec");
+        assert_eq!(f(3 * 3_600_000 + 4 * 60_000 + 5_000), "3 hrs 4 min 5 sec");
+        assert_eq!(f(86_400_000 + 5 * 60_000 + 3_000), "1 d 0 hrs 5 min 3 sec");
+        assert_eq!(f(9 * 86_400_000), "9 d 0 hrs 0 min 0 sec");
+        assert_eq!(f(-5), "0 sec");
+    }
+
+    #[test]
+    fn networks_are_ordered_connected_first_then_by_their_strongest_ap() {
+        let now = 1_000_000;
+        let k =
+            |last, ssid: Option<&str>, rssi| ssid_of(own(last, Band::Ghz5, 5180, now), ssid, rssi);
+        let st = UiState {
+            known_aps: vec![
+                k(1, Some("Corp"), -70), // connected
+                k(2, Some("Corp"), -50),
+                k(3, Some("Guest"), -40),
+                k(4, Some("Guest"), -65),
+                k(5, None, -80), // hidden
+                missed(k(6, Some("Cafe"), -45), now - 1),
+                missed(k(7, Some("Corp"), -30), now - 1),
+            ],
+            ..Default::default()
+        };
+        let nets = networks(&st, Some(Bssid([0, 0, 0, 0, 0, 1])), None);
+        let order: Vec<(Option<&str>, Vec<u8>)> = nets
+            .iter()
+            .map(|n| (n.ssid, n.aps.iter().map(|r| r.ap.bssid.0[5]).collect()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                // the connected AP first although weaker, then the present ones, the missed one last
+                (Some("Corp"), vec![1, 2, 7]),
+                (Some("Guest"), vec![3, 4]),
+                (None, vec![5]),
+                // none of its APs was in the latest scan: last, whatever its last signal was
+                (Some("Cafe"), vec![6]),
+            ]
+        );
+        assert!(nets[0].connected && !nets[1].connected);
+        assert_eq!(
+            nets[0].aps.iter().map(|r| r.absent).collect::<Vec<_>>(),
+            vec![false, false, true]
+        );
+        // not connected: the strongest network leads
+        let nets = networks(&st, None, None);
+        assert_eq!(nets[0].ssid, Some("Guest"));
+        assert!(nets.iter().all(|n| !n.connected));
+    }
+
+    #[test]
+    fn the_connected_ap_is_listed_even_when_no_scan_has_it() {
+        let c = conn(1, Band::Ghz5, 5180);
+        let mut st = UiState {
+            connection: Some(c.clone()),
+            known_aps: vec![ssid_of(
+                own(2, Band::Ghz5, 5240, now_ms()),
+                Some("Corp"),
+                -55,
+            )],
+            ..Default::default()
+        };
+        let t = networks_texts(&st, 900.0);
+        let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
+        // from the connection itself: its BSSID leads the network, the other AP follows
+        let (mine, other) = (c.bssid.to_string(), Bssid([0, 0, 0, 0, 0, 2]).to_string());
+        let pos = |s: &str| texts.iter().position(|t| *t == s).unwrap_or(usize::MAX);
+        assert!(pos(&mine) < pos(&other), "{texts:?}");
+        assert!(texts.contains(&"· connected"), "{texts:?}");
+        // nothing at all known but the connection: still one network with one AP
+        st.known_aps.clear();
+        let texts: Vec<String> = networks_texts(&st, 900.0)
+            .into_iter()
+            .map(|t| t.0)
+            .collect();
+        assert!(
+            texts.contains(&mine) && texts.contains(&"Corp".to_string()),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_card_has_one_timer_after_the_badge_and_greys_the_aps_the_last_scan_missed() {
+        let now = now_ms();
+        let present = ssid_of(own(2, Band::Ghz5, 5240, now - 4_000), Some("Corp"), -55);
+        let gone = missed(
+            ssid_of(own(3, Band::Ghz5, 5500, now - 90_000), Some("Corp"), -50),
+            now - 80_000,
+        );
+        let st = UiState {
+            known_aps: vec![
+                present,
+                gone,
+                ssid_of(own(4, Band::Ghz2_4, 2437, now - 4_000), None, -70),
+            ],
+            ..Default::default()
+        };
+        let t = networks_texts(&st, 900.0);
+        let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
+        // title, badge, timer – in this order; the old titles are gone
+        let at = |s: &str| texts.iter().position(|t| *t == s).expect(s);
+        assert!(at("Wi-Fi networks in range") < at("PASSIVE"));
+        let timer = texts
+            .iter()
+            .position(|s| s.ends_with(" sec"))
+            .expect("timer");
+        assert!(at("PASSIVE") < timer, "{texts:?}");
+        assert_eq!(texts.iter().filter(|s| s.ends_with(" sec")).count(), 1);
+        assert!(
+            ["4 sec", "5 sec", "6 sec"].contains(&texts[timer]),
+            "{}",
+            texts[timer]
+        );
+        assert_eq!(t[timer].2, MUTED);
+        assert!(
+            !texts
+                .iter()
+                .any(|s| s.contains("Last seen") || s.contains("ago"))
+        );
+        assert!(!texts.iter().any(|s| s.contains("Other detected")));
+        // one box per network, the hidden one named as such
+        assert!(
+            texts.contains(&"Corp") && texts.contains(&"Hidden network"),
+            "{texts:?}"
+        );
+        // the AP the last scan missed is grey, the present one is not
+        let colour = |s: String| t.iter().find(|(x, ..)| *x == s).expect("bssid").2;
+        assert_eq!(colour(Bssid([0, 0, 0, 0, 0, 3]).to_string()), MUTED);
+        assert_eq!(colour(Bssid([0, 0, 0, 0, 0, 2]).to_string()), TEXT);
+        assert_eq!(colour("-50".into()), MUTED);
+    }
+
+    #[test]
+    fn the_timer_turns_orange_after_a_minute_and_counts_in_units() {
+        let now = now_ms();
+        let st = UiState {
+            known_aps: vec![ssid_of(
+                own(2, Band::Ghz5, 5240, now - (3 * 60_000 + 7_000)),
+                Some("Corp"),
+                -55,
+            )],
+            ..Default::default()
+        };
+        let t = networks_texts(&st, 900.0);
+        let timer = t.iter().find(|(s, ..)| s.contains(" min ")).expect("timer");
+        assert!(timer.0.starts_with("3 min "), "{}", timer.0);
+        assert_eq!(timer.2, WARN);
+        // no scan seen yet: no timer at all
+        let t = networks_texts(&UiState::default(), 900.0);
+        assert!(!t.iter().any(|(s, ..)| s.ends_with(" sec")));
+    }
+
+    #[test]
+    fn the_ap_rows_show_k_v_r_as_grey_text_after_a_dot() {
         let mut st = UiState::default();
         let now = now_ms();
         let mut ap = ap_with(Band::Ghz5, 5180, RadioInfo::default());
@@ -2415,32 +2664,20 @@ mod tests {
         ap.caps.r = Feature::NotSupported;
         let mut other = ap.clone();
         other.bssid = Bssid([0, 0, 0, 0, 0, 2]);
-        st.own_aps = vec![
-            OwnAp {
+        st.known_aps = vec![
+            KnownAp {
                 ap,
                 seen_at: now - 4_000,
+                missed_since: None,
             },
-            OwnAp {
+            KnownAp {
                 ap: other,
                 seen_at: now - 4_000,
+                missed_since: None,
             },
         ];
-        let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(420.0, 700.0),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| own_ssid_aps(ui, &st));
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        }
-        let t = drawn_texts(&shapes);
+        // narrow: the compact entries
+        let t = networks_texts(&st, 420.0);
         let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
         // the letters: ordinary proportional text, grey – not the bold monospace of the marks
         for letter in ["k", "v", "r"] {
@@ -2451,50 +2688,16 @@ mod tests {
         // a centre dot stands in front of the k
         let k = texts.iter().position(|s| *s == "k").unwrap();
         assert_eq!(texts[k - 1], "·");
-        // the age is the bare time, behind a dot; "ago" stays in the line about the last scan
-        assert!(texts.contains(&"4 s"), "{texts:?}");
-        assert!(!texts.contains(&"seen"), "{texts:?}");
+        // the network's name is the box's heading, not part of the entries; no age anywhere
         assert_eq!(
-            texts.iter().filter(|s| **s == "ago").count(),
+            texts.iter().filter(|s| **s == "Corp").count(),
             1,
             "{texts:?}"
         );
-        assert!(texts.contains(&"Alternatives last scanned"));
-    }
-
-    #[test]
-    fn in_other_networks_the_name_has_its_own_line() {
-        let mut st = UiState::default();
-        let mut ap = ap_with(Band::Ghz5, 5180, RadioInfo::default());
-        ap.ssid = Some("Corp-Guest".into());
-        st.aps = vec![ap];
-        let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(420.0, 700.0),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| other_networks(ui, &st));
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        }
-        let t = drawn_texts(&shapes);
-        let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
-        let name = texts
-            .iter()
-            .position(|s| *s == "Corp-Guest")
-            .expect("the name");
-        // after the BSSID line, before the channel line, with no dot behind it
-        assert_eq!(texts[name - 1], "-60 dBm", "{texts:?}");
-        assert!(texts[name + 1].starts_with("ch "), "{texts:?}");
-        // no age in this card: nothing but the dot before the k
         assert!(
-            !texts.contains(&"seen") && !texts.contains(&"ago"),
+            !texts
+                .iter()
+                .any(|s| *s == "4 s" || s.contains("ago") || s.contains("seen")),
             "{texts:?}"
         );
     }

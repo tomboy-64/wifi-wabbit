@@ -95,6 +95,17 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut Ui)) {
+    card_with(ui, title, axis, |_| {}, add);
+}
+
+/// A card whose header carries more after the axis badge (`header`, e.g. a timer).
+pub fn card_with(
+    ui: &mut Ui,
+    title: &str,
+    axis: Option<Axis>,
+    header: impl FnOnce(&mut Ui),
+    add: impl FnOnce(&mut Ui),
+) {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, CARD_BORDER))
@@ -109,6 +120,7 @@ pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut 
                     Some(Axis::Active) => badge(ui, "ACTIVE", ACTIVE),
                     None => {}
                 }
+                header(ui);
             });
             ui.add_space(4.0);
             add(ui);

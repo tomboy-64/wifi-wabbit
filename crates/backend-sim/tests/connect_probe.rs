@@ -78,22 +78,30 @@ fn switched_off_check_stays_off_at_start() {
 }
 
 #[test]
-fn own_ssid_access_points_are_listed_with_a_last_seen_time() {
+fn all_networks_are_remembered_and_present_until_a_scan_misses_them() {
     let mon = spawn();
     let aps = wait_for(Duration::from_secs(10), || {
         let st = mon.state.lock().unwrap();
-        (!st.own_aps.is_empty()).then(|| st.own_aps.clone())
+        (!st.known_aps.is_empty()).then(|| st.known_aps.clone())
     })
-    .expect("no access points of the connected SSID");
-    assert!(aps.len() >= 3, "{}", aps.len());
+    .expect("no access points remembered");
     assert!(
         aps.windows(2).all(|w| w[0].ap.rssi_dbm >= w[1].ap.rssi_dbm),
         "sorted by signal"
     );
+    // our network (with its alternatives) and the others are in one list
+    let own = aps
+        .iter()
+        .filter(|k| k.ap.ssid.as_deref() == Some("Corp-WiFi"))
+        .count();
+    assert!(own >= 3, "{own}");
     assert!(
         aps.iter()
-            .all(|k| k.ap.ssid.as_deref() == Some("Corp-WiFi"))
+            .any(|k| k.ap.ssid.as_deref() != Some("Corp-WiFi")),
+        "no other network"
     );
+    // the simulation lists every AP in every scan: all of them are present
+    assert!(aps.iter().all(|k| k.present()), "{aps:?}");
 }
 
 #[test]
