@@ -575,6 +575,11 @@ fn baseline_cell(v: Option<f64>) -> String {
     opt(v.map(|v| v.round() as i64))
 }
 
+/// The log line for a deviation the correlator flagged at a roam.
+fn anomaly_line(a: &Anomaly) -> String {
+    format!("Anomaly: {}", a.text)
+}
+
 /// `reason_domain` and `reason_value` of `roaming` and `events` (empty without a reason).
 fn reason_cells(r: Option<ReasonCode>) -> [String; 2] {
     [
@@ -1699,7 +1704,7 @@ impl Worker {
                     .collect(),
                 );
                 for a in &anomalies {
-                    self.log(LogLevel::Warn, format!("Anomalie: {}", a.text));
+                    self.log(LogLevel::Warn, anomaly_line(a));
                 }
 
                 let mut st = lock(&self.state);
@@ -2714,6 +2719,18 @@ mod tests {
         };
         let c = Counts::of(&s, t).unwrap();
         assert_eq!((c.rx_packets, c.tx_packets), (Some(3), None));
+    }
+
+    #[test]
+    fn the_log_line_of_an_anomaly_is_english() {
+        let a = Anomaly {
+            ts: 1,
+            metric: "roam_duration_ms",
+            value: 900.0,
+            baseline: 80.0,
+            text: "Roam took 900 ms (median 80 ms)".into(),
+        };
+        assert_eq!(anomaly_line(&a), "Anomaly: Roam took 900 ms (median 80 ms)");
     }
 
     #[test]
