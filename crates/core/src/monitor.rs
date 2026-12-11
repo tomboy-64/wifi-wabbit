@@ -385,6 +385,8 @@ impl Monitor {
             sink: Arc::new(Mutex::new(None)),
             session: now_ms(),
             assoc: AssocTracker::default(),
+            assoc_row: None,
+            facts_stash: None,
             probe_seq: Arc::new(AtomicU64::new(1)),
             correlator: Correlator::new(CorrelatorConfig::default()),
             rx: None,
@@ -536,6 +538,102 @@ struct Reserved {
     at: TimestampMs,
 }
 
+/// How an association started (column `how` of the `associations` table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// No association before (first one, or after the link was gone).
+    Connect,
+    /// Another AP while associated.
+    Roam,
+    /// The same AP again (the kernel started a new association).
+    Reassoc,
+}
+
+impl How {
+    fn label(self) -> &'static str {
+        match self {
+            How::Connect => "connect",
+            How::Roam => "roam",
+            How::Reassoc => "reassoc",
+        }
+    }
+}
+
+/// An association the tracker gave a number to – taken by the worker for the `associations` table.
+#[derive(Clone, Debug, PartialEq)]
+struct Started {
+    n: u64,
+    ssid: String,
+    bssid: Bssid,
+    /// The event's time, or the sample's if no event said it first.
+    ts: TimestampMs,
+    how: How,
+    /// The AP a roam left.
+    from: Option<Bssid>,
+}
+
+/// The row of the `associations` table of the running (or last) association, from its start
+/// until it is written: a roam event, the samples that show the new AP and the platform's answer
+/// come at slightly different times and are put together here.
+#[derive(Debug)]
+struct AssocRow {
+    s: Started,
+    facts: AssocFacts,
+    /// Everything that can arrive has (or the time is up): the platform was asked.
+    settled: bool,
+    written: bool,
+}
+
+/// The cells of an `associations` row after the five leading ones (`H_ASSOCIATIONS`). `ap` = the
+/// AP's entry in the last scan: its beacon says what it offers, the facts what was negotiated.
+fn associations_cells(
+    s: &Started,
+    session: TimestampMs,
+    facts: &AssocFacts,
+    ap: Option<&ApEntry>,
+) -> Vec<String> {
+    let link = LinkCtx {
+        assoc: Some(s.n),
+        ssid: s.ssid.clone(),
+        bssid: Some(s.bssid),
+    };
+    let rsn = ap.and_then(|a| a.radio.rsn.as_ref());
+    // IEs were read (k and v are decided from them) but carry no RSN element: nothing is offered
+    let ies_read = ap.is_some_and(|a| a.caps.k != Feature::NotMeasurable);
+    let feature = |f: fn(&NetworkCapabilities) -> Feature| match ap.map(|a| f(&a.caps)) {
+        Some(Feature::Supported) => "true",
+        Some(Feature::NotSupported) => "false",
+        _ => "",
+    };
+    let mut f = lead(s.ts, session, &link);
+    f.extend([
+        s.how.label().into(),
+        opt(s.from),
+        match rsn {
+            Some(r) => r.akms.join("+"),
+            None if ies_read => "none".into(),
+            None => String::new(),
+        },
+        rsn.map(|r| match (r.mfpr, r.mfpc) {
+            (true, _) => "required",
+            (false, true) => "capable",
+            _ => "off",
+        })
+        .unwrap_or_default()
+        .into(),
+        opt(facts.akm.as_deref()),
+        opt(facts.cipher.as_deref()),
+        opt(facts.pmf),
+        opt(facts.ft),
+        opt(ap.and_then(|a| a.caps.mdid).map(|m| format!("{m:04x}"))),
+        feature(|c| c.k).into(),
+        feature(|c| c.v).into(),
+        feature(|c| c.r).into(),
+        opt(ap.and_then(|a| a.radio.span).map(|sp| sp.width_mhz)),
+    ]);
+    f
+}
+
 /// Counts the associations the program sees, so that a counter that restarts with an
 /// association (Linux `retries` and `beacon_loss` are kept per station) can be told apart from one
 /// that does not. A new association starts when
@@ -560,6 +658,8 @@ struct AssocTracker {
     reserved: Option<Reserved>,
     /// `retries` and `beacon_loss` of the sample before.
     last: (Option<u64>, Option<u64>),
+    /// Numbers given out and not yet taken by [`Self::take_started`].
+    started: Vec<Started>,
 }
 
 impl AssocTracker {
@@ -569,6 +669,11 @@ impl AssocTracker {
             n: self.n,
             ..Self::default()
         };
+    }
+
+    /// The associations that got a number since the last call, oldest first.
+    fn take_started(&mut self) -> Vec<Started> {
+        std::mem::take(&mut self.started)
     }
 
     /// The connection could not be read this tick: nothing is known, nothing changes.
@@ -596,13 +701,31 @@ impl AssocTracker {
         let counters_fell =
             fell(self.last.0, stats.retries) || fell(self.last.1, stats.beacon_loss);
         if !same_ap || (counters_fell && !settling) {
-            let n = match self.reserved.take() {
-                Some(r) if r.bssid == c.bssid && now - r.at <= ASSOC_RESERVE_MS => r.n,
-                _ => {
-                    self.n += 1;
-                    self.n
-                }
+            let prev = self.cur.as_ref().map(|a| a.bssid);
+            let promised = match self.reserved.take() {
+                Some(r) if r.bssid == c.bssid && now - r.at <= ASSOC_RESERVE_MS => Some(r.n),
+                _ => None,
             };
+            let n = promised.unwrap_or_else(|| {
+                self.n += 1;
+                self.n
+            });
+            // an event already started the one that was promised
+            if promised.is_none() {
+                let (how, from) = match prev {
+                    None => (How::Connect, None),
+                    Some(b) if b != c.bssid => (How::Roam, Some(b)),
+                    Some(_) => (How::Reassoc, None),
+                };
+                self.started.push(Started {
+                    n,
+                    ssid: c.ssid.clone(),
+                    bssid: c.bssid,
+                    ts: now,
+                    how,
+                    from,
+                });
+            }
             if let Some(a) = self.cur.take() {
                 self.ended = Some(a);
                 self.ended_at = now;
@@ -656,6 +779,18 @@ impl AssocTracker {
             ssid: ssid.clone(),
             bssid: to,
             at: self.now,
+        });
+        self.started.push(Started {
+            n: self.n,
+            ssid: ssid.clone(),
+            bssid: to,
+            ts: self.now,
+            how: if roamed_from.is_some() {
+                How::Roam
+            } else {
+                How::Connect
+            },
+            from: roamed_from,
         });
         LinkCtx {
             assoc: Some(self.n),
@@ -722,6 +857,10 @@ struct Worker {
     /// every start – the key of a check across all CSV files.
     session: TimestampMs,
     assoc: AssocTracker,
+    /// The `associations` row that waits for its facts or for the recording.
+    assoc_row: Option<AssocRow>,
+    /// What an `Association` event said, until the association it belongs to has a row.
+    facts_stash: Option<(TimestampMs, Bssid, AssocFacts)>,
     probe_seq: Arc<AtomicU64>,
     correlator: Correlator,
     rx: Option<Receiver<DiagEvent>>,
@@ -813,6 +952,10 @@ impl Worker {
                     drop(guard);
                     self.closing_since = None;
                     self.closing.store(false, Ordering::Relaxed);
+                    // the association that is running has a row in the new files too
+                    if let Some(r) = &mut self.assoc_row {
+                        r.written = false;
+                    }
                     let mut st = lock(&self.state);
                     st.csv_error = None;
                     st.recording_span = Some(RecordingSpan {
@@ -936,6 +1079,8 @@ impl Worker {
             self.series_cancel.store(true, Ordering::Relaxed);
             self.correlator = Correlator::new(CorrelatorConfig::default());
             self.assoc.forget();
+            self.assoc_row = None;
+            self.facts_stash = None;
             let mut st = lock(&self.state);
             st.own_aps.clear();
             st.visits.clear();
@@ -974,6 +1119,10 @@ impl Worker {
             self.assoc.on_sample(now, conn.as_ref(), &stats);
         } else {
             self.assoc.tick(now);
+        }
+        self.open_assoc_rows(iface, now, None);
+        if conn_read && conn.is_none() {
+            self.settle_assoc_row(iface, now, true); // the link is gone: nothing more will come
         }
 
         // 3) Throughput from byte counters (C1) – differencing only
@@ -1122,6 +1271,8 @@ impl Worker {
         }
 
         // 7) Recording of the periodic tables
+        self.settle_assoc_row(iface, now, false);
+        self.write_assoc_row();
         if cfg.recording {
             let link = self.assoc.current();
             if let Some(c) = &conn {
@@ -1155,6 +1306,98 @@ impl Worker {
         }
     }
 
+    /// The AP's entry in the last scan: the connected SSID's APs are remembered, the rest is the
+    /// last result.
+    fn ap_of(&self, b: Bssid) -> Option<ApEntry> {
+        if let Some(o) = self.own_map.get(&b.0) {
+            return Some(o.ap.clone());
+        }
+        lock(&self.state).aps.iter().find(|a| a.bssid == b).cloned()
+    }
+
+    /// Starts the rows of the associations the tracker numbered since the last call (`ev_ts`: the
+    /// time of the event that started them; `None`: the sample did). The row before is complete
+    /// by then: nothing more will arrive for it.
+    fn open_assoc_rows(&mut self, iface: &str, now: TimestampMs, ev_ts: Option<TimestampMs>) {
+        for mut s in self.assoc.take_started() {
+            if let Some(t) = ev_ts {
+                s.ts = t;
+            }
+            self.settle_assoc_row(iface, now, true);
+            self.write_assoc_row();
+            let stashed = self
+                .facts_stash
+                .take_if(|(t, b, _)| *b == s.bssid && now - *t <= ASSOC_RESERVE_MS);
+            self.assoc_row = Some(AssocRow {
+                s,
+                facts: stashed.map(|(_, _, f)| f).unwrap_or_default(),
+                settled: false,
+                written: false,
+            });
+        }
+    }
+
+    /// What an `Association` event said: into the row of that association if it has one (the
+    /// sample came first), and kept for the row the next roam or connect event starts.
+    fn file_facts(&mut self, ts: TimestampMs, bssid: Bssid, facts: AssocFacts) {
+        if let Some(r) = self
+            .assoc_row
+            .as_mut()
+            .filter(|r| r.s.bssid == bssid && !r.settled && ts - r.s.ts <= ASSOC_RESERVE_MS)
+        {
+            let mut f = facts.clone();
+            f.fill_from(&r.facts);
+            r.facts = f;
+            // the exchange is the start, a tick earlier than the sample that showed the new AP
+            r.s.ts = r.s.ts.min(ts);
+        }
+        self.facts_stash = Some((ts, bssid, facts));
+    }
+
+    /// Once the row is old enough (and its AP is in a scan, or the wait is over) the platform is
+    /// asked what it knows about the association – only while it is still the running one.
+    /// `force`: nothing more will arrive (another association starts, or the link is gone).
+    fn settle_assoc_row(&mut self, iface: &str, now: TimestampMs, force: bool) {
+        let Some(mut row) = self.assoc_row.take() else {
+            return;
+        };
+        if !row.settled {
+            let age = now - row.s.ts;
+            let due = age >= ASSOC_SETTLE_MS
+                && (age >= ASSOC_RESERVE_MS || self.ap_of(row.s.bssid).is_some());
+            // not when forced: the platform then already describes the next association
+            if due
+                && !force
+                && self.assoc.current().assoc == Some(row.s.n)
+                && let Ok(asked) = self.src.connection.association(iface)
+            {
+                row.facts.fill_from(&asked);
+            }
+            row.settled = due || force;
+        }
+        self.assoc_row = Some(row);
+    }
+
+    /// Writes the row once it is settled and a recording is open (once per recording).
+    fn write_assoc_row(&mut self) {
+        let Some(row) = &self.assoc_row else {
+            return;
+        };
+        if !row.settled
+            || row.written
+            || self.closing.load(Ordering::Relaxed)
+            || lock(&self.sink).is_none()
+        {
+            return;
+        }
+        let ap = self.ap_of(row.s.bssid);
+        let cells = associations_cells(&row.s, self.session, &row.facts, ap.as_ref());
+        self.rec("associations", H_ASSOCIATIONS, cells);
+        if let Some(r) = &mut self.assoc_row {
+            r.written = true;
+        }
+    }
+
     fn handle_event(
         &mut self,
         ev: DiagEvent,
@@ -1162,7 +1405,13 @@ impl Worker {
         cfg: &Settings,
         conn: Option<&ConnectionInfo>,
     ) {
+        // What the exchange negotiated is no event of its own: it goes to the association's row
+        if let DiagEvent::Association { ts, bssid, facts } = ev {
+            self.file_facts(ts, bssid, facts);
+            return;
+        }
         let (level, text) = match &ev {
+            DiagEvent::Association { .. } => return,
             DiagEvent::Roam {
                 from,
                 to,
@@ -1234,6 +1483,8 @@ impl Worker {
             }
             _ => self.assoc.during(),
         };
+        // a roam or connect event may have started an association: its row starts here
+        self.open_assoc_rows(iface, ev.ts(), Some(ev.ts()));
         let mut f = lead(ev.ts(), self.session, &link);
         f.extend([ev.kind().into(), text]);
         self.rec("events", H_EVENTS, f);
@@ -1248,6 +1499,11 @@ impl Worker {
             } => {
                 let (mut roam, anomalies) =
                     self.correlator.on_roam(ts, from, to, reason, duration_ms);
+                roam.ft = self
+                    .assoc_row
+                    .as_ref()
+                    .filter(|r| r.s.bssid == to)
+                    .and_then(|r| r.facts.ft);
                 let ssid = conn.map(|c| c.ssid.clone()).unwrap_or_default();
 
                 let mut probe = ProbeState::Off;
@@ -2072,6 +2328,179 @@ mod tests {
         assert_eq!(
             labels,
             ["after roam", "after connect", "at start", "manual"]
+        );
+    }
+
+    fn b(last: u8) -> Bssid {
+        Bssid([0, 0, 0, 0, 0, last])
+    }
+
+    #[test]
+    fn every_number_given_out_is_started_once_and_says_how() {
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        // the samples show another AP, no event: a roam from the one before
+        t.on_sample(MS, Some(&conn(2)), &counters(0, 0));
+        // the same AP again with falling counters: the kernel started a new association
+        t.on_sample(10_000, Some(&conn(2)), &counters(9, 0));
+        t.on_sample(10_000 + MS, Some(&conn(2)), &counters(0, 0));
+        // the link is gone, then an AP: a connect
+        t.on_sample(20_000, None, &LinkStats::default());
+        t.on_sample(21_000, Some(&conn(3)), &counters(0, 0));
+        let v: Vec<_> = t
+            .take_started()
+            .into_iter()
+            .map(|s| (s.n, s.bssid, s.how, s.from, s.ts))
+            .collect();
+        assert_eq!(
+            v,
+            [
+                (1, b(1), How::Connect, None, 0),
+                (2, b(2), How::Roam, Some(b(1)), MS),
+                (3, b(2), How::Reassoc, None, 10_000 + MS),
+                (4, b(3), How::Connect, None, 21_000),
+            ]
+        );
+        assert!(t.take_started().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn an_event_and_its_sample_start_one_association_whichever_comes_first() {
+        // event first: the number is promised, the sample takes it
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        t.take_started();
+        t.on_event(b(2), "", Some(b(1)));
+        t.on_sample(MS, Some(&conn(2)), &counters(0, 0));
+        let v = t.take_started();
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].n, v[0].how, v[0].from), (2, How::Roam, Some(b(1))));
+        assert_eq!(v[0].ssid, "Corp", "a roam stays in its network");
+        // sample first: the event finds the association already there
+        let mut t = AssocTracker::default();
+        t.on_sample(0, Some(&conn(1)), &counters(0, 0));
+        t.take_started();
+        t.on_sample(MS, Some(&conn(2)), &counters(0, 0));
+        t.on_event(b(2), "", Some(b(1)));
+        let v = t.take_started();
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].n, v[0].how), (2, How::Roam));
+        // a connect event is a connect
+        let mut t = AssocTracker::default();
+        t.on_event(b(5), "Guest", None);
+        let v = t.take_started();
+        assert_eq!(
+            (v[0].how, v[0].from, v[0].ssid.as_str()),
+            (How::Connect, None, "Guest")
+        );
+    }
+
+    #[test]
+    fn the_row_of_an_association_puts_the_beacon_and_the_negotiation_side_by_side() {
+        let s = Started {
+            n: 4,
+            ssid: "Corp".into(),
+            bssid: b(2),
+            ts: 1_700_000_000_000,
+            how: How::Roam,
+            from: Some(b(1)),
+        };
+        let facts = AssocFacts {
+            akm: Some("FT-PSK".into()),
+            cipher: Some("CCMP-128".into()),
+            pmf: Some(true),
+            ft: Some(true),
+        };
+        let mut a = ap(2, Some("Corp"), -50, None);
+        a.caps = NetworkCapabilities {
+            k: Feature::Supported,
+            v: Feature::NotSupported,
+            r: Feature::Supported,
+            mdid: Some(0x0a1b),
+            ..NetworkCapabilities::default()
+        };
+        a.radio = RadioInfo {
+            span: crate::channel_plan::span(Band::Ghz5, 36, 80, None, &[]),
+            rsn: Some(RsnInfo {
+                akms: vec!["PSK".into(), "FT-PSK".into()],
+                pairwise: vec!["CCMP-128".into()],
+                mfpc: true,
+                mfpr: false,
+            }),
+            ..RadioInfo::default()
+        };
+        let cells = associations_cells(&s, 1_699_999_000_000, &facts, Some(&a));
+        let header: Vec<&str> = H_ASSOCIATIONS.split(',').collect();
+        assert_eq!(cells.len(), header.len(), "one cell per column");
+        let get = |name: &str| cells[header.iter().position(|h| *h == name).unwrap()].as_str();
+        for (col, want) in [
+            ("ts_ms", "1700000000000"),
+            ("session", "1699999000000"),
+            ("assoc", "4"),
+            ("bssid", "00:00:00:00:00:02"),
+            ("how", "roam"),
+            ("from_bssid", "00:00:00:00:00:01"),
+            ("ap_akm", "PSK+FT-PSK"),
+            ("ap_pmf", "capable"),
+            ("akm", "FT-PSK"),
+            ("cipher", "CCMP-128"),
+            ("pmf", "true"),
+            ("ft", "true"),
+            ("mdid", "0a1b"),
+            ("ap_k", "true"),
+            ("ap_v", "false"),
+            ("ap_r", "true"),
+            ("ap_width_mhz", "80"),
+        ] {
+            assert_eq!(get(col), want, "{col}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_known_stays_an_empty_cell_and_none_is_only_said_for_read_ies() {
+        let s = Started {
+            n: 1,
+            ssid: String::new(),
+            bssid: b(1),
+            ts: 5,
+            how: How::Connect,
+            from: None,
+        };
+        let header: Vec<&str> = H_ASSOCIATIONS.split(',').collect();
+        let get = |cells: &[String], name: &str| {
+            cells[header.iter().position(|h| *h == name).unwrap()].clone()
+        };
+        // AP not in any scan, platform says nothing: everything after `how` is empty
+        let c = associations_cells(&s, 1, &AssocFacts::default(), None);
+        assert_eq!(get(&c, "how"), "connect");
+        for col in &header[6..] {
+            assert_eq!(get(&c, col), "", "{col}");
+        }
+        // IEs were read (k is decided from them) but there is no RSN element: `none`
+        let mut open = ap(1, Some("Guest"), -50, None);
+        open.caps.k = Feature::NotSupported;
+        let c = associations_cells(&s, 1, &AssocFacts::default(), Some(&open));
+        assert_eq!(
+            (get(&c, "ap_akm").as_str(), get(&c, "ap_pmf").as_str()),
+            ("none", "")
+        );
+        // an AP the OS gave no IEs for (k not measurable): nothing, not `none`
+        let c = associations_cells(&s, 1, &AssocFacts::default(), Some(&ap(1, None, -50, None)));
+        assert_eq!(get(&c, "ap_akm"), "");
+        // a false is a measurement, not an empty cell
+        let c = associations_cells(
+            &s,
+            1,
+            &AssocFacts {
+                ft: Some(false),
+                pmf: Some(false),
+                ..AssocFacts::default()
+            },
+            None,
+        );
+        assert_eq!(
+            (get(&c, "ft").as_str(), get(&c, "pmf").as_str()),
+            ("false", "false")
         );
     }
 }

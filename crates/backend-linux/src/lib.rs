@@ -305,6 +305,22 @@ impl ConnectionMonitor for Nl80211 {
         }))
     }
 
+    /// Protected management frames, from the kernel's station flag of the access point (mac80211
+    /// sets it when the association uses PMF). The key suite and the cipher are not readable
+    /// here: the kernel interface does not tell them; the events do where the driver reports the
+    /// request.
+    fn association(&self, iface: &str) -> BResult<AssocFacts> {
+        let ifindex = Self::ifindex(iface)?;
+        let bss = self.bss_list(ifindex)?;
+        let Some(cur) = bss.iter().find(|b| b.is_associated()) else {
+            return Ok(AssocFacts::default());
+        };
+        Ok(AssocFacts {
+            pmf: self.current_station(ifindex, cur.bssid).and_then(|s| s.pmf),
+            ..AssocFacts::default()
+        })
+    }
+
     fn details(&self, iface: &str) -> BResult<NetworkDetails> {
         if !sysnet::valid_iface(iface) {
             return Err(BackendError::Io(format!(

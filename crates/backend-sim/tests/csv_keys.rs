@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::monitor::Monitor;
-use wifi_wabbit_core::sink::{H_ACTIVE_DNS, H_ACTIVE_PROBES, H_ROAMING};
+use wifi_wabbit_core::sink::{H_ACTIVE_DNS, H_ACTIVE_PROBES, H_ASSOCIATIONS, H_ROAMING};
 
 mod common;
 use common::{Row, read_table, wait_for};
@@ -212,4 +212,56 @@ fn the_start_and_the_stop_of_a_recording_say_where_the_files_are_and_from_when_t
         .map(|l| l.text.clone())
         .collect();
     assert!(log.contains(&line), "{line}\n{log:?}");
+}
+
+#[test]
+fn every_association_has_a_row_and_a_roam_finds_its_own() {
+    let (mon, dir) = spawn("assoc");
+    mon.settings.lock().unwrap().recording = true;
+
+    // The row comes about two seconds after the association started: wait for the roam's.
+    let found = wait_for(Duration::from_secs(50), || {
+        let (_, roams) = read_table(&dir, "roaming");
+        let roam = roams.into_iter().next()?;
+        let (_, rows) = read_table(&dir, "associations");
+        rows.iter().find(|r| r["assoc"] == roam["assoc"])?;
+        Some((roam, rows))
+    });
+    mon.settings.lock().unwrap().recording = false;
+    let (roam, rows) = found.expect("no roam with an associations row");
+
+    assert_eq!(read_table(&dir, "associations").0.join(","), H_ASSOCIATIONS);
+
+    // ── the first association is a connect, and every association has one row
+    assert_eq!(
+        (rows[0]["assoc"].as_str(), rows[0]["how"].as_str()),
+        ("1", "connect")
+    );
+    assert!(rows[0]["from_bssid"].is_empty());
+    let mut seen: Vec<&str> = rows.iter().map(|r| r["assoc"].as_str()).collect();
+    let n = seen.len();
+    seen.dedup();
+    assert_eq!(seen.len(), n, "one row per association");
+    assert!(rows.iter().all(|r| r["session"] == roam["session"]));
+
+    // ── the roam's row: the same link, where it came from, and what was negotiated
+    let row = rows.iter().find(|r| r["assoc"] == roam["assoc"]).unwrap();
+    assert_eq!(row["how"], "roam");
+    assert_eq!(row["from_bssid"], roam["from_bssid"]);
+    assert_eq!(
+        (&row["bssid"], &row["ssid"]),
+        (&roam["to_bssid"], &roam["ssid"])
+    );
+    // the simulated desktop shows the exchange: FT where the roam was fast – the same verdict
+    // the duration gives, here proven; the suite is known for a Fast Transition only
+    assert_eq!(row["ft"], roam["inferred_ft"]);
+    assert_eq!(row["akm"], if row["ft"] == "true" { "FT-PSK" } else { "" });
+    assert_eq!(row["pmf"], "true", "read like the kernel's station flag");
+    assert_eq!(row["ap_pmf"], "capable", "the simulated APs offer PMF");
+    // the association starts with the exchange, the same time the roam event says
+    assert_eq!(row["ts_ms"], roam["ts_ms"]);
+    // what the AP's beacon says is there for an AP that is in the scan
+    assert!(row["ap_akm"].contains("PSK"), "{}", row["ap_akm"]);
+    assert!(!row["ap_width_mhz"].is_empty());
+    assert!(!row["ap_r"].is_empty());
 }

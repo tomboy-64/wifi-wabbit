@@ -87,51 +87,78 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
             return;
         }
         // A time axis: scrolls horizontally, the newest AP stays in view.
-        ScrollArea::horizontal().id_salt("timeline").stick_to_right(true).show(ui, |ui| {
-            // egui wraps the content of a scroll area at the edge of its viewport; a card past
-            // that edge (the newest one, once the timeline has scrolled) would get one character
-            // per line. A time axis scrolls instead of wrapping.
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.horizontal(|ui| {
-                let last = st.visits.len() - 1;
-                for (i, v) in st.visits.iter().enumerate() {
-                    if i > 0 {
-                        ui.label(muted("->"));
-                    }
-                    let color = probe_color(&v.probe);
-                    let stroke = if i == last { Stroke::new(2.0, PASSIVE) } else { Stroke::new(1.0, color) };
-                    Frame::new()
-                        .fill(color.gamma_multiply(0.14))
-                        .stroke(stroke)
-                        .corner_radius(6)
-                        .inner_margin(Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(muted(fmt_time(v.since)).small());
-                                ui.label(mono(v.bssid.to_string()).strong());
-                                ui.horizontal(|ui| {
-                                    dot(ui, color);
-                                    ui.label(match &v.probe {
-                                        ProbeState::Off => muted("Check off"),
-                                        ProbeState::Pending => RichText::new("checking …").color(WARN),
-                                        ProbeState::Done(o) => RichText::new(o.short()).color(color),
+        ScrollArea::horizontal()
+            .id_salt("timeline")
+            .stick_to_right(true)
+            .show(ui, |ui| {
+                // egui wraps the content of a scroll area at the edge of its viewport; a card past
+                // that edge (the newest one, once the timeline has scrolled) would get one character
+                // per line. A time axis scrolls instead of wrapping.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.horizontal(|ui| {
+                    let last = st.visits.len() - 1;
+                    for (i, v) in st.visits.iter().enumerate() {
+                        if i > 0 {
+                            ui.label(muted("->"));
+                        }
+                        let color = probe_color(&v.probe);
+                        let stroke = if i == last {
+                            Stroke::new(2.0, PASSIVE)
+                        } else {
+                            Stroke::new(1.0, color)
+                        };
+                        Frame::new()
+                            .fill(color.gamma_multiply(0.14))
+                            .stroke(stroke)
+                            .corner_radius(6)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(muted(fmt_time(v.since)).small());
+                                    ui.label(mono(v.bssid.to_string()).strong());
+                                    ui.horizontal(|ui| {
+                                        dot(ui, color);
+                                        ui.label(match &v.probe {
+                                            ProbeState::Off => muted("Check off"),
+                                            ProbeState::Pending => {
+                                                RichText::new("checking …").color(WARN)
+                                            }
+                                            ProbeState::Done(o) => {
+                                                RichText::new(o.short()).color(color)
+                                            }
+                                        });
                                     });
-                                });
-                                if let Some(r) = &v.roam {
-                                    let mut t = r.duration_ms.map(|d| format!("Roam {d} ms")).unwrap_or_else(|| "Roam".into());
-                                    match r.inferred_ft {
-                                        Some(true) => t.push_str(" · ~FT"),
-                                        Some(false) => t.push_str(" · ~full handshake"),
-                                        None => {}
+                                    if let Some(r) = &v.roam {
+                                        let mut t = r
+                                            .duration_ms
+                                            .map(|d| format!("Roam {d} ms"))
+                                            .unwrap_or_else(|| "Roam".into());
+                                        let (ft_text, tip) = roam_ft_text(r.ft, r.inferred_ft);
+                                        t.push_str(ft_text);
+                                        tip_ui(ui.label(muted(t).small()), tip);
                                     }
-                                    tip_ui(ui.label(muted(t).small()), "~ = inferred from the roam duration, not a measurement");
-                                }
+                                });
                             });
-                        });
-                }
+                    }
+                });
             });
-        });
     });
+}
+
+/// What the roam timeline says about Fast Transition, and the tooltip that explains it.
+/// Proven by the association exchange (`ft`) wins; without it the roam duration allows an
+/// inference, marked with `~`. Neither: nothing.
+fn roam_ft_text(ft: Option<bool>, inferred: Option<bool>) -> (&'static str, &'static str) {
+    const SEEN: &str = "Read from the association itself: a Fast Transition element with a MIC \
+                        (FT) or none (no FT).";
+    const GUESS: &str = "~ = inferred from the roam duration, not a measurement";
+    match (ft, inferred) {
+        (Some(true), _) => (" · FT", SEEN),
+        (Some(false), _) => (" · no FT", SEEN),
+        (None, Some(true)) => (" · ~FT", GUESS),
+        (None, Some(false)) => (" · ~full handshake", GUESS),
+        (None, None) => ("", GUESS),
+    }
 }
 
 // ───────────────────────── 3 · Current connection ─────────────────────────
@@ -1813,6 +1840,7 @@ mod tests {
                 .chain((100..=140).step_by(4))
                 .collect())),
             span: channel_plan::span(Band::Ghz5, 44, 80, None, &[]),
+            rsn: None,
         };
         let t = ap_channel_text(&ap_with(Band::Ghz5, 5220, radio));
         assert!(t.starts_with("Channel 44 · 5 GHz (5220 MHz)"), "{t}");
@@ -1835,6 +1863,7 @@ mod tests {
         let radio = RadioInfo {
             country: None,
             span: channel_plan::span(Band::Ghz5, 100, 20, None, &[]),
+            rsn: None,
         };
         let t = ap_channel_text(&ap_with(Band::Ghz5, 5500, radio));
         assert!(t.contains("DFS channel:"), "{t}");
@@ -1851,6 +1880,7 @@ mod tests {
         let radio = RadioInfo {
             country: Some(de(vec![])),
             span: channel_plan::span(Band::Ghz6, 37, 160, None, &[]),
+            rsn: None,
         };
         let t = ap_channel_text(&ap_with(Band::Ghz6, 6135, radio));
         assert!(
@@ -2135,5 +2165,22 @@ mod tests {
         );
         // 2.4 GHz: no flag, no sentence in a band entry
         assert!(!band_tip(&st, &c, Band::Ghz2_4, now).contains("device"));
+    }
+    #[test]
+    fn the_timeline_shows_a_proven_fast_transition_before_a_guess() {
+        // proven by the exchange: no tilde, whatever the duration said
+        assert_eq!(roam_ft_text(Some(true), Some(false)).0, " · FT");
+        assert_eq!(roam_ft_text(Some(false), Some(true)).0, " · no FT");
+        // only the duration: marked as an inference
+        assert_eq!(roam_ft_text(None, Some(true)).0, " · ~FT");
+        assert_eq!(roam_ft_text(None, Some(false)).0, " · ~full handshake");
+        // nothing known: nothing said
+        assert_eq!(roam_ft_text(None, None).0, "");
+        assert!(
+            roam_ft_text(Some(true), None)
+                .1
+                .contains("association itself")
+        );
+        assert!(roam_ft_text(None, Some(true)).1.starts_with('~'));
     }
 }

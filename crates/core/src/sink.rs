@@ -252,6 +252,12 @@ rx_dropped,tx_dropped,retries,beacon_loss";
 pub const H_ROAMING: &str = "ts_ms,session,assoc,ssid,from_bssid,to_bssid,reason_domain,reason_value,\
 duration_ms,retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,run,probe_id,\
 finding";
+/// One row per association, written about two seconds after it started: `ts_ms` = its start,
+/// `how` = `connect`, `roam` or `reassoc`, `from_bssid` = the AP a roam left; `ap_*` = what the
+/// AP's beacon said (offered key suites joined by `+`, PMF policy, k/v/r, channel width), the
+/// others = what the association negotiated, empty where the platform does not say.
+pub const H_ASSOCIATIONS: &str = "ts_ms,session,assoc,ssid,bssid,how,from_bssid,ap_akm,ap_pmf,akm,cipher,\
+pmf,ft,mdid,ap_k,ap_v,ap_r,ap_width_mhz";
 pub const H_EVENTS: &str = "ts_ms,session,assoc,ssid,bssid,kind,detail";
 pub const H_ANOMALIES: &str = "ts_ms,session,assoc,ssid,bssid,metric,value,baseline,text";
 /// One row per HTTP attempt (`tick`: 1 for a single check, 1, 2, … in the series after a connect
@@ -284,6 +290,7 @@ mod tests {
         for (name, h) in [
             ("connection", H_CONNECTION),
             ("link_stats", H_LINK_STATS),
+            ("associations", H_ASSOCIATIONS),
             ("events", H_EVENTS),
             ("anomalies", H_ANOMALIES),
             ("active_probes", H_ACTIVE_PROBES),

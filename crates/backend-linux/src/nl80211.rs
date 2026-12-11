@@ -4,7 +4,9 @@
 //! All numbers are verified against `linux/nl80211.h` (kernel 6.18).
 
 use wifi_wabbit_core::events::DiagEvent;
-use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_radio, parse_ssid, parse_standard};
+use wifi_wabbit_core::ie_parser::{
+    parse_assoc_ies, parse_capabilities, parse_radio, parse_ssid, parse_standard,
+};
 use wifi_wabbit_core::models::*;
 
 use crate::netlink::{Attr, attrs, find};
@@ -42,6 +44,7 @@ pub const ATTR_REASON_CODE: u16 = 54;
 pub const ATTR_DISCONNECTED_BY_AP: u16 = 71;
 pub const ATTR_STATUS_CODE: u16 = 72;
 pub const ATTR_REQ_IE: u16 = 77;
+pub const ATTR_RESP_IE: u16 = 78;
 pub const ATTR_CQM: u16 = 94;
 
 pub const IFTYPE_STATION: u32 = 2;
@@ -68,10 +71,14 @@ const STA_TX_BITRATE: u16 = 8;
 const STA_TX_RETRIES: u16 = 11;
 const STA_SIGNAL_AVG: u16 = 13;
 const STA_RX_BITRATE: u16 = 14;
+const STA_STA_FLAGS: u16 = 17;
 const STA_BEACON_LOSS: u16 = 18;
 const STA_RX_BYTES64: u16 = 23;
 const STA_TX_BYTES64: u16 = 24;
 // NL80211_STA_INFO_TX_RETRIES etc. are cumulative since association.
+
+// enum nl80211_sta_flags: bit numbers in the `mask` / `set` of NL80211_STA_INFO_STA_FLAGS
+const STA_FLAG_MFP: u32 = 4;
 
 // NL80211_RATE_INFO_*
 const RATE_BITRATE: u16 = 1;
@@ -193,6 +200,9 @@ pub struct Station {
     pub tx_bytes: Option<u64>,
     pub tx_retries: Option<u64>,
     pub beacon_loss: Option<u64>,
+    /// Management frame protection in use on this link. `None` = the driver gives no flags
+    /// (the mask does not name the bit).
+    pub pmf: Option<bool>,
 }
 
 fn rate_mbps(a: Attr<'_>) -> Option<f32> {
@@ -209,6 +219,13 @@ fn rate_mbps(a: Attr<'_>) -> Option<f32> {
                 .map(u32::from)
         })?;
     Some(v as f32 / 10.0)
+}
+
+/// A flag of `struct nl80211_sta_flag_update`: `None` where the mask does not name it.
+fn sta_flag(d: &[u8], bit: u32) -> Option<bool> {
+    let mask = u32::from_ne_bytes(d.get(0..4)?.try_into().ok()?);
+    let set = u32::from_ne_bytes(d.get(4..8)?.try_into().ok()?);
+    (mask & (1 << bit) != 0).then_some(set & (1 << bit) != 0)
 }
 
 pub fn parse_station(a: &[u8]) -> Option<Station> {
@@ -230,6 +247,9 @@ pub fn parse_station(a: &[u8]) -> Option<Station> {
             STA_TX_BYTES if s.tx_bytes.is_none() => s.tx_bytes = x.u32().map(u64::from),
             STA_TX_RETRIES => s.tx_retries = x.u32().map(u64::from),
             STA_BEACON_LOSS => s.beacon_loss = x.u32().map(u64::from),
+            // struct nl80211_sta_flag_update { u32 mask; u32 set; }: only a flag the mask names
+            // is known
+            STA_STA_FLAGS => s.pmf = sta_flag(x.data, STA_FLAG_MFP),
             _ => {}
         }
     }
@@ -255,6 +275,28 @@ pub fn frame_reason(f: &[u8]) -> Option<u16> {
 /// (Re-)association response: Capability(2) Status(2) AID(2) – status at 26.
 pub fn assoc_resp_status(f: &[u8]) -> Option<u16> {
     Some(u16::from_le_bytes(f.get(26..28)?.try_into().ok()?))
+}
+
+/// Where the IEs of a (re-)association response frame start: the 24-byte header, then
+/// Capability(2) Status(2) AID(2).
+const ASSOC_RESP_IES: usize = 30;
+
+/// What the IEs of the request and of the response show, see `ie_parser::parse_assoc_ies`.
+/// The request names the client's choice (key suite, cipher); both may carry the FT elements.
+/// A mac80211 interface that wpa_supplicant drives reports only the response frame, and only
+/// a Fast Transition puts an RSN element into it – then the suites are empty.
+fn ies_facts(req: Option<&[u8]>, resp: Option<&[u8]>) -> AssocFacts {
+    let mut f = req.map(parse_assoc_ies).unwrap_or_default();
+    if let Some(r) = resp {
+        let r = parse_assoc_ies(r);
+        // a Fast Transition shows in the request or in the response
+        f.ft = match (f.ft, r.ft) {
+            (Some(a), Some(b)) => Some(a || b),
+            (a, b) => a.or(b),
+        };
+        f.fill_from(&r);
+    }
+    f
 }
 
 // ───────────────────────── Ereignis-Decoder ─────────────────────────
@@ -306,11 +348,14 @@ impl EventDecoder {
         self.ssid = ssid;
     }
 
+    /// `facts`: what the exchange itself showed (IEs of the request / response), sent just
+    /// before the `Connect` or `Roam` it belongs to.
     fn on_associated(
         &mut self,
         ts: i64,
         new: Bssid,
         ssid: Option<String>,
+        facts: AssocFacts,
         out: &mut Vec<DiagEvent>,
     ) {
         let phase = self
@@ -326,6 +371,13 @@ impl EventDecoder {
         }
         let recent = self.leave.filter(|(t, _, _)| ts - *t <= ROAM_GAP_MS);
         let from = self.assoc.or(recent.map(|(_, b, _)| b));
+        if !facts.is_empty() {
+            out.push(DiagEvent::Association {
+                ts,
+                bssid: new,
+                facts,
+            });
+        }
         match from {
             Some(f) if f != new => out.push(DiagEvent::Roam {
                 ts,
@@ -387,13 +439,19 @@ impl EventDecoder {
                         state: format!("Connection attempt rejected (802.11 status {status})"),
                     });
                 } else if let Some(b) = mac() {
-                    let ssid = find(a, ATTR_REQ_IE).and_then(|x| parse_ssid(x.data));
-                    self.on_associated(ts, b, ssid, &mut out);
+                    let req = find(a, ATTR_REQ_IE).map(|x| x.data);
+                    let ssid = req.and_then(parse_ssid);
+                    let facts = ies_facts(req, find(a, ATTR_RESP_IE).map(|x| x.data));
+                    self.on_associated(ts, b, ssid, facts, &mut out);
                 }
             }
             CMD_ROAM => {
                 if let Some(b) = mac() {
-                    self.on_associated(ts, b, None, &mut out);
+                    let facts = ies_facts(
+                        find(a, ATTR_REQ_IE).map(|x| x.data),
+                        find(a, ATTR_RESP_IE).map(|x| x.data),
+                    );
+                    self.on_associated(ts, b, None, facts, &mut out);
                 }
             }
             CMD_AUTHENTICATE => {
@@ -416,7 +474,8 @@ impl EventDecoder {
                             state: format!("Association rejected (802.11 status {status})"),
                         });
                     } else {
-                        self.on_associated(ts, Bssid(b), None, &mut out);
+                        let facts = ies_facts(None, f.get(ASSOC_RESP_IES..));
+                        self.on_associated(ts, Bssid(b), None, facts, &mut out);
                     }
                 }
             }
@@ -811,11 +870,22 @@ mod tests {
         let out = d.feed(60_000, CMD_CONNECT, &c);
         assert_eq!(
             out,
-            vec![DiagEvent::Connect {
-                ts: 60_000,
-                bssid: Bssid(AP2),
-                ssid: "Corp".into()
-            }]
+            vec![
+                // the request has IEs and none is a Fast Transition element: proven "no FT"
+                DiagEvent::Association {
+                    ts: 60_000,
+                    bssid: Bssid(AP2),
+                    facts: AssocFacts {
+                        ft: Some(false),
+                        ..AssocFacts::default()
+                    }
+                },
+                DiagEvent::Connect {
+                    ts: 60_000,
+                    bssid: Bssid(AP2),
+                    ssid: "Corp".into()
+                }
+            ]
         );
     }
 
@@ -1003,5 +1073,142 @@ mod tests {
         );
         let s = e.radio.span.unwrap();
         assert_eq!((s.width_mhz, s.first, s.last), (80, 36, 48));
+    }
+
+    // ── What the exchange shows (Association events) ──
+
+    /// An RSN element with one pairwise cipher and one key suite (OUI 00-0F-AC).
+    fn rsn_ie(akm: u8) -> Vec<u8> {
+        let mut b = vec![1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4];
+        b.extend([1, 0, 0x00, 0x0F, 0xAC, akm, 0x80, 0]);
+        tlv(48, &b)
+    }
+
+    /// A Fast BSS Transition element with a MIC of the given byte.
+    fn ft_ie(mic: u8) -> Vec<u8> {
+        let mut b = vec![0, 3];
+        b.extend([mic; 16]);
+        b.extend([5; 64]);
+        tlv(55, &b)
+    }
+
+    fn assoc_resp_with(ies: &[u8]) -> Vec<u8> {
+        let mut f = assoc_resp(0);
+        f.extend_from_slice(ies);
+        f
+    }
+
+    #[test]
+    fn a_connect_event_names_the_clients_choice_before_the_connect() {
+        let mut d = EventDecoder::new(IFX);
+        let mut req = tlv(0, b"Corp");
+        req.extend(rsn_ie(8)); // SAE
+        let c = ev(vec![
+            (ATTR_MAC, AP2.to_vec()),
+            (ATTR_STATUS_CODE, 0u16.to_ne_bytes().to_vec()),
+            (ATTR_REQ_IE, req),
+            (ATTR_RESP_IE, tlv(1, &[0x82])), // supported rates only
+        ]);
+        let out = d.feed(5, CMD_CONNECT, &c);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(
+            out[0],
+            DiagEvent::Association {
+                ts: 5,
+                bssid: Bssid(AP2),
+                facts: AssocFacts {
+                    akm: Some("SAE".into()),
+                    cipher: Some("CCMP-128".into()),
+                    pmf: None, // the kernel's station flag says that, not the frame
+                    ft: Some(false),
+                }
+            }
+        );
+        assert!(matches!(out[1], DiagEvent::Connect { .. }));
+    }
+
+    #[test]
+    fn a_driver_roam_with_a_fast_transition_element_is_proven_ft() {
+        let mut d = EventDecoder::new(IFX);
+        d.seed(Bssid(AP1), "Corp".into());
+        let mut req = rsn_ie(4); // FT-PSK
+        req.extend(ft_ie(0x5A));
+        let out = d.feed(
+            7,
+            CMD_ROAM,
+            &ev(vec![(ATTR_MAC, AP2.to_vec()), (ATTR_REQ_IE, req)]),
+        );
+        match &out[0] {
+            DiagEvent::Association { bssid, facts, .. } => {
+                assert_eq!(*bssid, Bssid(AP2));
+                assert_eq!(
+                    (facts.ft, facts.akm.as_deref()),
+                    (Some(true), Some("FT-PSK"))
+                );
+            }
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(out[1], DiagEvent::Roam { .. }));
+    }
+
+    #[test]
+    fn mac80211_shows_only_the_response_and_that_proves_ft_or_not() {
+        // Fast Transition: the response has the RSN element and an FT element with a MIC
+        let mut d = EventDecoder::new(IFX);
+        d.seed(Bssid(AP1), "Corp".into());
+        let mut ies = rsn_ie(4);
+        ies.extend(ft_ie(0xC3));
+        let out = d.feed(
+            1,
+            CMD_ASSOCIATE,
+            &ev(vec![(ATTR_FRAME, assoc_resp_with(&ies))]),
+        );
+        let DiagEvent::Association { facts, .. } = &out[0] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            (facts.ft, facts.akm.as_deref(), facts.cipher.as_deref()),
+            (Some(true), Some("FT-PSK"), Some("CCMP-128"))
+        );
+        // an ordinary roam: no RSN element, no FT element – proven "no FT", suite unknown
+        let mut d = EventDecoder::new(IFX);
+        d.seed(Bssid(AP1), "Corp".into());
+        let out = d.feed(
+            2,
+            CMD_ASSOCIATE,
+            &ev(vec![(ATTR_FRAME, assoc_resp_with(&tlv(1, &[0x82, 0x84])))]),
+        );
+        let DiagEvent::Association { facts, .. } = &out[0] else {
+            panic!("{out:?}")
+        };
+        assert_eq!((facts.ft, facts.akm.as_deref()), (Some(false), None));
+        // the association phase text follows, as before
+        assert!(matches!(out.last(), Some(DiagEvent::Roam { .. })));
+    }
+
+    #[test]
+    fn the_station_flag_says_pmf_only_when_the_driver_names_it() {
+        let flags = |mask: u32, set: u32| {
+            let mut v = mask.to_ne_bytes().to_vec();
+            v.extend(set.to_ne_bytes());
+            v
+        };
+        let station = |d: Vec<u8>| {
+            let mut info = Vec::new();
+            put_attr(&mut info, STA_STA_FLAGS, &d);
+            let mut a = Vec::new();
+            put_attr(&mut a, ATTR_MAC, &AP1);
+            put_nested(&mut a, ATTR_STA_INFO, &info);
+            parse_station(&a).unwrap().pmf
+        };
+        let (mfp, authorized) = (1 << STA_FLAG_MFP, 1);
+        assert_eq!(
+            station(flags(mfp | authorized, mfp | authorized)),
+            Some(true)
+        );
+        assert_eq!(station(flags(mfp | authorized, authorized)), Some(false));
+        // the mask does not name the bit: the driver does not know, not "off"
+        assert_eq!(station(flags(authorized, authorized)), None);
+        assert_eq!(station(vec![1, 2, 3]), None);
     }
 }

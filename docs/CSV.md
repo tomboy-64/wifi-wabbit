@@ -2,7 +2,7 @@
 
 Version 0.8.15
 
-wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
+wifi-wabbit records eight tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell
 is empty, and how the tables are joined.
 
@@ -14,7 +14,7 @@ sufficient on its own. Read this section first, then look up columns in sections
 **What the program is.** wifi-wabbit watches the Wi-Fi link of one adapter (Linux, Windows or
 Android), notes disconnects and roams, and – separately and only when it is switched on – runs an
 *active* online check (HTTP and DNS) to see whether the network works after a change. The *passive*
-tables (`connection`, `link_stats`, `roaming`, `events`, `anomalies`) only read what the system
+tables (`connection`, `link_stats`, `associations`, `roaming`, `events`, `anomalies`) only read what the system
 already knows; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
 generated traffic.
 
@@ -40,10 +40,14 @@ generated traffic.
 
 1. Count the sessions and, per session, list the associations: the first and last `ts_ms`, `ssid`,
    `bssid`, `channel` / `freq_mhz` (from `connection`), and the duration. An `assoc` that is empty
-   means *not associated*.
+   means *not associated*. `associations` has one row per association, with how it started
+   (`connect`, `roam`, `reassoc`) and what the AP offers and the association negotiated.
 2. Take every `disconnect` and `roam` in `events` and every row of `roaming`. A `roam` that follows
    a `disconnect` within a few seconds is a **reconnect** (often to the sibling radio of the same
    access point), not a handover; its `duration_ms` and `inferred_ft` are empty then.
+   Whether a roam was a Fast Transition is `associations.ft` of the association the roam created
+   (**proven**, where the platform shows the exchange); `roaming.inferred_ft` is only a guess from
+   the duration, and empty on Linux, which gives no duration.
 3. For each of them look at `link_stats` in the 10–20 s before: did `rx_bytes` stop growing, did
    `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move
    (from `connection`) – the columns `retries_before`, `beacon_loss_before`, `rssi_before` and the
@@ -168,6 +172,7 @@ What "the link the row belongs to" means per table:
 | table | link of the row |
 |---|---|
 | `connection`, `link_stats` | the link of the sample. While disconnected `link_stats` rows have empty `assoc`, `ssid`, `bssid` (`connection` has no rows then) |
+| `associations` | the association the row describes (`ts_ms` is its start) |
 | `roaming` | `assoc` and `ssid`: the association the roam **created**; the access points are `from_bssid` and `to_bssid`. If the samples do not show the new AP yet, `ssid` is the one of the AP the roam left (a roam stays in its network) |
 | `events`, `anomalies` | `roam` and `connect` events and the anomalies of a roam: the association they create; `disconnect`: the one that ended; all other events: the current one, or the one a roam or connect event has just announced, or – if the link is already gone in the samples – the one that ended at most 5 s ago; empty if there is none |
 | `active_probes`, `active_dns` | the association the check was started on, with the access point the check was started for |
@@ -179,6 +184,7 @@ on purpose, so that every file can be read on its own.
 
 ```
 connection / link_stats   one row per sample, same ts_ms in both (while connected)
+associations              one row per association ─ session + assoc ─ every other table
 roaming                   one row per roam ─ session, run, probe_id ─┐
 events, anomalies         by ts_ms, assoc                            │
                                                                      ▼
@@ -187,7 +193,10 @@ active_probes             one row per try ───── session + run ──�
 ```
 
 * **`session` + `assoc`** – one association: all rows of all tables that belong to it, e.g. to
-  difference the station counters of `link_stats` per association.
+  difference the station counters of `link_stats` per association. `associations` has one row for
+  each, so it says what the AP offered and what was negotiated for any row of any table (a roam
+  finds the row of the AP it joined with the `assoc` of its own row, and the one of the AP it left
+  with `from_bssid` in the same `session`).
 * **`run`** – what was started together by one trigger (start, connect, AP change, button): the HTTP
   check and the DNS check of a run have the same `run`. A run with only one check ticked has only
   rows of that check.
@@ -256,6 +265,40 @@ Interface counters are not reset by a roam; they restart only when the interface
 association by one tick, because the kernel's counters and the sampled link are read one after the
 other. Ignore the first difference of an association, or treat any fall of `retries` as a reset.
 
+### `associations` – one row per association
+
+First columns: `ts_ms, session, assoc, ssid, bssid` of the association (`ts_ms` = its start), then:
+
+| column | type | meaning |
+|---|---|---|
+| `how` | text | how it started, as the program sees it (like `assoc`): `connect` – no association before (the first one, or the link was gone); `roam` – another AP while associated; `reassoc` – the same AP again (the kernel started a new association; Linux) |
+| `from_bssid` | text | the AP a `roam` left; empty otherwise |
+| `ap_akm` | text | the key management suites the AP's beacon **offers**, joined by `+`, IEEE names: `PSK`, `SAE`, `FT-PSK`, `FT-SAE`, `802.1X`, `FT-802.1X`, `OWE` …; a suite without a name here shows as `oui:type`. `none` = the beacon was read and has no security element (an open network – or an old WEP / WPA1 network, which the program does not read). Empty = no beacon (the AP was not in the scan) or the OS gives no IEs |
+| `ap_pmf` | text | the AP's policy for protected management frames (PMF), from the same element: `required`, `capable` or `off`; empty without an RSN element |
+| `akm` | text | the key management suite **in use** (names as in `ap_akm`); empty = the platform does not say, see below |
+| `cipher` | text | the pairwise cipher in use: `CCMP-128`, `CCMP-256`, `GCMP-128`, `GCMP-256`, `TKIP` …; empty as `akm` |
+| `pmf` | bool | management frames are protected on this link. Linux: the kernel's station flag, read about two seconds after the start; empty if the driver does not report it |
+| `ft` | bool | **proven** Fast Transition: `true` = the association exchange carried a Fast Transition element with a MIC; `false` = it did not (a full handshake, also the first association inside a mobility domain – if that one carries the element at all, its MIC is empty); empty = the exchange was not visible. Compare `roaming.inferred_ft`, which is a guess from the duration |
+| `mdid` | text | the AP's mobility domain, 4 hex digits (`0a1b`), from its beacon; empty = it announces none |
+| `ap_k`, `ap_v`, `ap_r` | bool | the AP's beacon announces 802.11k / v / r (the k, v and r marks in the program's access-point lists); empty = not measurable (no beacon, or the OS gives no IEs) |
+| `ap_width_mhz` | int | the channel width the AP's beacon announces: 20, 40, 80, 160 or 320; empty without beacon IEs |
+
+The `ap_*` columns and `mdid` describe the AP **as the last scan showed it** at the time the row was
+written (about two seconds after the start, or later while the AP was not yet in a scan); the
+others describe the association itself. A recording that starts during an association writes that
+association's row when it starts, with the `ts_ms` of the association's start – earlier than the
+first rows of the other tables. A program or recording that ends within about two seconds of an
+association leaves it without a row.
+
+What each platform fills:
+
+| column | Linux | Windows | Android |
+|---|---|---|---|
+| `how`, `from_bssid`, `mdid`, `ap_*` | yes (`ap_*` from the beacon of the scan) | yes | yes; `ap_*` only where the OS gives the beacon IEs (API 30+, not on every device) |
+| `ft` | where the events show the exchange: the response frame (mac80211) or the request and response IEs (drivers that report them) | empty | empty |
+| `akm`, `cipher` | only for a Fast Transition (the response then names the suite) and for drivers that report the request IEs (full-MAC drivers); **empty for an ordinary association on mac80211 with wpa_supplicant**, because the kernel does not tell the client's request. Compare `ap_akm`: if the AP offers one suite only, that is the one | empty | empty |
+| `pmf` | kernel station flag | empty | empty |
+
 ### `roaming` – one row per roam
 
 First columns: `ts_ms, session, assoc, ssid` (the association the roam created), then:
@@ -268,7 +311,7 @@ First columns: `ts_ms, session, assoc, ssid` (the association the roam created),
 | `duration_ms` | int | duration of the roam as the platform reports it; empty if unknown |
 | `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **increase** of the counter within the 10 s before the roam (last minus first sample of the window *that has the counter* – the sample taken after the station was gone often has none; `0` if only one sample has it or the counter fell back); empty if no sample of the window has it (e.g. a roam right after the start) or the platform has no such counter (Windows: `retries`, `beacon_loss`; Android: all three). `beacon_loss_before` is the larger of that increase and the number of beacon-loss **events** in the window, because some drivers send the events but never move the counter |
 | `rssi_before` | int | last RSSI sample before the roam (dBm) |
-| `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration |
+| `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration. The proven answer, where the platform shows the exchange, is `associations.ft` |
 | `run`, `probe_id` | int | the checks the roam started (section 3); empty if no check was ticked |
 | `finding` | text | one sentence the correlator derived from the columns above |
 
@@ -394,6 +437,10 @@ only `timeout` rows; the series ends 10 ticks after the last change.
   without an event, is not counted; on Windows and Android a re-association with the same AP that no
   event reports is not either (Linux shows it in the falling counters). Very rarely an association
   is counted twice for one roam, when the sampled AP and the station counters change a tick apart.
+* **The key suite is often unknown.** `associations.akm` and `cipher` are empty where the platform
+  does not tell the client's choice – on Linux that is an ordinary association on mac80211 with
+  wpa_supplicant (the common case). `ap_akm` is what the AP *offers*, not what was used. `ft` is
+  proven only where the exchange was visible; an empty `ft` is "not seen", never "no".
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
 * **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s, so
   a slow answer (a resolver that needs 2 s) is a `timeout` in the series and shows its real time only
@@ -412,6 +459,8 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 | version | change |
 |---|---|
-| **0.8.13** | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
+| **0.8.15** | **New table `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). No other table changed. |
+| 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
+| 0.8.14 | none (the headers equal those of 0.8.13) |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
 | 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard (the full version history is in `CHANGELOG.md`) |

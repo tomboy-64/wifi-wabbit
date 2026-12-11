@@ -21,6 +21,9 @@ pub struct RoamingEvent {
     /// **Inference**, not a measurement: roam < 100 ms ⇒ probably Fast Transition,
     /// ≥ 200 ms ⇒ probably a full handshake, undecided in between.
     pub inferred_ft: Option<bool>,
+    /// Fast Transition **proven** by the association exchange (`AssocFacts::ft`); `None` = the
+    /// platform shows no exchange. Set by the monitor, which has the events.
+    pub ft: Option<bool>,
     /// Reference to the active check (separate axis, separate CSV).
     pub probe_id: Option<u64>,
     pub finding: String,
@@ -230,6 +233,7 @@ impl Correlator {
                 beacon_loss_before: beacon,
                 rssi_before,
                 inferred_ft,
+                ft: None,
                 probe_id: None,
                 finding,
             },

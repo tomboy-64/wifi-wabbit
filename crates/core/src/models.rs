@@ -214,12 +214,59 @@ pub struct ChannelSpan {
     pub center_mhz: u32,
 }
 
-/// What a beacon says about the radio, besides k/v/r. Both parts are `None` where the
-/// IEs are missing (e.g. Android before API 30) or do not carry them.
+/// What a beacon says about the radio and the security, besides k/v/r. Each part is `None`
+/// where the IEs are missing (e.g. Android before API 30) or do not carry it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RadioInfo {
     pub country: Option<CountryInfo>,
     pub span: Option<ChannelSpan>,
+    /// The security the AP **offers** (RSN element). `None` = no RSN element: an open network,
+    /// or the IEs are missing – the beacon alone cannot tell which.
+    pub rsn: Option<RsnInfo>,
+}
+
+/// The RSN element (IEEE 802.11 9.4.2.24) of a beacon or of an association. Suites carry the
+/// IEEE names (`PSK`, `SAE`, `FT-PSK`, `CCMP-128` …, see `ie_parser::akm_name`); a suite of
+/// another vendor shows as `oui:type`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RsnInfo {
+    /// Key management suites. A beacon lists all the AP accepts, an association request the one
+    /// the client chose.
+    pub akms: Vec<String>,
+    /// Pairwise ciphers (same: offered, or chosen).
+    pub pairwise: Vec<String>,
+    /// Management frame protection: capable / required (RSN capabilities, bits 7 and 6).
+    pub mfpc: bool,
+    pub mfpr: bool,
+}
+
+/// What an association negotiated, as far as the platform shows it. `None` = not measurable on
+/// this platform or with this driver – never "no".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssocFacts {
+    /// The key management suite in use (`PSK`, `SAE`, `FT-PSK` …).
+    pub akm: Option<String>,
+    /// The pairwise cipher in use (`CCMP-128` …).
+    pub cipher: Option<String>,
+    /// Management frames are protected (PMF) on this link.
+    pub pmf: Option<bool>,
+    /// The association was a Fast Transition – **proven** by the exchange (an FT element with a
+    /// non-zero MIC), not inferred from a duration. `Some(false)`: the exchange had none.
+    pub ft: Option<bool>,
+}
+
+impl AssocFacts {
+    /// Fills what is still empty here from `other`.
+    pub fn fill_from(&mut self, other: &AssocFacts) {
+        self.akm = self.akm.take().or_else(|| other.akm.clone());
+        self.cipher = self.cipher.take().or_else(|| other.cipher.clone());
+        self.pmf = self.pmf.or(other.pmf);
+        self.ft = self.ft.or(other.ft);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 // ───────────────────────── Connection / AP lists ─────────────────────────

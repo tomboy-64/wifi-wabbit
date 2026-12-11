@@ -1,7 +1,7 @@
 //! Unified event schema. Designed against the richest source
 //! (Linux nl80211); poorer platforms leave fields `None`.
 
-use crate::models::{Bssid, ReasonCode, TimestampMs};
+use crate::models::{AssocFacts, Bssid, ReasonCode, TimestampMs};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DiagEvent {
@@ -15,6 +15,14 @@ pub enum DiagEvent {
         bssid: Option<Bssid>,
         reason: Option<ReasonCode>,
         locally_generated: Option<bool>,
+    },
+    /// What the (re)association with `bssid` negotiated. Comes **just before** the `Connect` or
+    /// `Roam` it belongs to and is no event of its own: the monitor files it under the
+    /// association (`associations` table) and writes no `events` row and no log line for it.
+    Association {
+        ts: TimestampMs,
+        bssid: Bssid,
+        facts: AssocFacts,
     },
     Roam {
         ts: TimestampMs,
@@ -51,6 +59,7 @@ impl DiagEvent {
             DiagEvent::Connect { ts, .. }
             | DiagEvent::Disconnect { ts, .. }
             | DiagEvent::Roam { ts, .. }
+            | DiagEvent::Association { ts, .. }
             | DiagEvent::SupplicantState { ts, .. }
             | DiagEvent::Dhcp { ts, .. }
             | DiagEvent::DnsFailure { ts, .. }
@@ -64,6 +73,7 @@ impl DiagEvent {
             DiagEvent::Connect { .. } => "connect",
             DiagEvent::Disconnect { .. } => "disconnect",
             DiagEvent::Roam { .. } => "roam",
+            DiagEvent::Association { .. } => "association",
             DiagEvent::SupplicantState { .. } => "supplicant_state",
             DiagEvent::Dhcp { .. } => "dhcp",
             DiagEvent::DnsFailure { .. } => "dns_failure",

@@ -208,7 +208,7 @@ fn build_ies(k: bool, v: bool, r: bool, freq: u32, standard: WifiStandard) -> Ve
     for a in akms {
         rsn.extend([0x00, 0x0F, 0xAC, *a]);
     }
-    rsn.extend([0, 0]);
+    rsn.extend([0x80, 0]); // RSN capabilities: PMF capable
     out.extend(tlv(48, &rsn));
     if k {
         out.extend(tlv(70, &[0b0011_0010, 0, 0, 0, 0])); // NR + Beacon passive/active
@@ -393,6 +393,22 @@ impl SimBackend {
 }
 
 impl Inner {
+    /// What the simulated exchange negotiated, as far as the platform would show it. The
+    /// desktop profile behaves like Linux with mac80211: it sees the response frame, so it
+    /// knows whether a Fast Transition happened, and the suite only for one (the RSN element
+    /// is in the response of a Fast Transition alone). The phone profile shows nothing yet.
+    fn facts_of(&self, ft: bool) -> AssocFacts {
+        if self.profile != Profile::Desktop {
+            return AssocFacts::default();
+        }
+        AssocFacts {
+            akm: ft.then(|| "FT-PSK".to_string()),
+            cipher: ft.then(|| "CCMP-128".to_string()),
+            pmf: None,
+            ft: Some(ft),
+        }
+    }
+
     fn w(&self) -> MutexGuard<'_, World> {
         self.w.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -486,6 +502,17 @@ impl Inner {
                     to
                 };
                 let a = &self.aps[to];
+                // a fresh connection: full handshake, no Fast Transition
+                if tx
+                    .send(DiagEvent::Association {
+                        ts: now_ms(),
+                        bssid: a.bssid,
+                        facts: self.facts_of(false),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
                 if tx
                     .send(DiagEvent::Connect {
                         ts: now_ms(),
@@ -513,6 +540,19 @@ impl Inner {
                     w.rssi_penalty = 0;
                     (from, to, dur)
                 };
+                // a roam between two FT APs that was fast is a Fast Transition; the slow ones
+                // (and the outliers) were full handshakes – the simulation knows what it did
+                let was_ft = self.aps[from].ft && self.aps[to].ft && dur < 100;
+                if tx
+                    .send(DiagEvent::Association {
+                        ts: now_ms(),
+                        bssid: self.aps[to].bssid,
+                        facts: self.facts_of(was_ft),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
                 if tx
                     .send(DiagEvent::Roam {
                         ts: now_ms(),
@@ -553,6 +593,14 @@ impl AdapterSource for SimBackend {
 }
 
 impl ConnectionMonitor for SimBackend {
+    /// The simulated desktop reads the PMF flag like the Linux kernel does; the phone does not.
+    fn association(&self, _iface: &str) -> BResult<AssocFacts> {
+        Ok(AssocFacts {
+            pmf: (self.profile == Profile::Desktop).then_some(true),
+            ..AssocFacts::default()
+        })
+    }
+
     fn current(&self, _iface: &str) -> BResult<Option<ConnectionInfo>> {
         let mut w = self.w();
         w.advance();

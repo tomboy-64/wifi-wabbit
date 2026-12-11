@@ -49,6 +49,13 @@ pub trait AdapterSource: Send + Sync {
 pub trait ConnectionMonitor: Send + Sync {
     fn current(&self, iface: &str) -> BResult<Option<ConnectionInfo>>;
     fn details(&self, iface: &str) -> BResult<NetworkDetails>;
+
+    /// What the **current** association negotiated, as far as the platform shows it
+    /// (`AssocFacts`; every part `None` where it does not). Asked once per association, a
+    /// moment after it started, and merged with what the events said. Default: nothing.
+    fn association(&self, _iface: &str) -> BResult<AssocFacts> {
+        Ok(AssocFacts::default())
+    }
 }
 
 /// Passive scan: reads the results **already collected by the OS**.

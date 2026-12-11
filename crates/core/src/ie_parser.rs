@@ -10,10 +10,13 @@
 //! not an estimate.
 
 use crate::channel_plan;
-use crate::models::{Band, CountryInfo, Feature, NetworkCapabilities, RadioInfo, WifiStandard};
+use crate::models::{
+    AssocFacts, Band, CountryInfo, Feature, NetworkCapabilities, RadioInfo, RsnInfo, WifiStandard,
+};
 
 const EID_RSN: u8 = 48;
 const EID_MOBILITY_DOMAIN: u8 = 54;
+const EID_FAST_BSS_TRANSITION: u8 = 55;
 const EID_SSID: u8 = 0;
 const EID_COUNTRY: u8 = 7;
 const EID_HT_OPERATION: u8 = 61;
@@ -71,6 +74,137 @@ fn rsn_has_ft_akm(body: &[u8]) -> Option<bool> {
             .iter()
             .any(|s| s[..3] == [0x00, 0x0F, 0xAC] && FT_AKM_TYPES.contains(&s[3])),
     )
+}
+
+/// Name of a key management suite (IEEE 802.11-2020, Table 9-190; OUI 00-0F-AC). Other OUIs and
+/// types the table does not know show as `oui:type`, e.g. `00-50-f2:2`.
+pub fn akm_name(s: [u8; 4]) -> String {
+    if s[..3] == [0x00, 0x0F, 0xAC] {
+        let n = match s[3] {
+            1 => "802.1X",
+            2 => "PSK",
+            3 => "FT-802.1X",
+            4 => "FT-PSK",
+            5 => "802.1X-SHA256",
+            6 => "PSK-SHA256",
+            8 => "SAE",
+            9 => "FT-SAE",
+            11 => "802.1X-SuiteB",
+            12 => "802.1X-SuiteB-192",
+            13 => "FT-802.1X-SHA384",
+            14 => "FILS-SHA256",
+            15 => "FILS-SHA384",
+            16 => "FT-FILS-SHA256",
+            17 => "FT-FILS-SHA384",
+            18 => "OWE",
+            19 => "FT-PSK-SHA384",
+            20 => "PSK-SHA384",
+            24 => "SAE-EXT",
+            25 => "FT-SAE-EXT",
+            _ => "",
+        };
+        if !n.is_empty() {
+            return n.into();
+        }
+    }
+    suite_oui_type(s)
+}
+
+/// Name of a cipher suite (IEEE 802.11-2020, Table 9-188; OUI 00-0F-AC), see [`akm_name`].
+pub fn cipher_name(s: [u8; 4]) -> String {
+    if s[..3] == [0x00, 0x0F, 0xAC] {
+        let n = match s[3] {
+            1 => "WEP-40",
+            2 => "TKIP",
+            4 => "CCMP-128",
+            5 => "WEP-104",
+            6 => "BIP-CMAC-128",
+            8 => "GCMP-128",
+            9 => "GCMP-256",
+            10 => "CCMP-256",
+            11 => "BIP-GMAC-128",
+            12 => "BIP-GMAC-256",
+            13 => "BIP-CMAC-256",
+            _ => "",
+        };
+        if !n.is_empty() {
+            return n.into();
+        }
+    }
+    suite_oui_type(s)
+}
+
+fn suite_oui_type(s: [u8; 4]) -> String {
+    format!("{:02x}-{:02x}-{:02x}:{}", s[0], s[1], s[2], s[3])
+}
+
+/// The RSN element: Version(2) Group cipher(4) Pairwise count(2) Pairwise(4·n) AKM count(2)
+/// AKM(4·m) Capabilities(2). `None` if the suite lists are cut off; missing capabilities count
+/// as 0 (the standard allows the element to end after the AKM list).
+pub fn parse_rsn(body: &[u8]) -> Option<RsnInfo> {
+    let le = |at: usize| Some(u16::from_le_bytes([*body.get(at)?, *body.get(at + 1)?]) as usize);
+    let suites = |from: usize, n: usize| -> Option<&[u8]> { body.get(from..from + 4 * n) };
+    let pw_n = le(6)?;
+    let pairwise = suites(8, pw_n)?;
+    let akm_at = 8 + 4 * pw_n;
+    let akm_n = le(akm_at)?;
+    let akms = suites(akm_at + 2, akm_n)?;
+    let caps = le(akm_at + 2 + 4 * akm_n).unwrap_or(0);
+    let names = |l: &[u8], f: fn([u8; 4]) -> String| -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for c in l.as_chunks::<4>().0 {
+            let n = f(*c);
+            if !v.contains(&n) {
+                v.push(n);
+            }
+        }
+        v
+    };
+    Some(RsnInfo {
+        akms: names(akms, akm_name),
+        pairwise: names(pairwise, cipher_name),
+        mfpc: caps & 0x80 != 0,
+        mfpr: caps & 0x40 != 0,
+    })
+}
+
+/// A Fast BSS Transition element that is **in use**: Fast Transition (not only the first
+/// association inside a mobility domain, whose FT element carries the key holder IDs but a
+/// zero MIC). Layout: MIC control(2) MIC(16) ANonce(32) SNonce(32) …
+fn ftie_in_use(body: &[u8]) -> bool {
+    body.get(2..18)
+        .is_some_and(|mic| mic.iter().any(|b| *b != 0))
+}
+
+/// What the IEs of an association request or response say about the exchange. Both carry the
+/// RSN element (a response only for Fast Transition) and the FT element, so one reader serves
+/// both. `ft` is `Some` as soon as there are IEs: a successful exchange without an FT element
+/// that has a MIC was no Fast Transition.
+pub fn parse_assoc_ies(ies: &[u8]) -> AssocFacts {
+    let mut f = AssocFacts::default();
+    if ies.is_empty() {
+        return f;
+    }
+    let mut ft = false;
+    for (id, body) in iter_ies(ies) {
+        match id {
+            // A request names the one suite it chose; a list of several is no choice.
+            EID_RSN => {
+                if let Some(r) = parse_rsn(body) {
+                    if let [a] = r.akms.as_slice() {
+                        f.akm = Some(a.clone());
+                    }
+                    if let [c] = r.pairwise.as_slice() {
+                        f.cipher = Some(c.clone());
+                    }
+                }
+            }
+            EID_FAST_BSS_TRANSITION => ft |= ftie_in_use(body),
+            _ => {}
+        }
+    }
+    f.ft = Some(ft);
+    f
 }
 
 /// SSID from tag 0. Empty or only null bytes = hidden SSID ⇒ `None`.
@@ -255,9 +389,11 @@ pub fn parse_radio(ies: &[u8], freq_mhz: u32) -> RadioInfo {
     let mut sec_above: Option<bool> = None;
     let mut hints: Vec<u16> = Vec::new();
     let mut country = None;
+    let mut rsn = None;
     for (id, body) in iter_ies(ies) {
         match id {
             EID_COUNTRY => country = parse_country(body),
+            EID_RSN => rsn = parse_rsn(body),
             // HT Operation: primary channel, then bits 0-1 secondary channel offset
             // (1 above, 3 below), bit 2 "any channel width" (40 MHz allowed).
             EID_HT_OPERATION => {
@@ -298,6 +434,7 @@ pub fn parse_radio(ies: &[u8], freq_mhz: u32) -> RadioInfo {
     RadioInfo {
         country,
         span: channel_plan::span(band, primary, width, sec_above, &hints),
+        rsn,
     }
 }
 
@@ -568,5 +705,106 @@ mod tests {
         let r = parse_radio(&ies, 5180);
         assert_eq!(r.country.map(|c| c.code), Some("DE".to_string()));
         assert_eq!(r.span.map(|s| s.width_mhz), Some(20));
+    }
+    /// An RSN element with the given AKM and pairwise suite types (all OUI 00-0F-AC) and caps.
+    fn rsn_with(pairwise: &[u8], akms: &[u8], caps: Option<u16>) -> Vec<u8> {
+        let mut b = vec![1, 0];
+        b.extend([0x00, 0x0F, 0xAC, 4]);
+        b.extend([pairwise.len() as u8, 0]);
+        for p in pairwise {
+            b.extend([0x00, 0x0F, 0xAC, *p]);
+        }
+        b.extend([akms.len() as u8, 0]);
+        for a in akms {
+            b.extend([0x00, 0x0F, 0xAC, *a]);
+        }
+        if let Some(c) = caps {
+            b.extend(c.to_le_bytes());
+        }
+        tlv(EID_RSN, &b)
+    }
+
+    /// A Fast BSS Transition element with the given MIC byte (the MIC is 16 bytes).
+    fn ftie(mic: u8) -> Vec<u8> {
+        let mut b = vec![0, 3];
+        b.extend([mic; 16]);
+        b.extend([7; 64]); // ANonce, SNonce
+        tlv(EID_FAST_BSS_TRANSITION, &b)
+    }
+
+    #[test]
+    fn suites_get_their_ieee_names_and_unknown_ones_show_oui_and_type() {
+        assert_eq!(akm_name([0x00, 0x0F, 0xAC, 8]), "SAE");
+        assert_eq!(akm_name([0x00, 0x0F, 0xAC, 4]), "FT-PSK");
+        assert_eq!(akm_name([0x00, 0x0F, 0xAC, 18]), "OWE");
+        assert_eq!(akm_name([0x00, 0x0F, 0xAC, 7]), "00-0f-ac:7");
+        assert_eq!(akm_name([0x00, 0x50, 0xF2, 2]), "00-50-f2:2");
+        assert_eq!(cipher_name([0x00, 0x0F, 0xAC, 4]), "CCMP-128");
+        assert_eq!(cipher_name([0x00, 0x0F, 0xAC, 9]), "GCMP-256");
+        assert_eq!(cipher_name([0x00, 0x0F, 0xAC, 3]), "00-0f-ac:3");
+    }
+
+    #[test]
+    fn a_beacon_lists_what_the_ap_offers_and_its_pmf_policy() {
+        // WPA2/WPA3 transition mode: PSK, SAE, FT-PSK; PMF capable, not required
+        let ies = rsn_with(&[4, 4], &[2, 8, 4], Some(0x0080));
+        let r = parse_radio(&ies, 5180).rsn.unwrap();
+        assert_eq!(r.akms, ["PSK", "SAE", "FT-PSK"]);
+        assert_eq!(
+            r.pairwise,
+            ["CCMP-128"],
+            "the same suite twice is listed once"
+        );
+        assert_eq!((r.mfpc, r.mfpr), (true, false));
+        let r = parse_radio(&rsn_with(&[4], &[8], Some(0x00C0)), 5180)
+            .rsn
+            .unwrap();
+        assert_eq!((r.mfpc, r.mfpr), (true, true));
+        // an element that ends after the AKM list has no capabilities: PMF off, not an error
+        let r = parse_radio(&rsn_with(&[4], &[2], None), 5180).rsn.unwrap();
+        assert_eq!(
+            (r.akms.as_slice(), r.mfpc, r.mfpr),
+            (&["PSK".to_string()][..], false, false)
+        );
+        // no RSN element (open network) or one that is cut off: nothing to say
+        assert_eq!(parse_radio(&tlv(EID_COUNTRY, b"DE "), 5180).rsn, None);
+        let mut cut = rsn_with(&[4], &[2, 8], Some(0));
+        cut.truncate(cut.len() - 6);
+        cut[1] = (cut.len() - 2) as u8;
+        assert_eq!(parse_radio(&cut, 5180).rsn, None);
+    }
+
+    #[test]
+    fn a_request_names_the_one_suite_it_chose() {
+        let f = parse_assoc_ies(&rsn_with(&[4], &[8], Some(0x00C0)));
+        assert_eq!(
+            (f.akm.as_deref(), f.cipher.as_deref()),
+            (Some("SAE"), Some("CCMP-128"))
+        );
+        // a list of several is an offer, not a choice
+        let f = parse_assoc_ies(&rsn_with(&[4, 2], &[2, 8], Some(0)));
+        assert_eq!((f.akm, f.cipher), (None, None));
+        // no IEs at all: nothing is known, in particular not "no FT"
+        assert!(parse_assoc_ies(&[]).is_empty());
+        // the SSID element alone (an open network): no suite, but a measured "no FT"
+        let f = parse_assoc_ies(&tlv(EID_SSID, b"net"));
+        assert_eq!((f.akm, f.ft), (None, Some(false)));
+    }
+
+    #[test]
+    fn fast_transition_is_proven_by_a_mic_not_by_the_element() {
+        let mut roam = rsn_with(&[4], &[4], Some(0));
+        roam.extend(tlv(EID_MOBILITY_DOMAIN, &[0x12, 0x34, 0x01]));
+        roam.extend(ftie(0xAB));
+        let f = parse_assoc_ies(&roam);
+        assert_eq!((f.ft, f.akm.as_deref()), (Some(true), Some("FT-PSK")));
+        // the first association inside a mobility domain carries the element with a zero MIC
+        let mut first = rsn_with(&[4], &[4], Some(0));
+        first.extend(ftie(0));
+        assert_eq!(parse_assoc_ies(&first).ft, Some(false));
+        // a cut-off element proves nothing
+        let mut cut = Vec::new();
+        cut.extend([EID_FAST_BSS_TRANSITION, 4, 0, 3, 9, 9]);
+        assert_eq!(parse_assoc_ies(&cut).ft, Some(false));
     }
 }
