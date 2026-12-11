@@ -4,7 +4,8 @@ A Wi-Fi diagnosis tool for **Linux, Windows and Android**. It watches how a devi
 
 It is a Rust re-implementation of the idea of [NetHawk](https://service-doku.de/de/projects/net-hawk/) (Jürgen Ladengast). One user interface (egui) runs on all three platforms.
 
-> **Status.** The Linux version has been run on real Wi-Fi hardware. The Windows and Android versions are written and type-checked, but have not been run on a real Windows machine or phone yet. What each platform can and cannot measure is listed in [ARCHITECTURE.md](ARCHITECTURE.md), section 3 – whatever a platform cannot provide is shown as *not measurable* and is an empty cell in the CSV files, never a `0`.
+> **Status.** This software is experimental.
+The Linux version has been run on real Wi-Fi hardware. The Windows and Android versions are written and type-checked, but have not been run on a real Windows machine or phone yet. What each platform can and cannot measure is listed in [ARCHITECTURE.md](ARCHITECTURE.md), section 3 – whatever a platform cannot provide is shown as *not measurable* and is an empty cell in the CSV files, never a `0`.
 
 ## Install and start
 
