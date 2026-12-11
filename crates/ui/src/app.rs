@@ -31,6 +31,7 @@ use wifi_wabbit_core::monitor::{LogLevel, LogLine, Monitor, Settings, UiState};
 use wifi_wabbit_core::traits::{Sources, Waker};
 
 use crate::panels::{self, SharedSettings};
+use crate::recording_save::{SaveAs, SaveDialog};
 use crate::theme::{self, ACTIVE, BAD, PASSIVE, WARN};
 
 /// Minimum width of one column in points (before the page margins).
@@ -182,6 +183,8 @@ pub struct WabbitApp {
     log_open: bool,
     /// Time of the newest log line seen while the log was open (see [`unseen`]).
     log_seen: TimestampMs,
+    /// "Save as" for the recording, where the platform has a file dialog.
+    save: Option<SaveAs>,
 }
 
 impl WabbitApp {
@@ -207,7 +210,15 @@ impl WabbitApp {
             jump: None,
             log_open: false,
             log_seen: 0,
+            save: None,
         }
+    }
+
+    /// Adds the button "Save as …" next to Record: the platform's file dialog asks where the zip
+    /// of the recording goes. Without it (Android) there is no such button.
+    pub fn with_save_dialog(mut self, dialog: Arc<dyn SaveDialog>) -> Self {
+        self.save = Some(SaveAs::new(dialog));
+        self
     }
 
     fn settings(&self) -> SharedSettings {
@@ -269,6 +280,9 @@ impl WabbitApp {
             };
             if ui.button(rec_label).clicked() {
                 self.with_settings(|s| s.recording = !s.recording);
+            }
+            if let Some(save) = self.save.as_mut() {
+                save.controls(ui, st, cfg.recording);
             }
 
             // Text size: the escape hatch for any screen. Desktop also has Ctrl +/− /0.
@@ -503,6 +517,11 @@ impl eframe::App for WabbitApp {
                     self.page(ui, &st, cols);
                 });
         });
+
+        let recording = self.with_settings(|s| s.recording);
+        if let Some(save) = self.save.as_mut() {
+            save.dialog(&ctx, &st, recording);
+        }
 
         // Safety net in case the worker ticks slower than expected.
         ctx.request_repaint_after(Duration::from_millis(500));

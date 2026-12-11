@@ -132,15 +132,13 @@ fn the_first_connection_gets_a_dns_check_that_asks_every_server() {
         }
     }
     // never in a passive table
-    let files: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let files = common::csv_files(&dir);
+    assert!(!files.is_empty(), "no CSV files at all");
     assert!(
-        !files.iter().any(|f| f.ends_with("_active_probes.csv")
-            && std::fs::read_to_string(dir.join(f))
-                .unwrap()
-                .contains("google.com")),
+        !files.iter().any(|f| f
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with("_active_probes.csv"))
+            && std::fs::read_to_string(f).unwrap().contains("google.com")),
         "{files:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);

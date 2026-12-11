@@ -37,10 +37,10 @@ Recording started, files in /home/me/.local/share/wifi-wabbit/logs
 Recording stopped, files in /home/me/.local/share/wifi-wabbit/logs, from 2026-12-10 11:52:04 to 11:55:36
 ```
 
-The panel keeps the folder and time frame of the last recording after the stop.
+The panel keeps the folder and time frame of the last recording after the stop. **Save as …** next to *Record* (Windows and Linux) opens the system's save dialog and writes the current recording – the last one when none is running – as one zip file, ready to hand to an LLM or to pass on. While a recording is running you are warned first: the zip then holds only what has been recorded up to that moment.
 
 - **Where:** `WIFI_WABBIT_LOG_DIR` if set. Otherwise `wifi-wabbit-logs/` next to the program (unpacked archive, Windows portable zip, `cargo run`); for an installed program `%LOCALAPPDATA%\wifi-wabbit\logs` on Windows and `~/.local/share/wifi-wabbit/logs` on Linux. Android: the app's private folder.
-- **What:** one CSV file per table (seven tables), a new one when a file reaches 10 MiB, named `<date>_<time>_<n>_<table>.csv`, for example `20261210_115204_001_link.csv`. A table without any event has no file: no `roaming` file means no roam was seen. Sampling is twice a second.
+- **What:** every recording gets a folder of its own, named after its start (`20261210_115204/`). In it one CSV file per table (seven tables), a new one when a file reaches 10 MiB, named `<date>_<time>_<n>_<table>.csv`, for example `20261210_115204_001_link.csv`. A table without any event has no file: no `roaming` file means no roam was seen. Sampling is twice a second.
 - **How long they stay:** files older than 90 days and, beyond 2 GiB in total, the oldest ones are deleted – when a recording starts and whenever a new file is opened; a file that is open is never deleted. Recording costs about 33 MB per day.
 - **Stop** ends the passive tables at once; the files stay open for up to 10 s so that an online check that is still running (the one after the roam you just tested) is complete.
 - **Privacy:** every row carries the network name (SSID) and the access point address (BSSID), and `active_dns` the addresses of your DNS servers. Together with the times that is where you were and what you were connected to. Look before you pass a file on.

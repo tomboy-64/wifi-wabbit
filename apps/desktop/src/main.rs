@@ -22,10 +22,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use eframe::egui;
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::traits::Sources;
-use wifi_wabbit_ui::WabbitApp;
+use wifi_wabbit_ui::{SaveDialog, WabbitApp};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Os {
@@ -41,6 +43,20 @@ const OS: Os = if cfg!(windows) {
 } else {
     Os::Other
 };
+
+/// The operating system's "Save as" dialog (the zip of a recording). It blocks until it is closed,
+/// so the window program runs it on a thread of its own.
+struct NativeSaveDialog;
+
+impl SaveDialog for NativeSaveDialog {
+    fn ask_zip_path(&self, suggested_name: &str) -> Option<std::path::PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Save the recording as")
+            .set_file_name(suggested_name)
+            .add_filter("Zip archive", &["zip"])
+            .save_file()
+    }
+}
 
 /// Do the logs stay next to the program? Pure, so every platform's rule is tested everywhere.
 fn keep_beside_exe(os: Os, exe_dir: Option<&std::path::Path>, portable_marker: bool) -> bool {
@@ -193,7 +209,11 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "wifi-wabbit",
         options,
-        Box::new(move |cc| Ok(Box::new(WabbitApp::new(cc, sources, log_dir())))),
+        Box::new(move |cc| {
+            Ok(Box::new(
+                WabbitApp::new(cc, sources, log_dir()).with_save_dialog(Arc::new(NativeSaveDialog)),
+            ))
+        }),
     );
     #[cfg(windows)]
     if let Err(e) = &result {

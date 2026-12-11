@@ -1,6 +1,9 @@
 //! CSV persistence with rotation (size) and retention (age).
 //!
 //! * Each table has its own schema and its own files.
+//! * Every recording gets a **folder of its own** in the log directory, named after its start
+//!   (`20261210_115204`; `_2`, `_3` … if two start within one second). The files of a recording
+//!   – and those only – are in it.
 //! * Files are named `<date>_<time>_<n>_<table>.csv` (the time first, so a directory sorts by
 //!   time; `n` counts the files of one recording).
 //! * Active checks end up **only** in `*_active_probes.csv` / `*_active_dns.csv`;
@@ -78,6 +81,9 @@ struct OpenTable {
 }
 
 pub struct CsvSink {
+    /// The log directory: the folders of all recordings (and loose files of old versions).
+    base: PathBuf,
+    /// The folder of this recording.
     dir: PathBuf,
     max_bytes: u64,
     tables: HashMap<&'static str, OpenTable>,
@@ -89,11 +95,77 @@ pub struct CsvSink {
     removed: usize,
 }
 
+/// The name of the folder of a recording that starts now: `20261210_115204`.
+fn recording_dir_name(n: u32) -> String {
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    if n <= 1 {
+        stamp.to_string()
+    } else {
+        format!("{stamp}_{n}")
+    }
+}
+
+/// Is this the name of a recording folder (`20261210_115204`, `20261210_115204_2`)?
+pub fn is_recording_dir_name(name: &str) -> bool {
+    let mut parts = name.split('_');
+    let digits = |p: Option<&str>, n: usize| {
+        p.is_some_and(|p| p.len() == n && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    digits(parts.next(), 8)
+        && digits(parts.next(), 6)
+        && match parts.next() {
+            None => true,
+            Some(n) => {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && parts.next().is_none()
+            }
+        }
+}
+
+fn create_recording_dir(base: &Path) -> io::Result<PathBuf> {
+    for n in 1..=999 {
+        let p = base.join(recording_dir_name(n));
+        match fs::create_dir(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free recording folder name",
+    ))
+}
+
+/// Every `*.csv` of the log directory: the files of the recording folders and – from versions
+/// before the folders – loose ones.
+fn csv_files(base: &Path) -> io::Result<Vec<PathBuf>> {
+    let is_csv = |p: &Path| p.extension().is_some_and(|x| x == "csv");
+    let mut v = Vec::new();
+    for p in fs::read_dir(base)?.filter_map(|e| e.ok()).map(|e| e.path()) {
+        if p.is_dir() {
+            if let Ok(inner) = fs::read_dir(&p) {
+                v.extend(
+                    inner
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|q| is_csv(q)),
+                );
+            }
+        } else if is_csv(&p) {
+            v.push(p);
+        }
+    }
+    Ok(v)
+}
+
 impl CsvSink {
-    pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
-        let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+    /// Starts a recording: creates its folder in `base`.
+    pub fn new(base: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
+        let base = base.into();
+        fs::create_dir_all(&base)?;
+        let dir = create_recording_dir(&base)?;
         Ok(Self {
+            base,
             dir,
             max_bytes,
             tables: HashMap::new(),
@@ -118,6 +190,23 @@ impl CsvSink {
         };
         self.removed += self.prune(age).unwrap_or(0);
         self.removed += self.enforce_total_cap(cap).unwrap_or(0);
+        self.remove_empty_recordings();
+    }
+
+    /// Removes the folders of earlier recordings that the limits emptied (never this one).
+    fn remove_empty_recordings(&self) {
+        let Ok(entries) = fs::read_dir(&self.base) else {
+            return;
+        };
+        for p in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+            let is_recording = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_recording_dir_name);
+            if is_recording && p != self.dir {
+                let _ = fs::remove_dir(&p); // only succeeds when it is empty
+            }
+        }
     }
 
     /// How many files the limits deleted since the last call.
@@ -125,8 +214,14 @@ impl CsvSink {
         std::mem::take(&mut self.removed)
     }
 
+    /// The folder of this recording.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The log directory the recording folder is in.
+    pub fn base(&self) -> &Path {
+        &self.base
     }
 
     fn open_new(&mut self, table: &'static str, header: &str) -> io::Result<OpenTable> {
@@ -184,16 +279,15 @@ impl CsvSink {
         v
     }
 
-    /// Deletes `*.csv` in the log directory that are older than `max_age`. A file this sink has
+    /// Deletes `*.csv` in the log directory (loose, and in the recording folders) that are older
+    /// than `max_age`. A file this sink has
     /// open stays, however long nothing was written to it (a rarely used table).
     pub fn prune(&self, max_age: Duration) -> io::Result<usize> {
         let now = SystemTime::now();
         let open = self.current_files();
         let mut removed = 0;
-        for e in fs::read_dir(&self.dir)? {
-            let p = e?.path();
-            if p.extension().is_some_and(|x| x == "csv")
-                && !open.contains(&p)
+        for p in csv_files(&self.base)? {
+            if !open.contains(&p)
                 && let Ok(age) = fs::metadata(&p)
                     .and_then(|m| m.modified())
                     .map(|m| now.duration_since(m).unwrap_or_default())
@@ -211,11 +305,8 @@ impl CsvSink {
     pub fn enforce_total_cap(&self, max_total: u64) -> io::Result<usize> {
         let open: Vec<PathBuf> = self.current_files();
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
-        for e in fs::read_dir(&self.dir)? {
-            let p = e?.path();
-            if p.extension().is_some_and(|x| x == "csv")
-                && let Ok(m) = fs::metadata(&p)
-            {
+        for p in csv_files(&self.base)? {
+            if let Ok(m) = fs::metadata(&p) {
                 files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p));
             }
         }
@@ -372,10 +463,10 @@ mod tests {
             .unwrap();
         }
         s.flush();
-        let n = fs::read_dir(&dir).unwrap().count();
+        let n = fs::read_dir(s.dir()).unwrap().count();
         assert!(n > 1, "expected several files, got {n}");
         // every file starts with the header
-        for e in fs::read_dir(&dir).unwrap() {
+        for e in fs::read_dir(s.dir()).unwrap() {
             let txt = fs::read_to_string(e.unwrap().path()).unwrap();
             assert!(txt.starts_with(H_EVENTS));
         }
@@ -484,13 +575,94 @@ mod tests {
             .unwrap();
         }
         s.flush();
-        let total: u64 = fs::read_dir(&dir)
+        let total: u64 = csv_files(&dir)
             .unwrap()
-            .map(|e| e.unwrap().metadata().unwrap().len())
+            .iter()
+            .map(|p| p.metadata().unwrap().len())
             .sum();
         assert!(total <= 250 + 60, "{total} B in the folder");
         assert!(s.take_removed() > 0);
         assert!(s.current_files().iter().all(|p| p.exists()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_recording_has_a_folder_named_after_its_start_and_only_its_files_are_in_it() {
+        let base = tmp("folders");
+        let mut a = CsvSink::new(&base, DEFAULT_MAX_BYTES).unwrap();
+        let b = CsvSink::new(&base, DEFAULT_MAX_BYTES).unwrap();
+        assert_ne!(a.dir(), b.dir(), "two recordings in one second");
+        assert_eq!(a.base(), base.as_path());
+        for s in [&a, &b] {
+            assert_eq!(s.dir().parent(), Some(base.as_path()));
+            let name = s.dir().file_name().unwrap().to_str().unwrap();
+            assert!(is_recording_dir_name(name), "{name}");
+        }
+        a.append("events", H_EVENTS, &["1".into()]).unwrap();
+        a.append("link", H_LINK, &["1".into()]).unwrap();
+        let in_a = fs::read_dir(a.dir()).unwrap().count();
+        assert_eq!(in_a, 2);
+        assert_eq!(fs::read_dir(b.dir()).unwrap().count(), 0);
+        // nothing loose in the log directory
+        let loose = fs::read_dir(&base)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().is_file())
+            .count();
+        assert_eq!(loose, 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_names_like_the_start_time_are_recording_folders() {
+        for ok in ["20261210_115204", "20261210_115204_2", "20261210_115204_12"] {
+            assert!(is_recording_dir_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "logs",
+            "20261210",
+            "20261210_1152",
+            "20261210_115204_",
+            "20261210_115204_x",
+            "20261210_115204_2_3",
+            "2026121a_115204",
+            "20261210_115204.csv",
+        ] {
+            assert!(!is_recording_dir_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_limits_reach_into_the_folders_of_earlier_recordings_and_clear_away_the_empty_ones() {
+        let base = tmp("folders_limits");
+        let old = base.join("20250101_000000");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("a.csv"), vec![b'x'; 100]).unwrap();
+        fs::write(old.join("b.csv"), vec![b'x'; 100]).unwrap();
+        let other = base.join("my-notes");
+        fs::create_dir_all(&other).unwrap(); // somebody else's folder: left alone
+        std::thread::sleep(Duration::from_millis(30));
+        let mut s = CsvSink::new(&base, DEFAULT_MAX_BYTES)
+            .unwrap()
+            .with_limits(Duration::from_millis(1), 1 << 30);
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        // the old files are older than the retention: gone, and the folder with them
+        assert!(!old.exists(), "the emptied folder is removed");
+        assert!(other.exists());
+        // this recording's folder and file stay although they are as "old" as the limit says
+        assert!(s.dir().exists() && s.current_files()[0].exists());
+        // the same for the cap
+        let base2 = tmp("folders_cap");
+        let old2 = base2.join("20250101_000000");
+        fs::create_dir_all(&old2).unwrap();
+        fs::write(old2.join("a.csv"), vec![b'x'; 400]).unwrap();
+        let mut s2 = CsvSink::new(&base2, DEFAULT_MAX_BYTES)
+            .unwrap()
+            .with_limits(Duration::from_secs(3600), 100);
+        s2.append("events", H_EVENTS, &["1".into()]).unwrap();
+        assert!(!old2.exists());
+        assert!(s2.dir().exists());
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&base2);
     }
 }

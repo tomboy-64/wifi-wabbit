@@ -20,9 +20,12 @@ generated traffic.
 
 **Ground rules**
 
-* A recording is the set of files that were created between **Record** and **Stop**. Their names
-  begin with the local time (`20261210_115204_001_link.csv`); `001`… counts the files of that
-  recording. Several recordings in one folder are separate – do not mix them.
+* A recording is the set of files that were created between **Record** and **Stop**. Since 0.8.15
+  each recording has a **folder of its own** named after its start (`20261210_115204/`); the files in
+  it begin with the local time (`20261210_115204_001_link.csv`) and `001`… counts the files of that
+  recording. A folder is one recording – several recordings are several folders, do not mix them. The
+  button **Save as …** next to *Record* packs the current recording (the last one when none is
+  running) into one zip file: a folder of that name with its files inside.
 * **A table without a file had no rows.** No `roaming` file means no roam was seen (and an empty
   `anomaly` column in it means nothing was flagged), no `active_*` file means no check ended in the recording.
 * **Read `sessions` first.** It has one row per recording start: the program `version` (with the short
@@ -131,14 +134,14 @@ A run without an `ok` row never got the expected answer (the series ended after 
 
 | | |
 |---|---|
-| **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android the app's private folder. The log at the bottom says where the files go when recording starts and, when it stops, where they are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
+| **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android the app's private folder. **Every recording gets a subfolder of it** named `<YYYYMMDD_HHMMSS>` after its start (`_2`, `_3` … if two start within a second), and its files – only those – are in it. The log at the bottom says which folder a recording writes to when it starts and, when it stops, where the files are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
 | **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_link.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
 | **Encoding** | UTF-8, **no BOM**, lines end with LF |
 | **Header** | the first line of **every** file; always read columns by **name**, never by position |
 | **Quoting** | RFC 4180: a field containing `,` `"` CR or LF is put in double quotes, a `"` inside is doubled |
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
-| **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; files that are open are never deleted. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
+| **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together – in all recording folders – exceed 2 GiB; files that are open are never deleted, and a recording folder the limits emptied is removed. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
 | **Size** | about 33 MB per day at the default 500 ms (`link` makes up almost all of it; 0.8.14 and earlier wrote 35–40 MB in the two tables it replaces). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 60–65 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
@@ -153,7 +156,8 @@ newer columns; reading by column name – e.g. `pandas.concat` over the files �
 ones. Join `connection` and `link_stats` of an old recording on `session` and `ts_ms` to get what
 `link` has in one row.
 Files named `<table>_<time>_<seq>.csv` (table first) come from builds before the current naming; a
-pattern like `*_link.csv` does not match them.
+pattern like `*_link.csv` does not match them. Files of 0.8.14 and earlier lie loose in the log
+folder, not in a recording folder.
 
 ## 2 · Conventions
 

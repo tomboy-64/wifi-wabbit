@@ -85,7 +85,7 @@ size_kb=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
   printf 'Maintainer: %s\n' "$maintainer"
   printf 'Installed-Size: %s\n' "$size_kb"
   printf 'Depends: %s\n' "$depends"
-  printf 'Suggests: network-manager\n'
+  printf 'Suggests: network-manager, xdg-desktop-portal\n'
   printf 'Section: net\n'
   printf 'Priority: optional\n'
   [[ -z ${HOMEPAGE:-} ]] || printf 'Homepage: %s\n' "$HOMEPAGE"

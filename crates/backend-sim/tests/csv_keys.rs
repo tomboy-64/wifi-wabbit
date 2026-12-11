@@ -167,11 +167,23 @@ fn the_start_and_the_stop_of_a_recording_say_where_the_files_are_and_from_when_t
         let span = st.recording_span.clone()?;
         st.log
             .iter()
-            .any(|l| l.text == format!("Recording started, files in {}", dir.display()))
+            .any(|l| l.text == format!("Recording started, files in {}", span.dir.display()))
             .then_some(span)
     })
     .expect("no start line / span");
-    assert_eq!(started.dir, dir);
+    // the recording has a folder of its own in the log directory, named after its start
+    assert_eq!(started.dir.parent(), Some(dir.as_path()));
+    let name = started
+        .dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        wifi_wabbit_core::sink::is_recording_dir_name(&name),
+        "{name}"
+    );
+    assert!(started.dir.is_dir());
     assert_eq!(started.to, None);
     assert!(
         started.timeframe().starts_with("since "),
@@ -189,7 +201,7 @@ fn the_start_and_the_stop_of_a_recording_say_where_the_files_are_and_from_when_t
     assert!(stopped.to.unwrap() >= stopped.from);
     let line = format!(
         "Recording stopped, files in {}, {}",
-        dir.display(),
+        started.dir.display(),
         stopped.timeframe()
     );
     assert!(stopped.timeframe().starts_with("from "), "{line}");

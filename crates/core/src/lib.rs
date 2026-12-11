@@ -10,6 +10,7 @@ pub mod http_probe;
 pub mod ie_parser;
 pub mod models;
 pub mod monitor;
+pub mod recording;
 pub mod sink;
 pub mod tcp_helper;
 pub mod text;

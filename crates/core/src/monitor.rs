@@ -355,6 +355,7 @@ pub fn check_runs(st: &UiState) -> Vec<CheckRun<'_>> {
 pub struct RecordingSpan {
     pub from: TimestampMs,
     pub to: Option<TimestampMs>,
+    /// The folder of the recording.
     pub dir: PathBuf,
 }
 
@@ -392,6 +393,8 @@ pub struct LogLine {
 
 #[derive(Clone, Debug, Default)]
 pub struct UiState {
+    /// Where the recordings go: one folder per recording (see [`crate::sink`]).
+    pub log_dir: PathBuf,
     pub source_label: String,
     pub simulated: bool,
     pub adapters: Vec<AdapterInfo>,
@@ -452,6 +455,7 @@ impl Monitor {
     pub fn spawn_with(src: Sources, log_dir: PathBuf, waker: Waker, timing: Timing) -> Monitor {
         let settings = Arc::new(Mutex::new(Settings::default()));
         let state = Arc::new(Mutex::new(UiState {
+            log_dir: log_dir.clone(),
             source_label: src.label.clone(),
             simulated: src.simulated,
             tcp_helper: helper_status(&src),
@@ -1210,6 +1214,7 @@ impl Worker {
                     let mut s = s.with_limits(DEFAULT_RETENTION, DEFAULT_MAX_TOTAL_BYTES);
                     s.maintain();
                     let removed = s.take_removed();
+                    let rec_dir = s.dir().to_path_buf();
                     *guard = Some(s);
                     drop(guard);
                     self.closing_since = None;
@@ -1224,7 +1229,7 @@ impl Worker {
                     st.recording_span = Some(RecordingSpan {
                         from: now_ms(),
                         to: None,
-                        dir: self.log_dir.clone(),
+                        dir: rec_dir.clone(),
                     });
                     drop(st);
                     if removed > 0 {
@@ -1232,7 +1237,7 @@ impl Worker {
                     }
                     self.log(
                         LogLevel::Info,
-                        format!("Recording started, files in {}", self.log_dir.display()),
+                        format!("Recording started, files in {}", rec_dir.display()),
                     );
                 }
                 Err(e) => {

@@ -52,13 +52,39 @@ fn parse(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// Every file of the log directory: each recording has a folder of its own in it.
+pub fn csv_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    for p in std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    {
+        if p.is_dir() {
+            v.extend(
+                std::fs::read_dir(&p)
+                    .map(|d| {
+                        d.filter_map(Result::ok)
+                            .map(|e| e.path())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            );
+        } else {
+            v.push(p);
+        }
+    }
+    v
+}
+
 /// All rows of all files `*_<table>.csv` in `dir` (oldest file first), each by column name.
 /// Returns the header of the first file as well. Only complete lines are read, so a file that
 /// is being written to can be read at any time. Every row must have as many fields as its header.
 pub fn read_table(dir: &Path, table: &str) -> (Vec<String>, Vec<Row>) {
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let mut files = csv_files(dir);
     files.retain(|p| {
         p.file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with(&format!("_{table}.csv")))
