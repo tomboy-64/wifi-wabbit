@@ -185,10 +185,6 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             );
             return;
         };
-        let signal_tip = format!(
-            "{RSSI_TIP}\n\nThe percentage is a convenience scale derived from dBm (OS-specific, e.g. -100 dBm = 0 %, \
-             -50 dBm = 100 % on Linux). Rely on the dBm value."
-        );
         let channel_tip = connection_channel_tip(st, c);
         let bands = ssid_bands(st, c);
         let band_tips: Vec<String> = bands.iter().map(|(b, _)| band_tip(st, c, *b)).collect();
@@ -198,28 +194,11 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             vec![
                 Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP),
                 Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP),
-                Row::new("Signal", |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{} dBm · {} % · {}",
-                                c.rssi_dbm,
-                                c.signal_pct,
-                                rssi_quality(c.rssi_dbm)
-                            ))
-                            .color(rssi_color(c.rssi_dbm)),
-                        )
-                        .wrap(),
-                    );
-                    let bar_w = ui.available_width().min(220.0);
-                    ui.add(
-                        egui::ProgressBar::new(c.signal_pct as f32 / 100.0)
-                            .desired_width(bar_w)
-                            .desired_height(10.0)
-                            .fill(rssi_color(c.rssi_dbm)),
-                    );
-                })
-                .tip(&signal_tip),
+                Row::text(
+                    "Signal",
+                    RichText::new(signal_text(c.rssi_dbm)).color(rssi_color(c.rssi_dbm)),
+                )
+                .tip(RSSI_TIP),
                 Row::new("Channel / band", |ui| {
                     let r = ui.add(
                         egui::Label::new(RichText::new(format!(
@@ -462,6 +441,12 @@ Passive: no packets of our own. \"no TCP traffic\" = nothing was active.";
 const TCP_RETRANS_TIP: &str = "Share of TCP segments that had to be sent again because they were lost or arrived too late, \
 for the connections currently running over this adapter. A few percent already slow transfers noticeably. \
 Passive: no packets of our own. Needs some traffic to be meaningful.";
+
+/// The Signal row: the level in dBm and its rating, `-47 dBm · good`. The platform's percentage
+/// is not shown – it is a scale of the driver's own and says nothing the dBm value does not.
+fn signal_text(rssi_dbm: i16) -> String {
+    format!("{rssi_dbm} dBm · {}", rssi_quality(rssi_dbm))
+}
 
 /// An AP of the connected network that was in the latest scan (see [`KnownAp::present`]).
 fn in_connected_network(k: &KnownAp, c: &ConnectionInfo) -> bool {
@@ -1874,6 +1859,30 @@ mod tests {
         let mut texts = Vec::new();
         shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
         texts
+    }
+
+    #[test]
+    fn the_signal_row_is_the_level_and_its_rating_without_percentage_or_bar() {
+        assert_eq!(signal_text(-47), "-47 dBm · good");
+        assert_eq!(signal_text(-65), "-65 dBm · fair");
+        assert_eq!(signal_text(-82), "-82 dBm · poor");
+        let settings: SharedSettings = Arc::new(Mutex::new(Settings::default()));
+        let mut c = conn(1, Band::Ghz5, 5180);
+        c.rssi_dbm = -47;
+        c.signal_pct = 94;
+        let st = UiState {
+            connection: Some(c),
+            ..Default::default()
+        };
+        let t = card_texts(&st, &settings);
+        assert!(t.contains(&"Signal".to_string()), "{t:?}");
+        assert!(t.contains(&"-47 dBm · good".to_string()), "{t:?}");
+        // the platform's percentage is not shown anywhere on the card
+        assert!(
+            !t.iter().any(|s| s.contains('%') && s.contains("94")),
+            "{t:?}"
+        );
+        assert!(!t.iter().any(|s| s.contains("94 %")), "{t:?}");
     }
 
     #[test]
