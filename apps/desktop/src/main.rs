@@ -16,6 +16,7 @@
 // Release build on Windows: a window program, no console box next to it. (Debug builds keep the
 // console for `cargo run`.) Errors then go to a message box – see `show_fatal`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
 
 use eframe::egui;
 use wifi_wabbit_backend_sim::{Profile, SimBackend};

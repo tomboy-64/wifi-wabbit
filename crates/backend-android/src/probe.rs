@@ -3,6 +3,8 @@
 //! (both NDK, API 23+). Without that binding Android would send the check over mobile data
 //! whenever the Wi-Fi network has no validated internet – exactly the case under test.
 
+#![allow(unsafe_code)] // NDK calls: android_setsocknetwork, android_getaddrinfofornetwork
+
 use std::ffi::CString;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};

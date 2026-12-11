@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Android backend: public Android APIs through JNI (WifiManager, ConnectivityManager, TrafficStats)"
 
+[lints]
+workspace = true
+
 [dependencies]
 wifi-wabbit-core.workspace = true
 

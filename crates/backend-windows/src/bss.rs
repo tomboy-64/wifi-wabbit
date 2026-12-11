@@ -6,6 +6,8 @@
 //! slice with every offset and length checked, so a damaged or truncated block gives fewer
 //! entries – never an out-of-bounds read.
 
+#![allow(unsafe_code)] // reads and copies the plain-data WLAN_BSS_ENTRY from byte buffers
+
 use std::mem::size_of;
 
 use windows_sys::Win32::NetworkManagement::WiFi::WLAN_BSS_ENTRY;

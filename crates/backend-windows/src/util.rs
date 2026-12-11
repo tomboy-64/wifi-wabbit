@@ -1,6 +1,8 @@
 //! Small conversions between what Windows hands out and what the core models use.
 //! Pure functions – tested on every host.
 
+#![allow(unsafe_code)] // reads NUL-terminated wide strings the OS returned
+
 use windows_sys::Win32::NetworkManagement::WiFi::{
     DOT11_SSID, dot11_phy_type_eht, dot11_phy_type_he, dot11_phy_type_ht, dot11_phy_type_vht,
 };

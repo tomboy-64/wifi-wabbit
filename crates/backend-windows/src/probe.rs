@@ -8,6 +8,8 @@
 //! * **DNS runs through the system resolver** and cannot be bound to an interface.
 //! * **`http://` only** (see `core::http_probe`).
 
+#![allow(unsafe_code)] // one setsockopt call (IP_UNICAST_IF)
+
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::os::windows::io::AsRawSocket;

@@ -5,6 +5,8 @@
 //! raw pointers the OS wrote) but bounded: a list is cut off after [`MAX_NODES`] entries, so a
 //! cyclic or corrupt list cannot hang the program. The tests build such lists in memory.
 
+#![allow(unsafe_code)] // walks the lists GetAdaptersAddresses/GetAdaptersInfo wrote
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{

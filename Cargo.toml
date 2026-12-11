@@ -28,6 +28,12 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# `unsafe` is denied everywhere. The few files that need it say so with `#![allow(unsafe_code)]` and
+# are listed in scripts/sanity.sh (which fails for any other `unsafe`); core, ui, sim and the desktop
+# app forbid it outright.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 wifi-wabbit-core = { path = "crates/core" }

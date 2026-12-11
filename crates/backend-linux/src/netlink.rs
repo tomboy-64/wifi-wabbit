@@ -346,6 +346,7 @@ mod sock {
         }
 
         /// Subscribe to a multicast group (`NETLINK_ADD_MEMBERSHIP`).
+        #[allow(unsafe_code)] // the one `unsafe` of the crate
         pub fn add_membership(&self, group: u32) -> io::Result<()> {
             // The one place without a safe wrapper: neither rustix nor socket2 knows this
             // option, and re-binding with a group mask would cap the group ids at 32.

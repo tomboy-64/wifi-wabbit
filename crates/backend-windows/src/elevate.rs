@@ -1,5 +1,7 @@
 //! Administrator rights: are we elevated (TCP statistics need it)?
 
+#![allow(unsafe_code)] // token query through the Win32 API
+
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,

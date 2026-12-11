@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that need no compiler (CI job "sanity", when a release tag is pushed; works locally as well):
 #   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
-#                              consistency of the Linux packaging files, format of the Android metadata, icon files
+#                              consistency of the Linux packaging files, format of the Android metadata, icon files,
+#                              the `unsafe` fence (only listed files may contain unsafe code)
 #   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
 # On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
 #
@@ -111,6 +112,51 @@ elif [[ ! -d apps/android/$res/mipmap-anydpi-v26 ]]; then
 fi
 grep -q '^icon = "@mipmap/ic_launcher"' apps/android/Cargo.toml \
   || err 'apps/android/Cargo.toml: [package.metadata.android.application] needs icon = "@mipmap/ic_launcher"'
+
+# `unsafe`: the workspace lint denies it; only the files below may contain it, each with its own
+# `allow(unsafe_code)` and a one-line reason. A new entry is a decision, made in the same commit as the
+# code. core, ui, sim and the desktop app forbid `unsafe` in their crate root.
+# (Most of it is Win32/JNI/NDK calls and the walkers over what they return; the walkers are tested
+# on every host, which is what makes them checkable with Miri: cargo +nightly miri test -p wifi-wabbit-backend-windows)
+unsafe_allowed=(
+  apps/android/src/lib.rs
+  crates/backend-android/src/addrinfo.rs
+  crates/backend-android/src/conn_api.rs
+  crates/backend-android/src/jni_util.rs
+  crates/backend-android/src/probe.rs
+  crates/backend-linux/src/netlink.rs
+  crates/backend-windows/src/bss.rs
+  crates/backend-windows/src/elevate.rs
+  crates/backend-windows/src/estats.rs
+  crates/backend-windows/src/iphlp.rs
+  crates/backend-windows/src/msgbox.rs
+  crates/backend-windows/src/netinfo.rs
+  crates/backend-windows/src/notif.rs
+  crates/backend-windows/src/probe.rs
+  crates/backend-windows/src/util.rs
+  crates/backend-windows/src/wlan.rs
+)
+grep -q '^unsafe_code[[:space:]]*=[[:space:]]*"deny"' Cargo.toml \
+  || err 'Cargo.toml: [workspace.lints.rust] must set unsafe_code = "deny"'
+for f in crates/*/Cargo.toml apps/*/Cargo.toml; do
+  awk '/^\[lints\]/ { l = 1; next } /^\[/ { l = 0 } l && /^workspace[[:space:]]*=[[:space:]]*true/ { ok = 1 } END { exit !ok }' "$f" \
+    || err "$f: needs '[lints]' with 'workspace = true' (the unsafe_code lint of the workspace)"
+done
+for f in crates/core/src/lib.rs crates/ui/src/lib.rs crates/backend-sim/src/lib.rs apps/desktop/src/main.rs; do
+  grep -q '^#!\[forbid(unsafe_code)\]' "$f" || err "$f: needs #![forbid(unsafe_code)] (this crate has no unsafe code)"
+done
+# real `unsafe` (blocks, fns, impls, extern blocks, attributes) – comment lines do not count
+mapfile -t unsafe_found < <(grep -rnE --include='*.rs' 'unsafe[[:space:]]+(\{|fn[[:space:]]|impl[[:space:]<]|extern[[:space:]]|trait[[:space:]])|#\[unsafe\(' crates apps \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' | cut -d: -f1 | sort -u)
+for f in "${unsafe_found[@]}"; do
+  printf '%s\n' "${unsafe_allowed[@]}" | grep -qxF "$f" \
+    || err "$f: contains unsafe code but is not in unsafe_allowed in scripts/sanity.sh (add it there, with allow(unsafe_code) and the reason, if it is intended)"
+done
+for f in "${unsafe_allowed[@]}"; do
+  printf '%s\n' "${unsafe_found[@]}" | grep -qxF "$f" \
+    || err "$f: listed in unsafe_allowed, but has no unsafe code any more (remove it from the list and its allow(unsafe_code))"
+  grep -q 'allow(unsafe_code)' "$f" || err "$f: unsafe code needs allow(unsafe_code) with a one-line reason"
+done
 
 # shell scripts, git hook and packaging text files: LF line endings (CRLF breaks the shebang on Linux, and PKGBUILD/tsv parsing)
 for f in scripts/*.sh .githooks/pre-push packaging/arch/PKGBUILD packaging/runtime-libs.tsv packaging/linux/*.desktop packaging/debian/copyright; do

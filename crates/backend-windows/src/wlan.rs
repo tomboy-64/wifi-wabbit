@@ -4,6 +4,8 @@
 //! `WlanScan` is **never** called: an active scan would disturb the roaming behaviour that is
 //! being observed. The BSS list is whatever Windows has collected on its own.
 
+#![allow(unsafe_code)] // Native Wifi calls: handles and lists allocated by the OS
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};

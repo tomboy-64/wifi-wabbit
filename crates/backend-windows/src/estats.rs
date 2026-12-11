@@ -5,6 +5,8 @@
 //! statistics otherwise. Collection is switched on per connection the first time it is seen, so a
 //! connection shows its first values one sample later.
 
+#![allow(unsafe_code)] // TCP extended-statistics calls with raw buffers
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

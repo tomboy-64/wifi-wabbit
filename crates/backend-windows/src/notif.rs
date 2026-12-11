@@ -11,6 +11,8 @@
 //! Windows reports **which** AP a roam ended on only indirectly, so the decoder asks the caller
 //! (`current`) for the connected BSSID when a connection completes or a roam ends.
 
+#![allow(unsafe_code)] // copies plain-data WLAN structs from and to byte buffers
+
 use std::mem::size_of;
 
 use windows_sys::Win32::NetworkManagement::WiFi::{

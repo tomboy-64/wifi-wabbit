@@ -1,6 +1,8 @@
 //! `getaddrinfo` results → socket addresses (for the network-bound resolver on Android;
 //! compiled on every Unix host so it is tested here).
 
+#![allow(unsafe_code)] // walks the addrinfo list getaddrinfo returned
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Walks a `struct addrinfo` list (stream sockets) and returns the addresses it names.

@@ -1,5 +1,7 @@
 //! `wifi-wabbit-core` – platform-neutral core (no UI, no OS dependencies).
 
+#![forbid(unsafe_code)]
+
 pub mod correlator;
 pub mod dns_probe;
 pub mod events;

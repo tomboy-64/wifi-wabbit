@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Wi-Fi/roaming diagnostics (Android, NativeActivity)"
 
+[lints]
+workspace = true
+
 [lib]
 name = "wifi_wabbit_android"
 crate-type = ["cdylib"]

@@ -1,6 +1,8 @@
 //! A plain error box. The release `.exe` is a GUI program without a console: whatever it would
 //! have printed (a window that could not be created, a panic) would otherwise vanish.
 
+#![allow(unsafe_code)] // MessageBoxW call
+
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
 };

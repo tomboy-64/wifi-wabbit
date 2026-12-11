@@ -1,6 +1,8 @@
 //! IP Helper (`iphlpapi.dll`) and WinHTTP calls. Thin wrappers; interpretation is in
 //! `netinfo`, `proxy` and `tcpstats`.
 
+#![allow(unsafe_code)] // IP Helper and WinHTTP calls with buffers the OS fills
+
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::ptr::null_mut;

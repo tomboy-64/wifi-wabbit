@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Windows backend: Native Wifi (wlanapi), IP Helper, WinHTTP"
 
+[lints]
+workspace = true
+
 [dependencies]
 wifi-wabbit-core.workspace = true
 # Only declarations of the Win32 functions and structures. They compile on every host, so the

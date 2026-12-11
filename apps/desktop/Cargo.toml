@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Wi-Fi/roaming diagnostics (desktop: Windows, Linux)"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "wifi-wabbit"
 path = "src/main.rs"

@@ -1,5 +1,7 @@
 //! Calls into `ConnectivityManager`: the Wi-Fi `Network` and its `LinkProperties`.
 
+#![allow(unsafe_code)] // JNI: re-wrapping a local reference
+
 use jni::JNIEnv;
 use jni::objects::{JObject, JObjectArray, JValue};
 

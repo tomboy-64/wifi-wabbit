@@ -3,6 +3,8 @@
 //! Every Java call can throw. A pending exception that is not cleared makes the *next* JNI call
 //! abort the process, so each helper turns an exception into a [`JErr`] and clears it.
 
+#![allow(unsafe_code)] // JNI: raw object handles from the NDK context
+
 use std::ffi::c_void;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};

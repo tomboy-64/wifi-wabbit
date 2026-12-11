@@ -7,6 +7,8 @@ use eframe::egui;
 use wifi_wabbit_ui::WabbitApp;
 use winit::platform::android::activity::AndroidApp;
 
+// `#[unsafe(no_mangle)]` is what makes this the entry point of the NativeActivity.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     // The backend reaches WifiManager, ConnectivityManager and TrafficStats through JNI. The

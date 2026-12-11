@@ -8,6 +8,8 @@
 //!   no RTT/DNS, no reason codes; k/v/r from ScanResult IEs
 //!   (API 30+), empty for some APs → "not measurable".
 
+#![forbid(unsafe_code)]
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
