@@ -240,26 +240,39 @@ impl CsvSink {
 
 // ───────────── Schemas ─────────────
 
+/// One row when a recording starts, about the program that writes it: `version` = `VERSION_ID`
+/// (`0.8.15+a1b2c3d`), `source` = the backend's label (says "Simulation" for simulated data), the
+/// adapter, the sampling interval and the settings of the active checks at that moment. It
+/// has no link: only `ts_ms` and `session` lead.
+pub const H_SESSIONS: &str =
+    "ts_ms,session,version,source,adapter,adapter_id,poll_ms,http_url,dns_domain";
 /// The link a row belongs to, right after `ts_ms`: `session` = program start, `assoc` = the
 /// association counter of the program (see `monitor::AssocTracker`), `ssid`, `bssid`. Empty
 /// `assoc`/`ssid`/`bssid` = not associated.
-pub const H_CONNECTION: &str = "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,\
-standard,rx_mbps,tx_mbps,link_width_mhz,ap_width_mhz";
-pub const H_LINK_STATS: &str = "ts_ms,session,assoc,ssid,bssid,rx_bytes,tx_bytes,rx_errors,tx_errors,\
-rx_dropped,tx_dropped,retries,beacon_loss";
+///
+/// `link`: one row per tick, also while disconnected (then `rssi_dbm` up to `ipv4` are empty and
+/// the counters go on): the radio link (`rssi_dbm` … `link_width_mhz`), the address (`ipv4`), the
+/// interface and station counters (`rx_bytes` … `beacon_loss`) and the TCP values
+/// (`tcp_rtt_ms` …).
+pub const H_LINK: &str = "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,\
+rx_mbps,tx_mbps,link_width_mhz,ipv4,rx_bytes,tx_bytes,rx_errors,tx_errors,rx_dropped,tx_dropped,\
+retries,beacon_loss,tcp_rtt_ms,tcp_retrans_pct,tcp_connections";
 /// `assoc` = the association the roam created; `run`, `probe_id`: the check(s) started because of
-/// this roam (empty = none ticked).
+/// this roam (empty = none ticked). `duration_baseline_ms` and `rssi_baseline_dbm` = the medians
+/// of the last five minutes the correlator compared with; `anomaly` = what it flagged
+/// (`roam_duration_ms`, `rssi_dbm`, joined by `+`; empty = nothing).
 pub const H_ROAMING: &str = "ts_ms,session,assoc,ssid,from_bssid,to_bssid,reason_domain,reason_value,\
-duration_ms,retries_before,rx_errors_before,beacon_loss_before,rssi_before,inferred_ft,run,probe_id,\
-finding";
+duration_ms,duration_baseline_ms,retries_before,rx_errors_before,beacon_loss_before,rssi_before,\
+rssi_baseline_dbm,inferred_ft,anomaly,run,probe_id,finding";
 /// One row per association, written about two seconds after it started: `ts_ms` = its start,
 /// `how` = `connect`, `roam` or `reassoc`, `from_bssid` = the AP a roam left; `ap_*` = what the
 /// AP's beacon said (offered key suites joined by `+`, PMF policy, k/v/r, channel width), the
 /// others = what the association negotiated, empty where the platform does not say.
 pub const H_ASSOCIATIONS: &str = "ts_ms,session,assoc,ssid,bssid,how,from_bssid,ap_akm,ap_pmf,akm,cipher,\
 pmf,ft,mdid,ap_k,ap_v,ap_r,ap_width_mhz";
-pub const H_EVENTS: &str = "ts_ms,session,assoc,ssid,bssid,kind,detail";
-pub const H_ANOMALIES: &str = "ts_ms,session,assoc,ssid,bssid,metric,value,baseline,text";
+/// `reason_domain` / `reason_value`: the reason the platform gave, for the events that have one
+/// (`disconnect`, `roam`); as in `roaming`.
+pub const H_EVENTS: &str = "ts_ms,session,assoc,ssid,bssid,kind,reason_domain,reason_value,detail";
 /// One row per HTTP attempt (`tick`: 1 for a single check, 1, 2, … in the series after a connect
 /// or roam). `ts_ms` = start of the attempt, the row is written when it ends.
 /// `duration_ms` = start until result, whatever the result; `status` = HTTP status (empty without
@@ -288,11 +301,9 @@ mod tests {
     #[test]
     fn every_table_starts_with_the_time_and_the_link_it_belongs_to() {
         for (name, h) in [
-            ("connection", H_CONNECTION),
-            ("link_stats", H_LINK_STATS),
+            ("link", H_LINK),
             ("associations", H_ASSOCIATIONS),
             ("events", H_EVENTS),
-            ("anomalies", H_ANOMALIES),
             ("active_probes", H_ACTIVE_PROBES),
             ("active_dns", H_ACTIVE_DNS),
         ] {
@@ -300,6 +311,8 @@ mod tests {
         }
         // a roam has two APs instead of one
         assert!(H_ROAMING.starts_with("ts_ms,session,assoc,ssid,from_bssid,to_bssid,"));
+        // the table about the program has no link at all
+        assert!(H_SESSIONS.starts_with("ts_ms,session,version,"));
     }
 
     #[test]
@@ -374,15 +387,15 @@ mod tests {
         let dir = tmp("names");
         let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
         s.append("events", H_EVENTS, &["1".into()]).unwrap();
-        s.append("link_stats", H_LINK_STATS, &["1".into()]).unwrap();
+        s.append("link", H_LINK, &["1".into()]).unwrap();
         let mut names: Vec<String> = s
             .current_files()
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        // 20261210_115204_002_link_stats.csv
-        for (n, table) in names.iter().zip(["events", "link_stats"]) {
+        // 20261210_115204_002_link.csv
+        for (n, table) in names.iter().zip(["events", "link"]) {
             let parts: Vec<&str> = n.splitn(4, '_').collect();
             assert_eq!(parts.len(), 4, "{n}");
             assert!(
@@ -400,7 +413,7 @@ mod tests {
             assert_eq!(parts[3], format!("{table}.csv"), "{n}");
         }
         // within one recording the number keeps the order of creation
-        assert!(names[0].ends_with("_001_events.csv") && names[1].ends_with("_002_link_stats.csv"));
+        assert!(names[0].ends_with("_001_events.csv") && names[1].ends_with("_002_link.csv"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -446,12 +459,14 @@ mod tests {
             fs::write(dir.join(format!("old_{i}.csv")), vec![b'x'; 100]).unwrap();
             std::thread::sleep(Duration::from_millis(15));
         }
-        // 400 B of foreign files, cap 250 B; the sink rotates at 60 B
+        // 400 B of foreign files, cap 250 B; the sink rotates at 60 B. A short header: the
+        // numbers below are about the sizes of the files, not about a table
+        const H: &str = "a,b,c";
         let mut s = CsvSink::new(&dir, 60)
             .unwrap()
             .with_limits(Duration::from_secs(3600), 250);
         assert_eq!(s.take_removed(), 0, "nothing happens before the first file");
-        s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()])
+        s.append("events", H, &["1".into(), "a".into(), "b".into()])
             .unwrap();
         assert_eq!(
             s.take_removed(),
@@ -463,7 +478,7 @@ mod tests {
         for i in 0..20 {
             s.append(
                 "events",
-                H_EVENTS,
+                H,
                 &[i.to_string(), "aaaaaaaaaa".into(), "b".into()],
             )
             .unwrap();

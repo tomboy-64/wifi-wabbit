@@ -18,6 +18,11 @@ pub struct RoamingEvent {
     pub rx_errors_before: Option<u64>,
     pub beacon_loss_before: Option<u64>,
     pub rssi_before: Option<i16>,
+    /// What the roam was compared with: the median roam duration and the median RSSI of the
+    /// last five minutes (`None` = no history yet). The anomalies are the cases where the roam
+    /// is far from them.
+    pub duration_baseline_ms: Option<f64>,
+    pub rssi_baseline_dbm: Option<f64>,
     /// **Inference**, not a measurement: roam < 100 ms ⇒ probably Fast Transition,
     /// ≥ 200 ms ⇒ probably a full handshake, undecided in between.
     pub inferred_ft: Option<bool>,
@@ -192,9 +197,10 @@ impl Correlator {
 
         // Anomalies (B4) – check before recording the current duration.
         let mut anomalies = Vec::new();
+        let hist: Vec<f64> = self.roam_durations.iter().map(|(_, d)| *d as f64).collect();
+        let duration_baseline_ms = median(hist);
         if let Some(ms) = duration_ms {
-            let hist: Vec<f64> = self.roam_durations.iter().map(|(_, d)| *d as f64).collect();
-            if let Some(med) = median(hist) {
+            if let Some(med) = duration_baseline_ms {
                 let limit =
                     (med * self.cfg.roam_duration_factor).max(self.cfg.roam_duration_min_ms);
                 if ms as f64 > limit {
@@ -209,7 +215,8 @@ impl Correlator {
             }
             self.roam_durations.push_back((ts, ms));
         }
-        if let (Some(r), Some(base)) = (rssi_before, self.rssi_baseline())
+        let rssi_baseline_dbm = self.rssi_baseline();
+        if let (Some(r), Some(base)) = (rssi_before, rssi_baseline_dbm)
             && base - r as f64 >= self.cfg.rssi_drop_db
         {
             anomalies.push(Anomaly {
@@ -232,6 +239,8 @@ impl Correlator {
                 rx_errors_before: rx_err,
                 beacon_loss_before: beacon,
                 rssi_before,
+                duration_baseline_ms,
+                rssi_baseline_dbm,
                 inferred_ft,
                 ft: None,
                 probe_id: None,
@@ -401,9 +410,37 @@ mod tests {
             let (_, an) = c.on_roam(i * 1000, A, B, None, Some(80));
             assert!(an.is_empty());
         }
-        let (_, an) = c.on_roam(10_000, A, B, None, Some(1800));
+        let (ev, an) = c.on_roam(10_000, A, B, None, Some(1800));
         assert_eq!(an.len(), 1);
         assert_eq!(an[0].metric, "roam_duration_ms");
+        // what it was compared with is part of the roam, anomaly or not
+        assert_eq!(ev.duration_baseline_ms, Some(80.0));
+        assert_eq!(an[0].baseline, 80.0);
+        // the next roam is compared with the history that now contains the slow one
+        let (ev, an) = c.on_roam(11_000, A, B, None, Some(80));
+        assert!(an.is_empty());
+        assert_eq!(ev.duration_baseline_ms, Some(80.0));
+    }
+
+    #[test]
+    fn the_baselines_are_there_without_an_anomaly_and_empty_without_history() {
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        // the first roam has nothing to be compared with
+        let (ev, _) = c.on_roam(1_000, A, B, None, Some(90));
+        assert_eq!(
+            (ev.duration_baseline_ms, ev.rssi_baseline_dbm),
+            (None, None)
+        );
+        for i in 0..4 {
+            c.on_sample(2_000 + i * 500, Some(-60), LinkStats::default());
+        }
+        let (ev, an) = c.on_roam(5_000, A, B, None, Some(95));
+        assert!(an.is_empty());
+        assert_eq!(ev.duration_baseline_ms, Some(90.0));
+        assert_eq!(ev.rssi_baseline_dbm, Some(-60.0));
+        // a roam without a duration still has the RSSI baseline
+        let (ev, _) = c.on_roam(6_000, A, B, None, None);
+        assert_eq!(ev.rssi_baseline_dbm, Some(-60.0));
     }
 
     #[test]

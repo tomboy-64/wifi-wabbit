@@ -390,6 +390,7 @@ impl Monitor {
             assoc: AssocTracker::default(),
             assoc_row: None,
             facts_stash: None,
+            sessions_due: false,
             probe_seq: Arc::new(AtomicU64::new(1)),
             correlator: Correlator::new(CorrelatorConfig::default()),
             rx: None,
@@ -507,6 +508,27 @@ struct LinkCtx {
 }
 
 /// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (ARCHITECTURE.md G1, `docs/CSV.md`).
+/// The `anomaly` cell of `roaming`: what the correlator flagged, joined by `+`; empty = nothing.
+fn anomaly_cell(a: &[Anomaly]) -> String {
+    a.iter().map(|a| a.metric).collect::<Vec<_>>().join("+")
+}
+
+/// A median that is compared with whole numbers (ms, dBm): rounded.
+fn baseline_cell(v: Option<f64>) -> String {
+    opt(v.map(|v| v.round() as i64))
+}
+
+/// `reason_domain` and `reason_value` of `roaming` and `events` (empty without a reason).
+fn reason_cells(r: Option<ReasonCode>) -> [String; 2] {
+    [
+        r.map(|r| format!("{:?}", r.domain)).unwrap_or_default(),
+        opt(r.map(|r| r.value)),
+    ]
+}
+
+/// The cells of a `link` row between the link columns and the counters: `rssi_dbm` … `ipv4`.
+const LINK_CELLS: usize = 9;
+
 fn lead(ts: TimestampMs, session: TimestampMs, c: &LinkCtx) -> Vec<String> {
     vec![
         ts_cell(ts),
@@ -864,6 +886,8 @@ struct Worker {
     assoc_row: Option<AssocRow>,
     /// What an `Association` event said, until the association it belongs to has a row.
     facts_stash: Option<(TimestampMs, Bssid, AssocFacts)>,
+    /// A recording has started and its `sessions` row is not written yet.
+    sessions_due: bool,
     probe_seq: Arc<AtomicU64>,
     correlator: Correlator,
     rx: Option<Receiver<DiagEvent>>,
@@ -959,6 +983,7 @@ impl Worker {
                     if let Some(r) = &mut self.assoc_row {
                         r.written = false;
                     }
+                    self.sessions_due = true;
                     let mut st = lock(&self.state);
                     st.csv_error = None;
                     st.recording_span = Some(RecordingSpan {
@@ -1156,6 +1181,16 @@ impl Worker {
                 ..Default::default()
             });
 
+        let tcp_cells = [
+            perf.tcp_rtt_ms
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_default(),
+            perf.tcp_retrans_pct
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_default(),
+            opt(perf.tcp_active),
+        ];
+
         {
             let mut st = lock(&self.state);
             st.connection = conn.clone();
@@ -1278,26 +1313,29 @@ impl Worker {
         self.write_assoc_row();
         self.publish_assoc();
         if cfg.recording {
+            self.write_sessions_row(iface, cfg);
             let link = self.assoc.current();
-            if let Some(c) = &conn {
-                let mut f = lead(now, self.session, &link);
-                // the sample itself, not the association's first reading of SSID/BSSID
-                f[3] = c.ssid.clone();
-                f[4] = c.bssid.to_string();
-                f.extend([
-                    c.rssi_dbm.to_string(),
-                    c.signal_pct.to_string(),
-                    c.channel.to_string(),
-                    c.freq_mhz.to_string(),
-                    c.standard.label().into(),
-                    opt(c.rx_mbps),
-                    opt(c.tx_mbps),
-                    opt(c.link_width_mhz),
-                    opt(self.ap_width_of(c.bssid)),
-                ]);
-                self.rec("connection", H_CONNECTION, f);
-            }
             let mut f = lead(now, self.session, &link);
+            match &conn {
+                Some(c) => {
+                    // the sample itself, not the association's first reading of SSID/BSSID
+                    f[3] = c.ssid.clone();
+                    f[4] = c.bssid.to_string();
+                    f.extend([
+                        c.rssi_dbm.to_string(),
+                        c.signal_pct.to_string(),
+                        c.channel.to_string(),
+                        c.freq_mhz.to_string(),
+                        c.standard.label().into(),
+                        opt(c.rx_mbps),
+                        opt(c.tx_mbps),
+                        opt(c.link_width_mhz),
+                        opt(c.ipv4),
+                    ]);
+                }
+                // not connected: the radio link and the address are empty, the counters go on
+                None => f.extend(std::iter::repeat_n(String::new(), LINK_CELLS)),
+            }
             f.extend([
                 opt(stats.rx_bytes),
                 opt(stats.tx_bytes),
@@ -1308,8 +1346,38 @@ impl Worker {
                 opt(stats.retries),
                 opt(stats.beacon_loss),
             ]);
-            self.rec("link_stats", H_LINK_STATS, f);
+            f.extend(tcp_cells);
+            self.rec("link", H_LINK, f);
         }
+    }
+
+    /// The `sessions` row of a recording that has just started: which program wrote the files and
+    /// with which settings.
+    fn write_sessions_row(&mut self, iface: &str, cfg: &Settings) {
+        if !std::mem::take(&mut self.sessions_due) {
+            return;
+        }
+        let adapter = lock(&self.state)
+            .adapters
+            .iter()
+            .find(|a| a.id == iface)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        self.rec(
+            "sessions",
+            H_SESSIONS,
+            vec![
+                ts_cell(now_ms()),
+                self.session.to_string(),
+                crate::VERSION_ID.into(),
+                self.src.label.clone(),
+                adapter,
+                iface.into(),
+                cfg.poll_ms.to_string(),
+                cfg.probe_url.clone(),
+                cfg.dns_domain.clone(),
+            ],
+        );
     }
 
     /// The AP's entry in the last scan: the connected SSID's APs are remembered, the rest is the
@@ -1319,19 +1387,6 @@ impl Worker {
             return Some(o.ap.clone());
         }
         lock(&self.state).aps.iter().find(|a| a.bssid == b).cloned()
-    }
-
-    /// The channel width the AP's beacon announces, as the last scan showed it.
-    fn ap_width_of(&self, b: Bssid) -> Option<u16> {
-        let width = |a: &ApEntry| a.radio.span.map(|s| s.width_mhz);
-        if let Some(o) = self.own_map.get(&b.0) {
-            return width(&o.ap);
-        }
-        lock(&self.state)
-            .aps
-            .iter()
-            .find(|a| a.bssid == b)
-            .and_then(width)
     }
 
     /// Starts the rows of the associations the tracker numbered since the last call (`ev_ts`: the
@@ -1518,7 +1573,12 @@ impl Worker {
         // a roam or connect event may have started an association: its row starts here
         self.open_assoc_rows(iface, ev.ts(), Some(ev.ts()));
         let mut f = lead(ev.ts(), self.session, &link);
-        f.extend([ev.kind().into(), text]);
+        f.push(ev.kind().into());
+        f.extend(reason_cells(match &ev {
+            DiagEvent::Roam { reason, .. } | DiagEvent::Disconnect { reason, .. } => *reason,
+            _ => None,
+        }));
+        f.push(text);
         self.rec("events", H_EVENTS, f);
 
         match ev {
@@ -1560,31 +1620,27 @@ impl Worker {
                         link.ssid.clone(),
                         roam.from.to_string(),
                         roam.to.to_string(),
-                        roam.reason
-                            .map(|r| format!("{:?}", r.domain))
-                            .unwrap_or_default(),
-                        opt(roam.reason.map(|r| r.value)),
+                    ]
+                    .into_iter()
+                    .chain(reason_cells(roam.reason))
+                    .chain([
                         opt(roam.duration_ms),
+                        baseline_cell(roam.duration_baseline_ms),
                         opt(roam.retries_before),
                         opt(roam.rx_errors_before),
                         opt(roam.beacon_loss_before),
                         opt(roam.rssi_before),
+                        baseline_cell(roam.rssi_baseline_dbm),
                         opt(roam.inferred_ft),
+                        anomaly_cell(&anomalies),
                         opt(run),
                         opt(roam.probe_id),
                         roam.finding.clone(),
-                    ],
+                    ])
+                    .collect(),
                 );
                 for a in &anomalies {
                     self.log(LogLevel::Warn, format!("Anomalie: {}", a.text));
-                    let mut f = lead(a.ts, self.session, &link);
-                    f.extend([
-                        a.metric.into(),
-                        a.value.to_string(),
-                        a.baseline.to_string(),
-                        a.text.clone(),
-                    ]);
-                    self.rec("anomalies", H_ANOMALIES, f);
                 }
 
                 let mut st = lock(&self.state);
@@ -2534,6 +2590,39 @@ mod tests {
         assert_eq!(
             (get(&c, "ft").as_str(), get(&c, "pmf").as_str()),
             ("false", "false")
+        );
+    }
+
+    #[test]
+    fn the_cells_of_a_reason_a_baseline_and_the_flags_of_a_roam() {
+        let r = |domain, value| Some(ReasonCode { domain, value });
+        assert_eq!(
+            reason_cells(r(ReasonDomain::Ieee80211, 15)),
+            ["Ieee80211", "15"]
+        );
+        assert_eq!(
+            reason_cells(r(ReasonDomain::WindowsWlan, 0)),
+            ["WindowsWlan", "0"],
+            "a reason code of 0 is a value, not a blank"
+        );
+        assert_eq!(reason_cells(None), ["", ""]);
+        // medians of whole numbers can end in .5: rounded
+        assert_eq!(baseline_cell(Some(80.0)), "80");
+        assert_eq!(baseline_cell(Some(-59.5)), "-60");
+        assert_eq!(baseline_cell(Some(84.4)), "84");
+        assert_eq!(baseline_cell(None), "");
+        let an = |metric| Anomaly {
+            ts: 0,
+            metric,
+            value: 0.0,
+            baseline: 0.0,
+            text: String::new(),
+        };
+        assert_eq!(anomaly_cell(&[]), "");
+        assert_eq!(anomaly_cell(&[an("rssi_dbm")]), "rssi_dbm");
+        assert_eq!(
+            anomaly_cell(&[an("roam_duration_ms"), an("rssi_dbm")]),
+            "roam_duration_ms+rssi_dbm"
         );
     }
 }

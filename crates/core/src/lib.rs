@@ -15,3 +15,8 @@ pub mod text;
 pub mod traits;
 
 pub use models::*;
+
+/// The version of this build with the short commit it was built from (`0.8.15+a1b2c3d`), or the
+/// bare version where the commit is not known (`build.rs`). It is the `version` of the CSV
+/// `sessions` table.
+pub const VERSION_ID: &str = env!("WABBIT_VERSION_ID");

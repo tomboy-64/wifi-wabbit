@@ -2,7 +2,7 @@
 
 Version 0.8.15
 
-wifi-wabbit records eight tables while **Recording** is on. Each table has its own files; nothing is
+wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell
 is empty, and how the tables are joined.
 
@@ -14,24 +14,28 @@ sufficient on its own. Read this section first, then look up columns in sections
 **What the program is.** wifi-wabbit watches the Wi-Fi link of one adapter (Linux, Windows or
 Android), notes disconnects and roams, and – separately and only when it is switched on – runs an
 *active* online check (HTTP and DNS) to see whether the network works after a change. The *passive*
-tables (`connection`, `link_stats`, `associations`, `roaming`, `events`, `anomalies`) only read what the system
-already knows; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
+tables (`link`, `associations`, `roaming`, `events`) only read what the system
+already knows, and `sessions` says which program wrote them; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
 generated traffic.
 
 **Ground rules**
 
 * A recording is the set of files that were created between **Record** and **Stop**. Their names
-  begin with the local time (`20261210_115204_001_connection.csv`); `001`… counts the files of that
+  begin with the local time (`20261210_115204_001_link.csv`); `001`… counts the files of that
   recording. Several recordings in one folder are separate – do not mix them.
-* **A table without a file had no rows.** No `roaming` file means no roam was seen, no `anomalies`
-  file means nothing was flagged, no `active_*` file means no check ended in the recording.
+* **A table without a file had no rows.** No `roaming` file means no roam was seen (and an empty
+  `anomaly` column in it means nothing was flagged), no `active_*` file means no check ended in the recording.
+* **Read `sessions` first.** It has one row per recording start: the program `version` (with the short
+  commit it was built from, `0.8.15+a1b2c3d`), the `source` (the platform backend – or *Simulation*,
+  which is made-up data) and the settings. Several columns mean something different, or exist only,
+  per platform (`signal_pct`, `retries`, `link_width_mhz`, `duration_ms`, `akm` …); `source` tells which.
 * `ts_ms` is **UTC** (milliseconds since 1970). File names and the log are **local time**. Ask the
   person for their time zone and convert before relating the data to what they say they did.
 * **Empty cell = not measurable**, never `0`. A platform that cannot give a value leaves the column
   empty throughout (Windows has no `retries`, Android has no error counters).
 * `session` is the program start; `assoc` counts the associations of a session. Rows of different
   `session` are never comparable by `assoc`, `run`, `probe_id` or `check_id`.
-* Counters in `link_stats` are **cumulative**. Difference them within one `(session, assoc)`; on
+* Counters in `link` are **cumulative**. Difference them within one `(session, assoc)`; on
   Linux `retries` and `beacon_loss` restart at 0 with every association.
 * `rx_mbps` / `tx_mbps` are the negotiated link rate, **not** throughput. `rssi_dbm` is the last
   value the driver reported and can be stale in the moments a link is breaking up.
@@ -39,19 +43,21 @@ generated traffic.
 **A way through a recording**
 
 1. Count the sessions and, per session, list the associations: the first and last `ts_ms`, `ssid`,
-   `bssid`, `channel` / `freq_mhz` (from `connection`), and the duration. An `assoc` that is empty
+   `bssid`, `channel` / `freq_mhz` (from `link`), and the duration. An `assoc` that is empty
    means *not associated*. `associations` has one row per association, with how it started
    (`connect`, `roam`, `reassoc`) and what the AP offers and the association negotiated.
-2. Take every `disconnect` and `roam` in `events` and every row of `roaming`. A `roam` that follows
+2. Take every `disconnect` and `roam` in `events` (with the `reason_domain` / `reason_value` the
+   platform gave) and every row of `roaming`. A `roam` that follows
    a `disconnect` within a few seconds is a **reconnect** (often to the sibling radio of the same
    access point), not a handover; its `duration_ms` and `inferred_ft` are empty then.
    Whether a roam was a Fast Transition is `associations.ft` of the association the roam created
    (**proven**, where the platform shows the exchange); `roaming.inferred_ft` is only a guess from
    the duration, and empty on Linux, which gives no duration.
-3. For each of them look at `link_stats` in the 10–20 s before: did `rx_bytes` stop growing, did
-   `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move
-   (from `connection`) – the columns `retries_before`, `beacon_loss_before`, `rssi_before` and the
-   `finding` in `roaming` are the program's own summary of the same.
+3. For each of them look at `link` in the 10–20 s before: did `rx_bytes` stop growing, did
+   `retries` jump, how many `beacon_loss` events are there in `events`, how did `rssi_dbm` move,
+   did `tcp_rtt_ms` / `tcp_retrans_pct` rise – and did `ipv4` change afterwards (another network
+   or VLAN behind the new access point). The columns `retries_before`, `beacon_loss_before`,
+   `rssi_before` and the `finding` in `roaming` are the program's own summary of the same.
 4. Look at the checks that follow in the same `run` (`roaming.run`, or by time): how long did the
    network need until `active_probes` said `ok` and until every `server` in `active_dns` answered
    (see "Time until the network was ready" below), and what did the tries before that say.
@@ -63,7 +69,8 @@ driver; other drivers may differ):
 * `rx_bytes` stops growing, `retries` rises quickly;
 * a series of `beacon_loss` events about 100 ms apart (the `beacon_loss` *counter* may stay at 0 –
   some drivers never move it);
-* an `events` row `disconnect` with a reason such as `802.11 #4 (inactivity)`, which usually means
+* an `events` row `disconnect` with a reason such as `802.11 #4 (inactivity)` (`reason_domain`
+  `Ieee80211`, `reason_value` 4), which usually means
   the station gave up on an access point that had gone silent;
 * one to two seconds later a `roam` / `connect` with a **new** `assoc`, possibly to another BSSID of
   the same SSID (here: 5 GHz ↔ 2.4 GHz of the same device);
@@ -90,7 +97,7 @@ driver; other drivers may differ):
   2 s DNS) and asks the cached name as well; the series after a connect asks only the uncached name
   with 1 s limits. Do not compare their times one to one.
 * Quote the `ts_ms` (and the local time) of the rows a statement rests on, and count and sum with
-  code, not by eye – the sample tables have two rows per second.
+  code, not by eye – `link` has two rows per second.
 
 **Time until the network was ready.** For one `run`, the HTTP check is ready at its first `ok` row;
 the time since the run started is `ts_ms + duration_ms` of that row minus the `ts_ms` of its
@@ -125,14 +132,14 @@ A run without an `ok` row never got the expected answer (the series ended after 
 | | |
 |---|---|
 | **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android the app's private folder. The log at the bottom says where the files go when recording starts and, when it stops, where they are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
-| **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_connection.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
+| **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_link.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
 | **Encoding** | UTF-8, **no BOM**, lines end with LF |
 | **Header** | the first line of **every** file; always read columns by **name**, never by position |
 | **Quoting** | RFC 4180: a field containing `,` `"` CR or LF is put in double quotes, a `"` inside is doubled |
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
 | **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together exceed 2 GiB; files that are open are never deleted. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
-| **Size** | about 35–40 MB per day at the default 500 ms (the two sample tables make up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 55–60 days of uninterrupted recording |
+| **Size** | about 30 MB per day at the default 500 ms (`link` makes up almost all of it; 0.8.14 and earlier wrote 35–40 MB in the two tables it replaces). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 65–70 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
 **Empty cell = not measurable** (the platform does not provide the value, or there was none). It never
@@ -141,8 +148,12 @@ stands for `0`. A `0` is a measured zero.
 **Files of different versions.** The log folder can hold files of several versions side by side, and
 a column list changes between versions (section 7). Files written by an older version simply lack the
 newer columns; reading by column name – e.g. `pandas.concat` over the files – leaves them empty.
+**0.8.15 replaced three tables** (`connection` and `link_stats` by `link`, `anomalies` by columns of
+`roaming`, section 7): a folder with older recordings has files of those tables next to the new
+ones. Join `connection` and `link_stats` of an old recording on `session` and `ts_ms` to get what
+`link` has in one row.
 Files named `<table>_<time>_<seq>.csv` (table first) come from builds before the current naming; a
-pattern like `*_connection.csv` does not match them.
+pattern like `*_link.csv` does not match them.
 
 ## 2 · Conventions
 
@@ -156,8 +167,9 @@ pattern like `*_connection.csv` does not match them.
 
 ### The first columns of every table
 
-Every table starts with the time and the link the row belongs to – the same five columns, in the
-same order (`roaming` has `from_bssid` and `to_bssid` instead of `bssid`):
+Every table except `sessions` starts with the time and the link the row belongs to – the same five
+columns, in the same order (`roaming` has `from_bssid` and `to_bssid` instead of `bssid`;
+`sessions` is about the program, not a link, and has only `ts_ms` and `session`):
 
 | column | type | meaning |
 |---|---|---|
@@ -171,10 +183,11 @@ What "the link the row belongs to" means per table:
 
 | table | link of the row |
 |---|---|
-| `connection`, `link_stats` | the link of the sample. While disconnected `link_stats` rows have empty `assoc`, `ssid`, `bssid` (`connection` has no rows then) |
+| `link` | the link of the sample. While disconnected the rows have empty `assoc`, `ssid`, `bssid` – and empty radio columns, the counters go on |
+| `sessions` | none – the row is about the program and the recording |
 | `associations` | the association the row describes (`ts_ms` is its start) |
 | `roaming` | `assoc` and `ssid`: the association the roam **created**; the access points are `from_bssid` and `to_bssid`. If the samples do not show the new AP yet, `ssid` is the one of the AP the roam left (a roam stays in its network) |
-| `events`, `anomalies` | `roam` and `connect` events and the anomalies of a roam: the association they create; `disconnect`: the one that ended; all other events: the current one, or the one a roam or connect event has just announced, or – if the link is already gone in the samples – the one that ended at most 5 s ago; empty if there is none |
+| `events` | `roam` and `connect` events: the association they create; `disconnect`: the one that ended; all other events: the current one, or the one a roam or connect event has just announced, or – if the link is already gone in the samples – the one that ended at most 5 s ago; empty if there is none |
 | `active_probes`, `active_dns` | the association the check was started on, with the access point the check was started for |
 
 `ssid` is the same in every row of a recording as long as the network does not change; it is there
@@ -183,17 +196,18 @@ on purpose, so that every file can be read on its own.
 ## 3 · How the tables belong together
 
 ```
-connection / link_stats   one row per sample, same ts_ms in both (while connected)
+sessions                  one row per recording start ─ session ─ every other table
+link                      one row per sample (tick), also while disconnected
 associations              one row per association ─ session + assoc ─ every other table
 roaming                   one row per roam ─ session, run, probe_id ─┐
-events, anomalies         by ts_ms, assoc                            │
+events                    by ts_ms, assoc                            │
                                                                      ▼
 active_probes             one row per try ───── session + run ───── active_dns   one row per server and try
 (session, run, probe_id, tick)                                      (session, run, check_id, tick)
 ```
 
 * **`session` + `assoc`** – one association: all rows of all tables that belong to it, e.g. to
-  difference the station counters of `link_stats` per association. `associations` has one row for
+  difference the station counters of `link` per association. `associations` has one row for
   each, so it says what the AP offered and what was negotiated for any row of any table (a roam
   finds the row of the AP it joined with the `assoc` of its own row, and the one of the AP it left
   with `from_bssid` in the same `session`).
@@ -209,8 +223,8 @@ active_probes             one row per try ───── session + run ──�
 * **`roaming.run`** is the run started by the roam; empty if no check was ticked. `roaming.probe_id`
   is the HTTP check of that run (empty if HTTP was not ticked – the DNS rows are still found by
   `run`).
-* Everything else is joined by time: `ts_ms` of `roaming` / `events` / `anomalies` against the
-  samples of `connection` and `link_stats` (they are 500 ms apart by default).
+* Everything else is joined by time: `ts_ms` of `roaming` / `events` against the samples of `link`
+  (500 ms apart by default).
 
 ```python
 import glob, pandas as pd
@@ -219,7 +233,7 @@ probes, dns, roam = read("active_probes"), read("active_dns"), read("roaming")
 runs  = probes.merge(dns, on=["session", "run", "tick"], suffixes=("_http", "_dns"))  # same second
 after = roam.merge(probes, on=["session", "run"], suffixes=("_roam", "_http")) # roam → its tries
 
-ls = read("link_stats")                                                        # per association:
+ls = read("link")                                                              # per association:
 ls["retries_diff"] = ls.groupby(["session", "assoc"])["retries"].diff()        # NaN on its first row
 ```
 
@@ -228,10 +242,32 @@ ls["retries_diff"] = ls.groupby(["session", "assoc"])["retries"].diff()        #
 Written once per monitor tick (setting `poll_ms`, default 500 ms, 100–5000 ms) and on events. The
 sampling interval is the setting, not a guarantee: a busy system can delay a tick.
 
-### `connection` – the link, one row per tick **while connected**
+### `sessions` – which program wrote the recording
 
-First columns: `ts_ms, session, assoc, ssid, bssid` (section 2); `ssid` and `bssid` are those of the
-sample itself.
+One row when a recording starts (a program start that records several times writes one row each
+time, with the same `session`). It has no link: only `ts_ms` and `session` come first.
+
+| column | type | meaning |
+|---|---|---|
+| `ts_ms` | int | when the recording started |
+| `session` | int | the program start (section 2); the key to every other table |
+| `version` | text | the program version with the **short commit** (seven hex digits) it was built from, e.g. `0.8.15+a1b2c3d`; the bare version (`0.8.15`) where the build did not know a commit, e.g. one made from a source archive |
+| `source` | text | the backend that produced the data: `Linux (nl80211)`, `Windows (Native Wifi)`, `Android (WifiManager)`; **`Simulation …` = made-up data, not a real network** |
+| `adapter` | text | name of the adapter as the OS gives it |
+| `adapter_id` | text | its id: the interface name (Linux), the interface GUID (Windows), `wlan0` (Android) |
+| `poll_ms` | int | the sampling interval setting (100–5000 ms) at the start; the real spacing of the `link` rows is the difference of their `ts_ms` |
+| `http_url`, `dns_domain` | text | the settings of the active checks at the start; every row of the active tables has the one it used |
+
+Use it to know which platform's rules apply to the other tables (the per-platform tables below)
+and which build to blame.
+
+### `link` – the link and its counters, one row per tick (also while disconnected)
+
+First columns: `ts_ms, session, assoc, ssid, bssid` (section 2). While connected, `ssid` and `bssid`
+are those of the sample itself. **While disconnected** `assoc`, `ssid` and `bssid` are empty and so
+are the radio columns (`rssi_dbm` … `ipv4`); the counters and the TCP values go on.
+
+The radio link and the address:
 
 | column | type | meaning |
 |---|---|---|
@@ -241,21 +277,10 @@ sample itself.
 | `freq_mhz` | int | centre frequency of the channel |
 | `standard` | text | `a/b/g`, `Wi-Fi 4` … `Wi-Fi 8` – the PHY generation of the current link |
 | `rx_mbps`, `tx_mbps` | float | negotiated link rate (Mbit/s), **not** throughput; may be fractional; empty if the OS gives none |
-| `link_width_mhz` | int | channel width of the **link** in MHz (5, 10, 20, 40, 80, 160 or 320), as the driver reports it for the rates in use – the wider of the last transmit and receive rate. **Linux only**; empty on Windows and Android, and on Linux while the driver gives no rate. A rate without a width flag is 20 MHz |
-| `ap_width_mhz` | int | the channel width the connected AP's **beacon announces** (20, 40, 80, 160 or 320) as the last scan showed it; empty without beacon IEs or while the AP is not in a scan. The same value as `associations.ap_width_mhz`, but per tick |
+| `link_width_mhz` | int | channel width of the **link** in MHz (5, 10, 20, 40, 80, 160 or 320), as the driver reports it for the rates in use – the wider of the last transmit and receive rate. **Linux only**; empty on Windows and Android, and on Linux while the driver gives no rate. A rate without a width flag is 20 MHz. What the AP announces is `associations.ap_width_mhz`; the link can be narrower (an adapter that supports less, or rate control that falls back at weak signal or on a busy channel), never meant to be wider |
+| `ipv4` | text | the adapter's IPv4 address at that moment; empty = none (yet), or the platform gives none. A change within one `assoc` is a new lease; a change at a roam is another network or VLAN behind the new access point |
 
-`link_width_mhz` is the width the radio actually uses; `ap_width_mhz` is what the AP offers. The
-link can be narrower than the AP – an adapter that supports less, or rate control that falls back
-to a narrower channel at weak signal or on a busy channel – and then `link_width_mhz < ap_width_mhz`.
-It is never meant to be wider. Neither is a measure of throughput.
-
-No row while disconnected (`link_stats` goes on).
-
-### `link_stats` – counters, one row per tick (also while disconnected)
-
-First columns: `ts_ms, session, assoc, ssid, bssid`; empty `assoc`/`ssid`/`bssid` while disconnected.
-
-All counters are **cumulative**, not per interval – take differences **within one association**
+The counters. All are **cumulative**, not per interval – take differences **within one association**
 (`groupby(["session", "assoc"])`). The scope depends on the source:
 
 | column | Linux | Windows | Android |
@@ -271,6 +296,18 @@ Interface counters are not reset by a roam; they restart only when the interface
 `assoc` is the program's own view: its first row can carry the counters of the old or of the new
 association by one tick, because the kernel's counters and the sampled link are read one after the
 other. Ignore the first difference of an association, or treat any fall of `retries` as a reset.
+
+The TCP values – what the adapter's own TCP connections experience; **nothing is sent for them**:
+
+| column | type | meaning |
+|---|---|---|
+| `tcp_rtt_ms` | float, 1 decimal | median of the smoothed round-trip times of the established TCP connections of this adapter that received an ACK in the last 10 s. It includes the path to the **peer** (often on the internet), so it is not a pure Wi-Fi figure: a rise at the same moment as `retries` points at the radio, a rise alone at the network behind it. Linux (no privileges) and Windows (**only when the program runs as administrator**); empty on Android, and while no connection was active |
+| `tcp_retrans_pct` | float, 2 decimals | retransmitted ÷ sent segments of those connections over the last 10 s, in per cent; empty with fewer than 20 segments in the window ("too little traffic") |
+| `tcp_connections` | int | how many connections the two values rest on; `0` = measurable but nothing is active (both values are empty then); empty = not measurable |
+
+The sources refresh the TCP values at most about once a second (900 ms), so two rows 500 ms apart
+can carry the same numbers. A value that is empty because there was no traffic is not a fault: look
+at `tcp_connections`.
 
 ### `associations` – one row per association
 
@@ -313,12 +350,15 @@ First columns: `ts_ms, session, assoc, ssid` (the association the roam created),
 | column | type | meaning |
 |---|---|---|
 | `from_bssid`, `to_bssid` | text | access point left / joined |
-| `reason_domain` | text | number space of `reason_value`: `Ieee80211`, `WindowsWlan` or `AndroidSupplicant` (Rust enum name); empty without reason |
+| `reason_domain` | text | number space of `reason_value`: `Ieee80211` or `WindowsWlan` (Rust enum name; `AndroidSupplicant` exists but is never written); empty without reason. **Linux only:** the reason of the deauthentication or disassociation the kernel reported just before the roam (a roam without one has none). Windows and Android never give a reason for a roam |
 | `reason_value` | int | reason code **in that domain** – values of different domains are not comparable; empty without reason |
-| `duration_ms` | int | duration of the roam as the platform reports it; empty if unknown |
+| `duration_ms` | int | duration of the roam as the platform reports it – **Windows only** (from the roam's start and end notification). Empty on Linux and Android, and for a roam reconstructed from a BSSID change alone |
+| `duration_baseline_ms` | int | the median `duration_ms` of the roams of the last five minutes before this one (rounded); empty without history – the first roam, and always where `duration_ms` is empty |
 | `retries_before`, `rx_errors_before`, `beacon_loss_before` | int | **increase** of the counter within the 10 s before the roam (last minus first sample of the window *that has the counter* – the sample taken after the station was gone often has none; `0` if only one sample has it or the counter fell back); empty if no sample of the window has it (e.g. a roam right after the start) or the platform has no such counter (Windows: `retries`, `beacon_loss`; Android: all three). `beacon_loss_before` is the larger of that increase and the number of beacon-loss **events** in the window, because some drivers send the events but never move the counter |
 | `rssi_before` | int | last RSSI sample before the roam (dBm) |
+| `rssi_baseline_dbm` | int | the median RSSI of the last five minutes (rounded); empty without samples |
 | `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration. The proven answer, where the platform shows the exchange, is `associations.ft` |
+| `anomaly` | text | what the correlator flagged about this roam, joined by `+`; empty = nothing. `roam_duration_ms`: the roam took more than 3 × `duration_baseline_ms` and at least 300 ms; `rssi_dbm`: `rssi_before` was at least 15 dB below `rssi_baseline_dbm`. (0.8.14 and earlier wrote these as rows of the table `anomalies`.) |
 | `run`, `probe_id` | int | the checks the roam started (section 3); empty if no check was ticked |
 | `finding` | text | one sentence the correlator derived from the columns above |
 
@@ -331,18 +371,8 @@ First columns: `ts_ms, session, assoc, ssid, bssid` (section 2 says which link a
 | column | type | meaning |
 |---|---|---|
 | `kind` | text | `connect`, `disconnect`, `roam`, `supplicant_state`, `dhcp`, `dns_failure`, `beacon_loss`, `link_state` |
+| `reason_domain`, `reason_value` | text, int | the reason the platform gave, for `disconnect` and `roam` events – as in `roaming`: `Ieee80211` (Linux: a number from the 802.11 reason code table, e.g. 4 = inactivity, 15 = 4-way handshake timeout) or `WindowsWlan` (Windows: a WLAN reason value – not comparable). Empty for every other kind and where the platform gives none: on a `roam` event only Linux gives one (the one of the deauthentication just before it), on a `disconnect` Linux and Windows (Windows: only a non-zero value), Android never |
 | `detail` | text | the same text as the log line; BSSIDs in it are shortened to their last three bytes (`…11:22:02`) – the full address is in `bssid` |
-
-### `anomalies` – deviations the correlator flagged at a roam
-
-First columns: `ts_ms, session, assoc, ssid, bssid` (the association the roam created), then:
-
-| column | type | meaning |
-|---|---|---|
-| `metric` | text | `roam_duration_ms` (longer than 3× the median of the last 5 minutes, at least 300 ms) or `rssi_dbm` (RSSI before the roam at least 15 dB below the median of the last 5 minutes) |
-| `value` | float | the measured value |
-| `baseline` | float | the median it was compared with |
-| `text` | text | the sentence shown in the log |
 
 ## 5 · Active tables
 
@@ -437,7 +467,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 ## 6 · What the files cannot tell
 
-* **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link_stats`.
+* **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link`.
   On Windows and Android they do not exist. Some Linux drivers never move `beacon_loss`; then only
   retries mark a new association with the same AP, and the beacon losses are in `events`.
 * **`assoc` is what the program saw.** An association that begins and ends between two samples,
@@ -454,12 +484,26 @@ only `timeout` rows; the series ends 10 ticks after the last change.
   possible, and `roaming.inferred_ft` for what the roam duration suggests. Where the family is not
   known (an older Android, a value the program does not know) the cell is empty.
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
-* **`connection.link_width_mhz` is the width of the rates in use, not a setting.** Linux reads it
+* **Roam durations exist on Windows only.** `roaming.duration_ms`, `duration_baseline_ms`,
+  `inferred_ft` and the `roam_duration_ms` flag in `anomaly` are empty on Linux and Android – the
+  platforms give no start and end of a roam. Whether a roam was a Fast Transition is then
+  `associations.ft` (Linux, where the exchange was visible) or unknown. Reason codes exist for
+  disconnects on Linux (`Ieee80211`) and Windows (`WindowsWlan`), for roams on Linux only (and only
+  after a deauthentication or disassociation), never on Android.
+* **The TCP values are about the host's traffic, not the Wi-Fi hop.** `tcp_rtt_ms` includes the
+  path to the peer; with an idle machine the columns are empty (`tcp_connections` says why); on
+  Windows they need administrator rights; they are refreshed about once a second.
+* **What the files do not contain:** the other access points of a scan (their signal, channels,
+  load – so "was a better AP in reach" cannot be answered), the gateway, DNS servers, DHCP lease and
+  proxy (only `ipv4`, and the DNS servers the check asked, `active_dns.server`), the adapter's MAC
+  address, the regulatory domain and the channels the adapter may use, throughput (difference
+  `rx_bytes` / `tx_bytes` and divide by the time), and the 802.11 frames themselves.
+* **`link.link_width_mhz` is the width of the rates in use, not a setting.** Linux reads it
   from the width flag of the last transmit and receive rate; an idle link can show a narrow rate in
   one direction, so the program takes the wider one. A single narrow value is not proof of a
   narrow channel – look at a run of rows. Windows and Android do not report it (empty throughout).
-  `ap_width_mhz` is read from the beacon, so an AP that hides its HT/VHT/HE operation elements
-  from the scan shows nothing there.
+  The AP's own width is `associations.ap_width_mhz`, read from its beacon (an AP that hides its
+  HT/VHT/HE operation elements from the scan shows nothing there).
 * **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s, so
   a slow answer (a resolver that needs 2 s) is a `timeout` in the series and shows its real time only
   in a manual check. The abandoned request still ends in the background and warms the resolver cache
@@ -477,7 +521,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 | version | change |
 |---|---|
-| **0.8.15** | **New table `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`connection`** gained two columns at its end: `link_width_mhz` (Linux only) and `ap_width_mhz`. No other table changed. |
+| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. |
 | 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
 | 0.8.14 | none (the headers equal those of 0.8.13) |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
