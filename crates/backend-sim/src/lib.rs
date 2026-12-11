@@ -593,11 +593,18 @@ impl AdapterSource for SimBackend {
 }
 
 impl ConnectionMonitor for SimBackend {
-    /// The simulated desktop reads the PMF flag like the Linux kernel does; the phone does not.
+    /// The phone profile gives the suite family like Android's security type (`PSK`, also for an
+    /// FT-PSK network) and nothing else; the desktop one the PMF flag.
     fn association(&self, _iface: &str) -> BResult<AssocFacts> {
-        Ok(AssocFacts {
-            pmf: (self.profile == Profile::Desktop).then_some(true),
-            ..AssocFacts::default()
+        Ok(match self.profile {
+            Profile::Desktop => AssocFacts {
+                pmf: Some(true),
+                ..AssocFacts::default()
+            },
+            Profile::AndroidLike => AssocFacts {
+                akm: Some("PSK".into()),
+                ..AssocFacts::default()
+            },
         })
     }
 

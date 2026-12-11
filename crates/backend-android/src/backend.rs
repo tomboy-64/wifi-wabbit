@@ -197,6 +197,17 @@ impl ConnectionMonitor for Android {
         }
     }
 
+    /// The security type `WifiInfo` gives (API 31+), as the key management suite.
+    fn association(&self, _iface: &str) -> BResult<AssocFacts> {
+        let raw = with_env(|env, act| {
+            let sdk = wifi_api::sdk_int(env)?;
+            let wifi = wifi_api::wifi_manager(env, act)?;
+            wifi_api::read_wifi(env, &wifi, sdk)
+        })
+        .map_err(to_error)?;
+        Ok(crate::wifi::security_facts(&raw))
+    }
+
     fn details(&self, _iface: &str) -> BResult<NetworkDetails> {
         let link = self.wifi_net().ok().flatten().map(|n| n.link);
         let dhcp = with_env(|env, act| {

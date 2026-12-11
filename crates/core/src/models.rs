@@ -269,6 +269,15 @@ impl AssocFacts {
     }
 }
 
+/// What is known about the running association, for the connection card (`UiState::association`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssocNow {
+    /// The association counter of the CSV files (`assoc`).
+    pub assoc: u64,
+    pub bssid: Bssid,
+    pub facts: AssocFacts,
+}
+
 // ───────────────────────── Connection / AP lists ─────────────────────────
 
 #[derive(Clone, Debug)]

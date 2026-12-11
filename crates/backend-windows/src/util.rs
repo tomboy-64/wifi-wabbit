@@ -4,11 +4,17 @@
 #![allow(unsafe_code)] // reads NUL-terminated wide strings the OS returned
 
 use windows_sys::Win32::NetworkManagement::WiFi::{
-    DOT11_SSID, dot11_phy_type_eht, dot11_phy_type_he, dot11_phy_type_ht, dot11_phy_type_vht,
+    DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_80211_SHARED_KEY, DOT11_AUTH_ALGO_OWE,
+    DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA_PSK,
+    DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE,
+    DOT11_CIPHER_ALGO_CCMP, DOT11_CIPHER_ALGO_CCMP_256, DOT11_CIPHER_ALGO_GCMP,
+    DOT11_CIPHER_ALGO_GCMP_256, DOT11_CIPHER_ALGO_NONE, DOT11_CIPHER_ALGO_TKIP,
+    DOT11_CIPHER_ALGO_WEP, DOT11_CIPHER_ALGO_WEP40, DOT11_CIPHER_ALGO_WEP104, DOT11_SSID,
+    dot11_phy_type_eht, dot11_phy_type_he, dot11_phy_type_ht, dot11_phy_type_vht,
 };
 use windows_sys::core::GUID;
 
-use wifi_wabbit_core::models::WifiStandard;
+use wifi_wabbit_core::models::{AssocFacts, WifiStandard};
 
 // ───────────────────────── GUID (adapter id) ─────────────────────────
 
@@ -124,6 +130,48 @@ pub fn phy_standard(phy: i32) -> Option<WifiStandard> {
         p if p == dot11_phy_type_he => Some(WifiStandard::Wifi6),
         p if p == dot11_phy_type_eht => Some(WifiStandard::Wifi7),
         _ => None,
+    }
+}
+
+// ───────────────────────── Security ─────────────────────────
+
+/// What the connection's `WLAN_SECURITY_ATTRIBUTES` say (`DOT11_AUTH_ALGORITHM`,
+/// `DOT11_CIPHER_ALGORITHM`), in the names of the other platforms (IEEE, see
+/// `ie_parser::akm_name`). Windows names the algorithm, not the suite: an FT or SHA-256 variant is
+/// not told apart from the plain one, and WPA (not WPA2) keeps its own names. An algorithm or a
+/// cipher that says nothing about this link (a management cipher, "use the group cipher", a
+/// vendor value) leaves its field empty. PMF and FT are not reported.
+pub fn security_facts(auth: i32, cipher: i32) -> AssocFacts {
+    let akm = match auth {
+        a if a == DOT11_AUTH_ALGO_80211_OPEN => Some("none"),
+        a if a == DOT11_AUTH_ALGO_80211_SHARED_KEY => Some("shared-key"),
+        a if a == DOT11_AUTH_ALGO_WPA => Some("WPA-802.1X"),
+        a if a == DOT11_AUTH_ALGO_WPA_PSK => Some("WPA-PSK"),
+        a if a == DOT11_AUTH_ALGO_RSNA => Some("802.1X"),
+        a if a == DOT11_AUTH_ALGO_RSNA_PSK => Some("PSK"),
+        // WPA3-Enterprise 192-bit (the name `DOT11_AUTH_ALGO_WPA3_ENT_192` has the same value)
+        a if a == DOT11_AUTH_ALGO_WPA3 => Some("802.1X-SuiteB-192"),
+        a if a == DOT11_AUTH_ALGO_WPA3_SAE => Some("SAE"),
+        a if a == DOT11_AUTH_ALGO_OWE => Some("OWE"),
+        a if a == DOT11_AUTH_ALGO_WPA3_ENT => Some("802.1X"),
+        _ => None,
+    };
+    let cipher = match cipher {
+        c if c == DOT11_CIPHER_ALGO_NONE => Some("none"),
+        c if c == DOT11_CIPHER_ALGO_WEP40 => Some("WEP-40"),
+        c if c == DOT11_CIPHER_ALGO_WEP104 => Some("WEP-104"),
+        c if c == DOT11_CIPHER_ALGO_WEP => Some("WEP"),
+        c if c == DOT11_CIPHER_ALGO_TKIP => Some("TKIP"),
+        c if c == DOT11_CIPHER_ALGO_CCMP => Some("CCMP-128"),
+        c if c == DOT11_CIPHER_ALGO_CCMP_256 => Some("CCMP-256"),
+        c if c == DOT11_CIPHER_ALGO_GCMP => Some("GCMP-128"),
+        c if c == DOT11_CIPHER_ALGO_GCMP_256 => Some("GCMP-256"),
+        _ => None,
+    };
+    AssocFacts {
+        akm: akm.map(Into::into),
+        cipher: cipher.map(Into::into),
+        ..AssocFacts::default()
     }
 }
 
@@ -344,5 +392,63 @@ mod tests {
         assert_eq!(median(&mut []), None);
         assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0));
         assert_eq!(median(&mut [4.0, 1.0, 2.0, 3.0]), Some(2.5));
+    }
+
+    #[test]
+    fn security_names_follow_the_other_platforms() {
+        let f = |a, c| {
+            let s = security_facts(a, c);
+            (s.akm, s.cipher)
+        };
+        let some = |a: &str, c: &str| (Some(a.to_string()), Some(c.to_string()));
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP),
+            some("PSK", "CCMP-128")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_CCMP),
+            some("SAE", "CCMP-128")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_GCMP_256),
+            some("SAE", "GCMP-256")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_RSNA, DOT11_CIPHER_ALGO_CCMP),
+            some("802.1X", "CCMP-128")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_WPA3, DOT11_CIPHER_ALGO_GCMP_256),
+            some("802.1X-SuiteB-192", "GCMP-256")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_OWE, DOT11_CIPHER_ALGO_CCMP),
+            some("OWE", "CCMP-128")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_WPA_PSK, DOT11_CIPHER_ALGO_TKIP),
+            some("WPA-PSK", "TKIP")
+        );
+        // an open network: no suite, no cipher – the names the `ap_akm` column uses for it
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE),
+            some("none", "none")
+        );
+        assert_eq!(
+            f(DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_WEP104),
+            some("none", "WEP-104")
+        );
+        // 192-bit WPA3 has two names in windows-sys, one value
+        assert_eq!(
+            DOT11_AUTH_ALGO_WPA3,
+            windows_sys::Win32::NetworkManagement::WiFi::DOT11_AUTH_ALGO_WPA3_ENT_192
+        );
+        // what says nothing about the link stays empty: a management cipher, "use the group
+        // cipher" (0x100), a vendor algorithm
+        assert_eq!(f(-1, 256), (None, None));
+        assert_eq!(f(DOT11_AUTH_ALGO_RSNA_PSK, 6), (Some("PSK".into()), None));
+        // PMF and FT are not reported
+        let s = security_facts(DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_CCMP);
+        assert_eq!((s.pmf, s.ft), (None, None));
     }
 }

@@ -251,6 +251,17 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
                 )
                 .tip(STANDARD_TIP),
                 Row::opt(
+                    "Security",
+                    security_text(
+                        st.association
+                            .as_ref()
+                            .filter(|a| a.bssid == c.bssid)
+                            .map(|a| &a.facts),
+                        connected_ap(st, c),
+                    ),
+                )
+                .tip(SECURITY_TIP),
+                Row::opt(
                     "Rx / Tx",
                     c.rx_mbps
                         .zip(c.tx_mbps)
@@ -293,6 +304,53 @@ Usually the best generation AP and adapter both support.\n\
 Behind it: the channel width of the link, as the driver reports it for the rates in use. \
 It can be narrower than the channel the AP announces (hover the channel), e.g. when the signal is weak. \
 Not shown where the OS does not report it (Windows, Android).";
+
+const SECURITY_TIP: &str = "Key management suite, pairwise cipher and protected management frames \
+(PMF) of the current association – IEEE names (PSK, SAE, 802.1X, OWE, FT-PSK … / CCMP-128, GCMP-256 …).\n\
+What the platform does not tell is taken from the AP's beacon and marked: \"AP offers …\" is the list \
+of suites the AP accepts and \"AP: PMF …\" its policy – not what this association uses.\n\
+Linux with mac80211 and wpa_supplicant (the usual case) shows the suite only for a Fast Transition; \
+PMF comes from the kernel. Windows and Android name the family only (an FT variant shows as the plain \
+suite) and do not report PMF; Android gives no cipher.";
+
+/// The Security row. What the association negotiated (`facts`) wins; the rest comes from what the
+/// AP's beacon offers, marked as such. `None` = nothing known.
+fn security_text(facts: Option<&AssocFacts>, ap: Option<&ApEntry>) -> Option<String> {
+    let facts = facts.cloned().unwrap_or_default();
+    let rsn = ap.and_then(|a| a.radio.rsn.as_ref());
+    // the beacon was read (k and v come from it) and has no RSN element
+    let no_rsn = ap.is_some_and(|a| a.caps.k != Feature::NotMeasurable) && rsn.is_none();
+    let mut parts: Vec<String> = Vec::new();
+
+    match facts.akm.as_deref() {
+        Some("none") => parts.push("open".into()),
+        Some(a) => parts.push(a.to_string()),
+        None => match rsn {
+            Some(r) if !r.akms.is_empty() => {
+                parts.push(format!("AP offers {}", r.akms.join(" + ")))
+            }
+            _ if no_rsn => parts.push("AP: no RSN element".into()),
+            _ => {}
+        },
+    }
+    if let Some(c) = facts.cipher.as_deref().filter(|c| *c != "none") {
+        parts.push(c.to_string());
+    }
+    match (facts.pmf, rsn) {
+        (Some(true), _) => parts.push("PMF".into()),
+        (Some(false), _) => parts.push("no PMF".into()),
+        (None, Some(r)) => parts.push(
+            match (r.mfpr, r.mfpc) {
+                (true, _) => "AP: PMF required",
+                (false, true) => "AP: PMF optional",
+                _ => "AP: no PMF",
+            }
+            .into(),
+        ),
+        (None, None) => {}
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
 
 /// `Wi-Fi 6` or, where the platform reports the width of the link, `Wi-Fi 6 · 80 MHz`.
 fn standard_text(standard: WifiStandard, width_mhz: Option<u16>) -> String {
@@ -2327,5 +2385,99 @@ mod tests {
             "Wi-Fi 4 · 20 MHz"
         );
         assert_eq!(standard_text(WifiStandard::Wifi6, None), "Wi-Fi 6");
+    }
+
+    fn ap_offering(akms: &[&str], mfpc: bool, mfpr: bool) -> ApEntry {
+        let mut a = ap_with(
+            Band::Ghz5,
+            5180,
+            RadioInfo {
+                rsn: Some(RsnInfo {
+                    akms: akms.iter().map(|s| s.to_string()).collect(),
+                    pairwise: vec!["CCMP-128".into()],
+                    mfpc,
+                    mfpr,
+                }),
+                ..RadioInfo::default()
+            },
+        );
+        a.caps.k = Feature::Supported; // the beacon's IEs were read
+        a
+    }
+
+    #[test]
+    fn the_security_row_shows_what_was_negotiated_and_marks_what_only_the_beacon_says() {
+        let facts = |akm: Option<&str>, cipher: Option<&str>, pmf: Option<bool>| AssocFacts {
+            akm: akm.map(Into::into),
+            cipher: cipher.map(Into::into),
+            pmf,
+            ft: None,
+        };
+        let offer = ap_offering(&["PSK", "FT-PSK"], true, false);
+
+        // Linux, an ordinary association: no suite, the PMF flag from the kernel
+        assert_eq!(
+            security_text(Some(&facts(None, None, Some(true))), Some(&offer)).as_deref(),
+            Some("AP offers PSK + FT-PSK · PMF")
+        );
+        // a Fast Transition: the response named suite and cipher
+        assert_eq!(
+            security_text(
+                Some(&facts(Some("FT-PSK"), Some("CCMP-128"), Some(true))),
+                Some(&offer)
+            )
+            .as_deref(),
+            Some("FT-PSK · CCMP-128 · PMF")
+        );
+        // Windows: suite and cipher, no PMF – the AP's policy is marked as the AP's
+        assert_eq!(
+            security_text(
+                Some(&facts(Some("PSK"), Some("CCMP-128"), None)),
+                Some(&offer)
+            )
+            .as_deref(),
+            Some("PSK · CCMP-128 · AP: PMF optional")
+        );
+        // Android: the suite family only; no beacon IEs: nothing is added
+        assert_eq!(
+            security_text(Some(&facts(Some("SAE"), None, None)), None).as_deref(),
+            Some("SAE")
+        );
+        assert_eq!(
+            security_text(
+                Some(&facts(Some("SAE"), None, None)),
+                Some(&ap_offering(&["SAE"], true, true))
+            )
+            .as_deref(),
+            Some("SAE · AP: PMF required")
+        );
+        assert_eq!(
+            security_text(None, Some(&ap_offering(&["PSK"], false, false))).as_deref(),
+            Some("AP offers PSK · AP: no PMF")
+        );
+        // negotiated "no PMF" is a statement of its own, not the AP's policy
+        assert_eq!(
+            security_text(Some(&facts(Some("PSK"), None, Some(false))), None).as_deref(),
+            Some("PSK · no PMF")
+        );
+        // an open network (Windows names it `none`, with cipher `none`)
+        assert_eq!(
+            security_text(Some(&facts(Some("none"), Some("none"), None)), None).as_deref(),
+            Some("open")
+        );
+        // the beacon was read and has no RSN element (open, WEP or WPA1)
+        let mut bare = ap_with(Band::Ghz5, 5180, RadioInfo::default());
+        bare.caps.k = Feature::NotSupported;
+        assert_eq!(
+            security_text(None, Some(&bare)).as_deref(),
+            Some("AP: no RSN element")
+        );
+        // nothing known: not measurable
+        assert_eq!(security_text(None, None), None);
+        let unread = ap_with(Band::Ghz5, 5180, RadioInfo::default());
+        assert_eq!(
+            security_text(Some(&AssocFacts::default()), Some(&unread)),
+            None
+        );
     }
 }

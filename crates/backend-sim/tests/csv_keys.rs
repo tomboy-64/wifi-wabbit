@@ -295,3 +295,30 @@ fn the_connection_rows_say_how_wide_the_link_is_next_to_the_aps_channel() {
         assert!(link >= 20 && link <= ap, "link {link} MHz, AP {ap} MHz");
     }
 }
+
+#[test]
+fn the_state_names_the_facts_of_the_association_the_link_is_on() {
+    for (profile, tag) in [(Profile::Desktop, "now-d"), (Profile::AndroidLike, "now-a")] {
+        let dir = std::env::temp_dir().join(format!("wabbit-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mon = Monitor::spawn(SimBackend::new(profile).sources(), dir, Arc::new(|| {}));
+
+        // no recording needed: the card shows it
+        let found = wait_for(Duration::from_secs(30), || {
+            let st = mon.state.lock().unwrap();
+            let (c, a) = (st.connection.as_ref()?, st.association.as_ref()?);
+            (a.bssid == c.bssid && !a.facts.is_empty()).then(|| a.clone())
+        });
+        let a =
+            found.unwrap_or_else(|| panic!("{profile:?}: no facts for the running association"));
+        match profile {
+            // like Linux: the kernel's PMF flag; the suite only after a Fast Transition
+            Profile::Desktop => assert_eq!(a.facts.pmf, Some(true)),
+            // like Android: the security type of the network, nothing else
+            Profile::AndroidLike => {
+                assert_eq!(a.facts.akm.as_deref(), Some("PSK"));
+                assert_eq!((a.facts.cipher, a.facts.pmf), (None, None));
+            }
+        }
+    }
+}

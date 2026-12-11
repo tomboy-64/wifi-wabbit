@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use wifi_wabbit_core::models::{ApEntry, Band, Bssid, ConnectionInfo, WifiStandard};
+use wifi_wabbit_core::models::{ApEntry, AssocFacts, Band, Bssid, ConnectionInfo, WifiStandard};
 
 use crate::util::{
     clean_ssid, is_placeholder_bssid, mbps, parse_bssid, signal_pct, standard_from_android,
@@ -31,6 +31,44 @@ pub struct RawWifi {
     pub standard: i32,
     /// `getSupplicantState().name()`.
     pub supplicant: String,
+    /// `getCurrentSecurityType()` (API 31+); `None` = not available.
+    pub security: Option<i32>,
+}
+
+/// `WifiInfo.SECURITY_TYPE_*` (API 31+; `DPP` 33) as the key management suite, in the names of the
+/// other platforms (IEEE, see `ie_parser::akm_name`). Android names the **type of the network**,
+/// not the suite of the association: an FT variant shows as the plain suite (`PSK` for FT-PSK),
+/// and the types for Passpoint and WPA3-Enterprise all stand for 802.1X. `None` = unknown (-1) or
+/// a value this table does not know.
+pub fn akm_of_security_type(t: i32) -> Option<&'static str> {
+    Some(match t {
+        0 => "none",              // OPEN
+        1 => "WEP",               // WEP
+        2 => "PSK",               // PSK
+        3 => "802.1X",            // EAP
+        4 => "SAE",               // SAE
+        5 => "802.1X-SuiteB-192", // EAP_WPA3_ENTERPRISE_192_BIT
+        6 => "OWE",               // OWE
+        7 => "WAPI-PSK",          // WAPI_PSK
+        8 => "WAPI-CERT",         // WAPI_CERT
+        9 => "802.1X",            // EAP_WPA3_ENTERPRISE
+        10 => "OSEN",             // OSEN
+        11 | 12 => "802.1X",      // PASSPOINT_R1_R2, PASSPOINT_R3
+        13 => "DPP",              // DPP
+        _ => return None,
+    })
+}
+
+/// What `WifiInfo` says about the association: the security type of the network. Cipher and PMF
+/// are not reported; the platform does not show the exchange either.
+pub fn security_facts(raw: &RawWifi) -> AssocFacts {
+    if !raw.supplicant.trim().eq_ignore_ascii_case("COMPLETED") {
+        return AssocFacts::default();
+    }
+    AssocFacts {
+        akm: raw.security.and_then(akm_of_security_type).map(Into::into),
+        ..AssocFacts::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +193,7 @@ mod tests {
             freq_mhz: 5180,
             standard: 5,
             supplicant: "COMPLETED".into(),
+            security: Some(2),
         }
     }
 
@@ -286,5 +325,36 @@ mod tests {
             link(&raw).to_connection(None, None).unwrap().standard,
             WifiStandard::Legacy
         );
+    }
+
+    #[test]
+    fn the_security_type_gives_the_suite_family_and_nothing_else() {
+        let f = security_facts(&connected());
+        assert_eq!(f.akm.as_deref(), Some("PSK"));
+        assert_eq!((f.cipher, f.pmf, f.ft), (None, None, None));
+        for (t, akm) in [
+            (0, "none"),
+            (1, "WEP"),
+            (3, "802.1X"),
+            (4, "SAE"),
+            (5, "802.1X-SuiteB-192"),
+            (6, "OWE"),
+            (9, "802.1X"),
+            (11, "802.1X"),
+            (12, "802.1X"),
+            (13, "DPP"),
+        ] {
+            assert_eq!(akm_of_security_type(t), Some(akm), "type {t}");
+        }
+        // unknown (-1), a value from a newer Android, and "not available" say nothing
+        assert_eq!(akm_of_security_type(-1), None);
+        assert_eq!(akm_of_security_type(99), None);
+        let mut raw = connected();
+        raw.security = None;
+        assert!(security_facts(&raw).is_empty());
+        // only while the link is up
+        let mut raw = connected();
+        raw.supplicant = "DISCONNECTED".into();
+        assert!(security_facts(&raw).is_empty());
     }
 }

@@ -327,6 +327,9 @@ pub struct UiState {
     pub adapters: Vec<AdapterInfo>,
     pub connection: Option<ConnectionInfo>,
     pub connection_err: Option<String>,
+    /// The running (or last) association with what the platform and the exchange said about it
+    /// (key suite, cipher, PMF, FT) – the same facts as its `associations` row, from its start on.
+    pub association: Option<AssocNow>,
     pub details: Option<NetworkDetails>,
     pub aps: Vec<ApEntry>,
     /// APs of the connected SSID, remembered across scans (strongest first).
@@ -1273,6 +1276,7 @@ impl Worker {
         // 7) Recording of the periodic tables
         self.settle_assoc_row(iface, now, false);
         self.write_assoc_row();
+        self.publish_assoc();
         if cfg.recording {
             let link = self.assoc.current();
             if let Some(c) = &conn {
@@ -1391,6 +1395,19 @@ impl Worker {
             row.settled = due || force;
         }
         self.assoc_row = Some(row);
+    }
+
+    /// Hands the facts of the running association to the UI (the connection card's Security row).
+    fn publish_assoc(&self) {
+        let now = self.assoc_row.as_ref().map(|r| AssocNow {
+            assoc: r.s.n,
+            bssid: r.s.bssid,
+            facts: r.facts.clone(),
+        });
+        let mut st = lock(&self.state);
+        if st.association != now {
+            st.association = now;
+        }
     }
 
     /// Writes the row once it is settled and a recording is open (once per recording).

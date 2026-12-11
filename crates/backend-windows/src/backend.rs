@@ -214,6 +214,20 @@ impl ConnectionMonitor for Windows {
         }))
     }
 
+    /// The authentication and cipher algorithm of the connection (`util::security_facts`). The
+    /// WLAN API tells nothing else about the association.
+    fn association(&self, iface: &str) -> BResult<AssocFacts> {
+        let guid = parse_guid(iface)?;
+        let Some(attrs) = self.with_wlan(|h| wlan::current_connection(h, &guid))? else {
+            return Ok(AssocFacts::default());
+        };
+        let sec = attrs.wlanSecurityAttributes;
+        Ok(util::security_facts(
+            sec.dot11AuthAlgorithm,
+            sec.dot11CipherAlgorithm,
+        ))
+    }
+
     fn details(&self, iface: &str) -> BResult<NetworkDetails> {
         let guid = parse_guid(iface)?;
         let net = self

@@ -81,6 +81,12 @@ pub fn read_wifi(env: &mut JNIEnv, wifi: &JObject, sdk: i32) -> JResult<RawWifi>
             0
         },
         supplicant: supplicant.unwrap_or_default(),
+        // API 31+ (`SECURITY_TYPE_*`); a failing call means "not available"
+        security: if sdk >= 31 {
+            call_int(env, &info, "getCurrentSecurityType", "()I", &[]).ok()
+        } else {
+            None
+        },
     })
 }
 

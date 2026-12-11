@@ -282,8 +282,8 @@ First columns: `ts_ms, session, assoc, ssid, bssid` of the association (`ts_ms` 
 | `from_bssid` | text | the AP a `roam` left; empty otherwise |
 | `ap_akm` | text | the key management suites the AP's beacon **offers**, joined by `+`, IEEE names: `PSK`, `SAE`, `FT-PSK`, `FT-SAE`, `802.1X`, `FT-802.1X`, `OWE` …; a suite without a name here shows as `oui:type`. `none` = the beacon was read and has no security element (an open network – or an old WEP / WPA1 network, which the program does not read). Empty = no beacon (the AP was not in the scan) or the OS gives no IEs |
 | `ap_pmf` | text | the AP's policy for protected management frames (PMF), from the same element: `required`, `capable` or `off`; empty without an RSN element |
-| `akm` | text | the key management suite **in use** (names as in `ap_akm`); empty = the platform does not say, see below |
-| `cipher` | text | the pairwise cipher in use: `CCMP-128`, `CCMP-256`, `GCMP-128`, `GCMP-256`, `TKIP` …; empty as `akm` |
+| `akm` | text | the key management suite **in use** (names as in `ap_akm`; `none` = an open network; Windows and Android name only the family, see below); empty = the platform does not say, see below |
+| `cipher` | text | the pairwise cipher in use: `CCMP-128`, `CCMP-256`, `GCMP-128`, `GCMP-256`, `TKIP`, `WEP-40`, `WEP-104` …; `none` = no encryption (Windows); empty as `akm` |
 | `pmf` | bool | management frames are protected on this link. Linux: the kernel's station flag, read about two seconds after the start; empty if the driver does not report it |
 | `ft` | bool | **proven** Fast Transition: `true` = the association exchange carried a Fast Transition element with a MIC; `false` = it did not (a full handshake, also the first association inside a mobility domain – if that one carries the element at all, its MIC is empty); empty = the exchange was not visible. Compare `roaming.inferred_ft`, which is a guess from the duration |
 | `mdid` | text | the AP's mobility domain, 4 hex digits (`0a1b`), from its beacon; empty = it announces none |
@@ -303,7 +303,7 @@ What each platform fills:
 |---|---|---|---|
 | `how`, `from_bssid`, `mdid`, `ap_*` | yes (`ap_*` from the beacon of the scan) | yes | yes; `ap_*` only where the OS gives the beacon IEs (API 30+, not on every device) |
 | `ft` | where the events show the exchange: the response frame (mac80211) or the request and response IEs (drivers that report them) | empty | empty |
-| `akm`, `cipher` | only for a Fast Transition (the response then names the suite) and for drivers that report the request IEs (full-MAC drivers); **empty for an ordinary association on mac80211 with wpa_supplicant**, because the kernel does not tell the client's request. Compare `ap_akm`: if the AP offers one suite only, that is the one | empty | empty |
+| `akm`, `cipher` | only for a Fast Transition (the response then names the suite) and for drivers that report the request IEs (full-MAC drivers); **empty for an ordinary association on mac80211 with wpa_supplicant**, because the kernel does not tell the client's request. Compare `ap_akm`: if the AP offers one suite only, that is the one | both, from the authentication and cipher algorithm of the connection (`WLAN_SECURITY_ATTRIBUTES`): **the family, not the suite** – `PSK` also where Windows may have used FT-PSK; WPA (not WPA2) shows as `WPA-PSK` / `WPA-802.1X`; empty for a value that says nothing about the link | `akm` only, from `WifiInfo.getCurrentSecurityType()` (Android 12 / API 31 and later): **the type of the network, not the suite** – `PSK` also for FT-PSK, `802.1X` for every enterprise and Passpoint type; `cipher` always empty |
 | `pmf` | kernel station flag | empty | empty |
 
 ### `roaming` – one row per roam
@@ -447,7 +447,12 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 * **The key suite is often unknown.** `associations.akm` and `cipher` are empty where the platform
   does not tell the client's choice – on Linux that is an ordinary association on mac80211 with
   wpa_supplicant (the common case). `ap_akm` is what the AP *offers*, not what was used. `ft` is
-  proven only where the exchange was visible; an empty `ft` is "not seen", never "no".
+  proven only where the exchange was visible; an empty `ft` is "not seen", never "no". **Windows
+  and Android fill `akm` with the suite *family*** (their APIs name an algorithm or a network type,
+  not the negotiated suite): `PSK` there does not exclude `FT-PSK`, and `SAE` does not tell a
+  transition-mode association from a pure one. Compare `ap_akm` and `mdid` to see whether FT was
+  possible, and `roaming.inferred_ft` for what the roam duration suggests. Where the family is not
+  known (an older Android, a value the program does not know) the cell is empty.
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
 * **`connection.link_width_mhz` is the width of the rates in use, not a setting.** Linux reads it
   from the width flag of the last transmit and receive rate; an idle link can show a narrow rate in
