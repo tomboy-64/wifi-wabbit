@@ -14,7 +14,7 @@ use eframe::egui::{
     Stroke, Ui, pos2, vec2,
 };
 use wifi_wabbit_core::models::{TimestampMs, now_ms};
-use wifi_wabbit_core::monitor::{RATE_WINDOW_MS, RateSample};
+use wifi_wabbit_core::monitor::{FAULT_WINDOW_MS, FaultRate, RATE_WINDOW_MS, RateSample};
 
 use crate::theme::*;
 
@@ -530,6 +530,96 @@ pub fn rssi_summary(data: &VecDeque<(TimestampMs, i16)>) -> Vec<(String, Color32
     }
 }
 
+// ───────────────────────── The errors graph ─────────────────────────
+
+/// Explains the errors graph (hint of its heading and hover text).
+pub const FAULT_TIP: &str = "How often the link had trouble, per second, over the last 2 minutes – from the adapter's counters, so passive. \
+It is flat at 0 on a healthy link; look for spikes, and for what they line up with in the other graphs.\n\
+Retries: frames the adapter had to send again because no acknowledgement came – the classic sign of a weak or disturbed radio link. \
+Beacon loss: beacons from the access point that were missed. Errors and Drops: received and sent packets together that the \
+adapter or the driver reported as faulty or threw away.\n\
+Retries and beacon loss are counted by the kernel per association (Linux only) and start again after a roam: the tick of the roam \
+has no value instead of a false one. Windows has no retry counter; Android has none of these counters. \
+Click an entry above the graph to hide or show its line.";
+
+const FAULT_ID: &str = "faults";
+
+/// The lines of the errors graph. Retries stand on the left axis, the rarer events on the right
+/// one – where the platform has no retry counter they all share the left axis.
+pub fn fault_lines(data: &VecDeque<FaultRate>) -> Vec<Line> {
+    let has_retries = data.iter().any(|s| s.retries.is_some());
+    let rest = if has_retries { Side::Right } else { Side::Left };
+    let line = |id, label, color, side, get: &dyn Fn(&FaultRate) -> Option<f64>| Line {
+        id,
+        label,
+        color,
+        side,
+        points: data.iter().map(|s| (s.ts, get(s))).collect(),
+    };
+    vec![
+        line("retries", "Retries", FAULT_RETRIES, Side::Left, &|s| {
+            s.retries
+        }),
+        line("beacon_loss", "Beacon loss", FAULT_BEACON, rest, &|s| {
+            s.beacon_loss
+        }),
+        line("errors", "Errors", FAULT_ERRORS, rest, &|s| s.errors),
+        line("drops", "Drops", FAULT_DROPS, rest, &|s| s.drops),
+    ]
+}
+
+/// `unavailable`: why there is nothing to show on this platform, if that is so.
+pub fn fault_graph(
+    ui: &mut Ui,
+    data: &VecDeque<FaultRate>,
+    unavailable: Option<&str>,
+    height: f32,
+) {
+    let lines = fault_lines(data);
+    let has_retries = data.iter().any(|s| s.retries.is_some());
+    line_graph(
+        ui,
+        &Graph {
+            id: FAULT_ID,
+            window_ms: FAULT_WINDOW_MS,
+            left: AxisSpec {
+                unit: if has_retries { "retries/s" } else { "events/s" },
+                floor: 1.0,
+            },
+            right: has_retries.then_some(AxisSpec {
+                unit: "events/s",
+                floor: 1.0,
+            }),
+            lines: &lines,
+            unavailable,
+            tip: FAULT_TIP,
+        },
+        height,
+    );
+}
+
+/// The latest reading, for the header of a collapsed section.
+pub fn fault_summary(data: &VecDeque<FaultRate>) -> Vec<(String, Color32)> {
+    let Some(s) = data.back() else {
+        return vec![("no data yet".into(), MUTED)];
+    };
+    let all = [
+        ("Retries", s.retries, FAULT_RETRIES),
+        ("Beacon loss", s.beacon_loss, FAULT_BEACON),
+        ("Errors", s.errors, FAULT_ERRORS),
+        ("Drops", s.drops, FAULT_DROPS),
+    ];
+    let mut out: Vec<_> = all
+        .into_iter()
+        .filter_map(|(name, v, c)| v.map(|v| (format!("{name} {}", value_text(v)), c)))
+        .collect();
+    match out.last_mut() {
+        Some(last) => last.0 += " /s",
+        None => out.push(("no data yet".into(), MUTED)),
+    }
+    out
+}
+
 // ───────────────────────── The collapsible section ─────────────────────────
 
 /// A heading with a triangle; clicking the triangle, the title or the values toggles the body.
@@ -708,6 +798,82 @@ mod tests {
                 assert!(has(&t, want), "{want} at {width}: {t:?}");
             }
         }
+    }
+
+    fn faults(n: i64, retries: Option<f64>) -> VecDeque<FaultRate> {
+        let now = now_ms();
+        (0..n)
+            .map(|i| FaultRate {
+                ts: now - (n - 1 - i) * 500,
+                retries,
+                beacon_loss: retries.map(|r| r / 100.0),
+                errors: Some(2.0),
+                drops: Some(0.0),
+            })
+            .collect()
+    }
+
+    fn fault_texts(data: &VecDeque<FaultRate>, unavailable: Option<&str>) -> Vec<String> {
+        texts_of(&ctx(), 420.0, |ui| {
+            fault_graph(ui, data, unavailable, 110.0)
+        })
+    }
+
+    #[test]
+    fn retries_have_their_own_axis_and_the_rarer_events_share_the_other_one() {
+        let t = fault_texts(&faults(20, Some(40.0)), None);
+        for want in [
+            "retries/s",
+            "events/s",
+            "Retries",
+            "Beacon loss",
+            "Errors",
+            "Drops",
+        ] {
+            assert!(has(&t, want), "{want} in {t:?}");
+        }
+        // retries peak at 40/s: steps of 10; the events peak at 2/s: steps of 1
+        for want in ["10", "20", "30", "40", "1", "2", "3", "4"] {
+            assert!(has(&t, want), "{want} in {t:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_retry_counter_everything_shares_the_one_axis() {
+        // Windows: errors and drops only
+        let t = fault_texts(&faults(20, None), None);
+        assert!(has(&t, "events/s") && !has(&t, "retries/s"), "{t:?}");
+        assert!(has(&t, "Errors") && has(&t, "Drops"), "{t:?}");
+        assert!(!has(&t, "Retries") && !has(&t, "Beacon loss"), "{t:?}");
+        // one unit label: there is no right axis
+        assert_eq!(t.iter().filter(|x| *x == "events/s").count(), 1, "{t:?}");
+    }
+
+    #[test]
+    fn the_errors_graph_says_why_it_is_empty() {
+        let t = fault_texts(&VecDeque::new(), Some("not measurable: none here"));
+        assert!(has(&t, "not measurable: none here"), "{t:?}");
+        let t = fault_texts(&VecDeque::new(), None);
+        assert!(has(&t, "waiting for samples …"), "{t:?}");
+    }
+
+    #[test]
+    fn the_summary_of_the_errors_names_what_is_there() {
+        let s = fault_summary(&faults(3, Some(12.0)));
+        let texts: Vec<_> = s.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Retries 12.0",
+                "Beacon loss 0.12",
+                "Errors 2.00",
+                "Drops 0.00 /s"
+            ]
+        );
+        let w = fault_summary(&faults(3, None));
+        let texts: Vec<_> = w.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(texts, ["Errors 2.00", "Drops 0.00 /s"]);
+        assert_eq!(fault_summary(&VecDeque::new())[0].0, "no data yet");
     }
 
     #[test]

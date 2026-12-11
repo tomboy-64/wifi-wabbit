@@ -26,6 +26,8 @@ use series::{Busy, CheckEnv, Job};
 pub const RSSI_WINDOW_MS: i64 = 120_000;
 /// The throughput graph shows the same stretch of time as the RSSI graph above it.
 pub const RATE_WINDOW_MS: i64 = RSSI_WINDOW_MS;
+/// So does the graph of retries, beacon losses, errors and drops.
+pub const FAULT_WINDOW_MS: i64 = RSSI_WINDOW_MS;
 const RSSI_MAX_SAMPLES: usize = 2400; // 2 min at the fastest poll (100 ms) is 1200
 const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
@@ -346,6 +348,9 @@ pub struct UiState {
     pub rssi_history: VecDeque<(TimestampMs, i16)>,
     /// The data rate of every tick of the last [`RATE_WINDOW_MS`] (graph under the RSSI graph).
     pub rate_history: VecDeque<RateSample>,
+    /// Retries, beacon losses, errors and drops per second of every tick of the last
+    /// [`FAULT_WINDOW_MS`].
+    pub fault_history: VecDeque<FaultRate>,
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
@@ -402,6 +407,7 @@ impl Monitor {
             last_scan: None,
             last_details: None,
             last_counts: None,
+            last_faults: None,
             own_map: HashMap::new(),
             own_ssid: None,
             was_connected: false,
@@ -489,6 +495,70 @@ fn rate_between(before: &Counts, now: &Counts, ts: TimestampMs) -> Option<RateSa
         tx_bps: per_s(now.tx_bytes, before.tx_bytes) * 8.0,
         rx_pps: packets(now.rx_packets, before.rx_packets),
         tx_pps: packets(now.tx_packets, before.tx_packets),
+    })
+}
+
+/// How often per second the link had trouble over one tick: frames the adapter had to send again,
+/// beacons it missed, packets with errors and packets dropped (receive and transmit together).
+/// `None` = the platform has no such counter, or it went back during the tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaultRate {
+    pub ts: TimestampMs,
+    pub retries: Option<f64>,
+    pub beacon_loss: Option<f64>,
+    pub errors: Option<f64>,
+    pub drops: Option<f64>,
+}
+
+/// One reading of the counters behind [`FaultRate`].
+#[derive(Clone, Copy, Debug)]
+struct Faults {
+    at: Instant,
+    retries: Option<u64>,
+    beacon_loss: Option<u64>,
+    errors: Option<u64>,
+    drops: Option<u64>,
+}
+
+impl Faults {
+    fn of(s: &LinkStats, at: Instant) -> Self {
+        // receive and transmit are one figure; with only one of them there is none
+        let both = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_add(b?));
+        Self {
+            at,
+            retries: s.retries,
+            beacon_loss: s.beacon_loss,
+            errors: both(s.rx_errors, s.tx_errors),
+            drops: both(s.rx_dropped, s.tx_dropped),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.retries.is_some()
+            || self.beacon_loss.is_some()
+            || self.errors.is_some()
+            || self.drops.is_some()
+    }
+}
+
+/// The rates between two readings, stamped `ts`; `None` without time between them or without any
+/// of the counters. A counter that went back (Linux: the station counters start again at every
+/// association; the interface was re-created) gives no value for that tick – it is not "0".
+fn fault_rates_between(before: &Faults, now: &Faults, ts: TimestampMs) -> Option<FaultRate> {
+    let dt = now.at.checked_duration_since(before.at)?.as_secs_f64();
+    if dt <= 0.0 || !now.any() {
+        return None;
+    }
+    let per_s = |a: Option<u64>, b: Option<u64>| {
+        let (a, b) = (a?, b?);
+        (a >= b).then(|| (a - b) as f64 / dt)
+    };
+    Some(FaultRate {
+        ts,
+        retries: per_s(now.retries, before.retries),
+        beacon_loss: per_s(now.beacon_loss, before.beacon_loss),
+        errors: per_s(now.errors, before.errors),
+        drops: per_s(now.drops, before.drops),
     })
 }
 
@@ -957,6 +1027,7 @@ struct Worker {
     last_scan: Option<Instant>,
     last_details: Option<Instant>,
     last_counts: Option<Counts>,
+    last_faults: Option<Faults>,
     /// Memory of the connected SSID's APs, see [`merge_own_aps`].
     own_map: HashMap<[u8; 6], OwnAp>,
     own_ssid: Option<String>,
@@ -1158,6 +1229,7 @@ impl Worker {
             self.last_scan = None;
             self.last_details = None;
             self.last_counts = None;
+            self.last_faults = None;
             self.own_map.clear();
             self.own_ssid = None;
             self.was_connected = false;
@@ -1176,6 +1248,7 @@ impl Worker {
             st.visits.clear();
             st.rssi_history.clear();
             st.rate_history.clear();
+            st.fault_history.clear();
             st.anomalies.clear();
             st.probes.clear();
             st.dns_checks.clear();
@@ -1224,6 +1297,12 @@ impl Worker {
         };
         let throughput = rate.map(|r| (r.rx_bps, r.tx_bps));
         self.last_counts = counts;
+        let faults = Faults::of(&stats, Instant::now());
+        let fault_rate = match &self.last_faults {
+            Some(before) => fault_rates_between(before, &faults, now),
+            None => None,
+        };
+        self.last_faults = Some(faults);
 
         // An error is a reason, not a blank: the counters show it as the tooltip of "not measurable".
         let perf = self
@@ -1259,6 +1338,16 @@ impl Worker {
                     .is_some_and(|s| now - s.ts > RATE_WINDOW_MS)
                 {
                     st.rate_history.pop_front();
+                }
+            }
+            if let Some(r) = fault_rate {
+                push_capped(&mut st.fault_history, r, RSSI_MAX_SAMPLES);
+                while st
+                    .fault_history
+                    .front()
+                    .is_some_and(|s| now - s.ts > FAULT_WINDOW_MS)
+                {
+                    st.fault_history.pop_front();
                 }
             }
             st.perf = perf;
@@ -2721,6 +2810,72 @@ mod tests {
         };
         let c = Counts::of(&s, t).unwrap();
         assert_eq!((c.rx_packets, c.tx_packets), (Some(3), None));
+    }
+
+    fn faults(at: Instant, retries: Option<u64>, errs: (u64, u64), drops: (u64, u64)) -> Faults {
+        Faults::of(
+            &LinkStats {
+                retries,
+                beacon_loss: retries.map(|r| r / 10),
+                rx_errors: Some(errs.0),
+                tx_errors: Some(errs.1),
+                rx_dropped: Some(drops.0),
+                tx_dropped: Some(drops.1),
+                ..Default::default()
+            },
+            at,
+        )
+    }
+
+    #[test]
+    fn the_fault_rates_are_counts_per_second_with_receive_and_transmit_together() {
+        let t0 = Instant::now();
+        let a = faults(t0, Some(100), (1, 2), (10, 20));
+        let b = faults(t0 + Duration::from_millis(500), Some(150), (2, 4), (10, 21));
+        let r = fault_rates_between(&a, &b, 7).unwrap();
+        assert_eq!(r.ts, 7);
+        assert_eq!(r.retries, Some(100.0)); // 50 in half a second
+        assert_eq!(r.beacon_loss, Some(10.0)); // 15 − 10 = 5
+        assert_eq!(r.errors, Some(6.0)); // 3 + 6 − (1 + 2) = 3 in 0.5 s
+        assert_eq!(r.drops, Some(2.0)); // 1 in 0.5 s
+    }
+
+    #[test]
+    fn a_counter_that_went_back_gives_no_value_not_zero() {
+        // Linux: retries start again at every association
+        let t0 = Instant::now();
+        let a = faults(t0, Some(5_000), (0, 0), (0, 0));
+        let b = faults(t0 + Duration::from_secs(1), Some(12), (0, 0), (0, 0));
+        let r = fault_rates_between(&a, &b, 1).unwrap();
+        assert_eq!(r.retries, None);
+        assert_eq!(r.beacon_loss, None);
+        // the interface counters did not go back: they still give their 0
+        assert_eq!((r.errors, r.drops), (Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn missing_counters_stay_missing_and_one_half_of_a_pair_is_not_enough() {
+        let t0 = Instant::now();
+        // Windows: no retries, no beacon loss
+        let a = faults(t0, None, (0, 0), (0, 0));
+        let b = faults(t0 + Duration::from_secs(1), None, (3, 0), (0, 0));
+        let r = fault_rates_between(&a, &b, 1).unwrap();
+        assert_eq!((r.retries, r.beacon_loss), (None, None));
+        assert_eq!(r.errors, Some(3.0));
+        // Android: nothing at all
+        let none = Faults::of(&LinkStats::default(), t0 + Duration::from_secs(2));
+        assert!(fault_rates_between(&b, &none, 2).is_none());
+        // only the receive side of the errors
+        let half = Faults::of(
+            &LinkStats {
+                rx_errors: Some(4),
+                ..Default::default()
+            },
+            t0 + Duration::from_secs(3),
+        );
+        assert!(!half.any());
+        // no time between two readings: no rate
+        assert!(fault_rates_between(&a, &a, 1).is_none());
     }
 
     #[test]

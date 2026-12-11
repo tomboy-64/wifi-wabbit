@@ -19,7 +19,10 @@ use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
 
-use crate::graphs::{RATE_TIP, rate_graph, rate_summary, rssi_summary, section};
+use crate::graphs::{
+    FAULT_TIP, RATE_TIP, fault_graph, fault_summary, rate_graph, rate_summary, rssi_summary,
+    section,
+};
 use crate::theme::*;
 
 pub type SharedSettings = Arc<Mutex<Settings>>;
@@ -292,6 +295,30 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
             true,
             &rate_summary(&st.rate_history),
             |ui| rate_graph(ui, &st.rate_history, st.stats.rx_bytes.is_some(), 110.0),
+        );
+
+        // None of these counters (Android): the graph says so instead of waiting for samples.
+        let no_fault_counters = st.stats.retries.is_none()
+            && st.stats.beacon_loss.is_none()
+            && st.stats.rx_errors.is_none()
+            && st.stats.rx_dropped.is_none();
+        ui.add_space(8.0);
+        section(
+            ui,
+            "faults",
+            "Errors",
+            FAULT_TIP,
+            false,
+            &fault_summary(&st.fault_history),
+            |ui| {
+                fault_graph(
+                    ui,
+                    &st.fault_history,
+                    no_fault_counters
+                        .then_some("not measurable: no retry or error counters on this platform"),
+                    110.0,
+                )
+            },
         );
 
         ui.add_space(8.0);

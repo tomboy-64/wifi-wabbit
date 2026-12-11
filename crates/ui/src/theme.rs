@@ -29,6 +29,13 @@ pub const WARN: Color32 = Color32::from_rgb(240, 192, 64);
 /// Download (rx) is [`PASSIVE`] blue, upload (tx) this pink: two lines that stay apart for
 /// everyone, and neither is a status colour.
 pub const RATE_UP: Color32 = Color32::from_rgb(232, 138, 214);
+/// The lines of the errors graph. Retries are the amber of a warning, errors the red of a fault;
+/// beacon loss and drops get two colours that are neither, and apart from the blue and pink of the
+/// data-rate graph.
+pub const FAULT_RETRIES: Color32 = WARN;
+pub const FAULT_BEACON: Color32 = Color32::from_rgb(176, 148, 255);
+pub const FAULT_ERRORS: Color32 = BAD;
+pub const FAULT_DROPS: Color32 = Color32::from_rgb(90, 210, 170);
 
 // ───────────────────────── Type scale (points) ─────────────────────────
 
