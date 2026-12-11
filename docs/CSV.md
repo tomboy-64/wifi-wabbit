@@ -1,6 +1,6 @@
 # CSV reference
 
-Version 0.8.14
+Version 0.8.15
 
 wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell

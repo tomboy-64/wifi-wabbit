@@ -12,7 +12,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.8.14)
+## 0. Status (version 0.8.15)
 
 | Component | Status |
 |---|---|
@@ -183,12 +183,12 @@ Mapping of the seven NetHawk functional areas:
 | 3 | Current connection (500 ms) | connection card, RSSI history, counters | `connection` |
 | 4 | Access points of the connected SSID | AP table with k/v/r chips (green check offered, red cross not offered, blue ? unknown; tooltips say what k, v, r do) and a channel tooltip (width, area, E1b); **remembered across scans** with a "last seen" age (see below) | `own_ssid_aps` |
 | 5 | Other detected Wi-Fi networks | foreign-network table, hidden SSIDs | `other_networks` |
-| 6 | Recording & log analysis (CSV, reason code) | sink + log panel | `log`, `recording_info` |
+| 6 | Recording & log analysis (CSV, reason code) | sink + log pane (opened by the Log button, H5) | `log`, `recording_info` |
 | 7 | Collapsible network/online-check panel | card in the page flow | `network_details`, `active_probe` |
 
 In addition to NetHawk: finding texts (`findings`), anomalies, capability display, Linux/Android.
 
-**Responsive layout:** one continuous layout instead of modes — 1, 2 or 3 columns depending on window width (one column per 380 points), every card always present, one scrolling page. At one column a jump bar `Live · Roaming · Scan · Active · Log` scrolls to the section. Details: H5.
+**Responsive layout:** one continuous layout instead of modes — 1, 2 or 3 columns depending on window width (one column per 380 points), every card always present, one scrolling page. At one column a jump bar `Live · Roaming · Scan · Active` scrolls to the section. The log is not on the page: the Log button opens it (since 0.8.15). Details: H5.
 
 ---
 
@@ -607,9 +607,10 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 **What:** Everything stays readable and everything stays reachable — on a 4K monitor as well as on a 320-point phone or a landscape phone. The UI does this with one continuous layout, not with modes:
 
 - **Type scale:** the whole scale is replaced (small 13.5, body 15, monospace 14.5, heading 20 pt; egui's defaults of 9 pt for small text were the cause of unreadable table headers). Nothing in the UI is set below 13.5 pt; table headers and the counters card use the same sizes as the rest.
-- **Columns by width:** 1, 2 or 3 columns, one per 380 points. No card is ever hidden or moved behind a tab; at one column the page is a single scrolling list with a jump bar (`Live · Roaming · Scan · Active · Log`) that scrolls to the section.
+- **Columns by width:** 1, 2 or 3 columns, one per 380 points. No card is ever hidden or moved behind a tab; at one column the page is a single scrolling list with a jump bar (`Live · Roaming · Scan · Active`, then the Log button) that scrolls to the section. The column count follows the width the page has, which is less than the window while the log panel is open.
 - **Cards adapt to their own width,** not to the window: key/value tables switch to stacked rows (key above value), the AP table becomes a compact list, the counters grid reduces its columns. A narrow column in a wide window is therefore as readable as a phone.
-- **Short windows** (< 480 points high, e.g. a landscape phone): the header scrolls with the page and the log becomes a card instead of a docked panel, so content gets the full height. The docked log appears only in windows ≥ 880 points high with two or more columns.
+- **Short windows** (< 480 points high, e.g. a landscape phone): the header scrolls with the page, so content gets the full height.
+- **The log is the one thing that is not on the page (0.8.15).** Until 0.8.14 it was a card at the end of the page, or a panel docked at the bottom in windows ≥ 880 points high. Now the **Log** button – first item of the title row, last item of the jump bar – opens it; it is closed at every start. **From 960 points of window width** (a third of that, 320, is about the least a log line needs) it is a panel on the left under the title row: at least a third of the window, at most two thirds, resizable, and the page keeps the rest and reflows (`columns_for` gets the remaining width; 3 columns can become 2 or 1, and the jump bar then sits under the page only). **Below 960 points** (phones, tablets in portrait, narrow windows, large text sizes) it is a pane of its own that replaces the page; the title row stays pinned, and a section button of the jump bar closes it and scrolls. Both have their own **Close** button, because the title row can scroll away in short windows. **Esc** and Android's **Back** (winit reports it as `NamedKey::BrowserBack`, egui-winit as `Key::BrowserBack`) close it; Esc is left to a focused text field and to an open pop-up (the adapter list) first, and nothing is consumed while the log is closed – Back then does what it did before. If the window changes size while the log is open it switches between panel and pane, still open. **Unseen lines:** the button counts the warnings and errors newer than the newest line seen while the log was open (amber for warnings, red when an error is among them) and is red for a CSV write error (`csv_error`, which was visible only in the log before). The state is not stored: closed, width reset at every start. The Back handling has not been tried on a phone.
 - **Text size is the escape hatch:** `A-` / `%` / `A+` in the header (and Ctrl +/-/0 on desktop) zoom everything in 10 % steps; the layout reflows into fewer columns instead of shrinking or clipping. Header items and badges wrap as whole widgets and are never cut off at the window edge.
 
 **RSSI graph:** y-axis in dBm with the quality thresholds at -60 and -70 dBm (green / yellow / red zones), a time axis ("2 min ago … now") backed by real timestamps (120 s window), and the current value as a label at the line's end. The row label has a tooltip explaining RSSI (units, direction of the scale, rule of thumb, what RSSI does not include). The *Signal* row shows dBm, a percentage and a quality word in the same color, plus a bar.
