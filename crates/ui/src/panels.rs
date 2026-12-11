@@ -88,6 +88,10 @@ pub fn timeline(ui: &mut Ui, st: &UiState) {
         }
         // A time axis: scrolls horizontally, the newest AP stays in view.
         ScrollArea::horizontal().id_salt("timeline").stick_to_right(true).show(ui, |ui| {
+            // egui wraps the content of a scroll area at the edge of its viewport; a card past
+            // that edge (the newest one, once the timeline has scrolled) would get one character
+            // per line. A time axis scrolls instead of wrapping.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.horizontal(|ui| {
                 let last = st.visits.len() - 1;
                 for (i, v) in st.visits.iter().enumerate() {
@@ -1996,6 +2000,39 @@ mod tests {
         // not in any scan yet: the channel is named, the width is not claimed
         let t = connection_channel_tip(&state_with(vec![], None), &c);
         assert!(t.contains("Width: not known"), "{t}");
+    }
+
+    #[test]
+    fn the_newest_timeline_card_keeps_its_width_when_the_timeline_has_scrolled() {
+        // egui lets the content of a scroll area wrap at the edge of its viewport. Once the cards
+        // were wider than the card and the timeline had scrolled to the newest, that edge lay
+        // left of the newest card, and its texts wrapped to one character per line.
+        let ctx = egui::Context::default();
+        let mut st = UiState::default();
+        for i in 0..8u8 {
+            st.visits.push(Visit {
+                bssid: Bssid([0, 0, 0, 0, 0, i]),
+                ssid: "Corp".into(),
+                since: now_ms(),
+                roam: None,
+                probe: ProbeState::Pending,
+                probe_id: None,
+            });
+        }
+        let mut height = 0.0;
+        for _ in 0..5 {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 700.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                height = ui.scope(|ui| timeline(ui, &st)).response.rect.height();
+            });
+            out.textures_delta.clear(); // nothing is painted here
+        }
+        // one card is about 100 points high (the squeezed one was several times that)
+        assert!(height < 200.0, "timeline is {height} points high");
     }
 
     fn channel(freq_mhz: u32, disabled: bool) -> AdapterChannel {
