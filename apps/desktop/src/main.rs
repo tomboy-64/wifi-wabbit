@@ -12,6 +12,10 @@
 //!   wifi-wabbit --sim              # simulation, desktop profile
 //!   wifi-wabbit --android-profile  # simulation with Android gaps ("not measurable")
 //!   wifi-wabbit --size 400x800     # initial window size in points (layout checks, screenshots)
+//!   wifi-wabbit --tcp-helper PORT TOKEN
+//!                                  # Windows only, started by wifi-wabbit itself with administrator
+//!                                  # rights (the user confirmed the prompt): measures TCP statistics
+//!                                  # for the window program over a loopback connection, no window
 
 // Release build on Windows: a window program, no console box next to it. (Debug builds keep the
 // console for `cargo run`.) Errors then go to a message box – see `show_fatal`.
@@ -144,6 +148,15 @@ fn window_size() -> Option<[f32; 2]> {
 }
 
 fn main() -> eframe::Result {
+    // The second copy that wifi-wabbit starts with administrator rights to measure TCP statistics
+    // (after the user said yes to Windows' prompt): no window, no panic box, nothing else.
+    #[cfg(windows)]
+    if let Some((port, token)) = wifi_wabbit_core::tcp_helper::parse_args(std::env::args()) {
+        std::process::exit(wifi_wabbit_backend_windows::helper::run_helper(
+            port, &token,
+        ));
+    }
+
     // Release builds abort on a panic and have no console: say why before the process ends.
     #[cfg(windows)]
     {

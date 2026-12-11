@@ -6,6 +6,7 @@
 mod app;
 mod graphs;
 mod panels;
+mod tcp_helper_ui;
 mod theme;
 
 pub use app::WabbitApp;

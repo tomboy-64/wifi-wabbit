@@ -302,7 +302,7 @@ The TCP values – what the adapter's own TCP connections experience; **nothing 
 
 | column | type | meaning |
 |---|---|---|
-| `tcp_rtt_ms` | float, 1 decimal | median of the smoothed round-trip times of the established TCP connections of this adapter that received an ACK in the last 10 s. It includes the path to the **peer** (often on the internet), so it is not a pure Wi-Fi figure: a rise at the same moment as `retries` points at the radio, a rise alone at the network behind it. Linux (no privileges) and Windows (**only when the program runs as administrator**); empty on Android, and while no connection was active |
+| `tcp_rtt_ms` | float, 1 decimal | median of the smoothed round-trip times of the established TCP connections of this adapter that received an ACK in the last 10 s. It includes the path to the **peer** (often on the internet), so it is not a pure Wi-Fi figure: a rise at the same moment as `retries` points at the radio, a rise alone at the network behind it. Linux (no privileges) and Windows (**only when the program runs as administrator or the user enabled the helper with administrator rights** – the button "Enable TCP statistics …"); empty on Android, and while no connection was active |
 | `tcp_retrans_pct` | float, 2 decimals | retransmitted ÷ sent segments of those connections over the last 10 s, in per cent; empty with fewer than 20 segments in the window ("too little traffic") |
 | `tcp_connections` | int | how many connections the two values rest on; `0` = measurable but nothing is active (both values are empty then); empty = not measurable |
 
@@ -493,7 +493,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
   after a deauthentication or disassociation), never on Android.
 * **The TCP values are about the host's traffic, not the Wi-Fi hop.** `tcp_rtt_ms` includes the
   path to the peer; with an idle machine the columns are empty (`tcp_connections` says why); on
-  Windows they need administrator rights; they are refreshed about once a second.
+  Windows they need administrator rights (the helper, see `tcp_rtt_ms`); they are refreshed about once a second.
 * **What the files do not contain:** the other access points of a scan (their signal, channels,
   load – so "was a better AP in reach" cannot be answered), the gateway, DNS servers, DHCP lease and
   proxy (only `ipv4`, and the DNS servers the check asked, `active_dns.server`), the adapter's MAC

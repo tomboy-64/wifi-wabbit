@@ -1,12 +1,41 @@
 //! Tooltip texts that say what a performance value is based on, or why it is missing.
 //! Pure, so the wording is tested.
 
+use wifi_wabbit_core::tcp_helper::TcpHelperStatus;
+
 use crate::tcpstats::{self, TcpStats};
 
 pub fn tcp_needs_admin() -> String {
     "Windows lets only administrators read the round-trip time and retransmits of TCP connections. \
-     Start wifi-wabbit with \"Run as administrator\" to measure them (nothing is sent either way)."
+     Use \"Enable TCP statistics\" below the counters (a helper with administrator rights does the \
+     measuring), or start wifi-wabbit with \"Run as administrator\". Nothing is sent either way."
         .into()
+}
+
+/// Why there are no TCP values while the program is not an administrator, by what the helper is
+/// doing.
+pub fn tcp_without_helper(status: &TcpHelperStatus) -> String {
+    match status {
+        TcpHelperStatus::Starting => {
+            "Waiting for Windows' prompt: answer it to switch TCP statistics on.".into()
+        }
+        TcpHelperStatus::Active => {
+            "The administrator helper is running; its first reading for this adapter follows in a \
+             moment."
+                .into()
+        }
+        TcpHelperStatus::Declined => format!(
+            "Windows' prompt was answered with No. {}",
+            tcp_needs_admin()
+        ),
+        TcpHelperStatus::Failed(why) => {
+            format!(
+                "The administrator helper stopped ({why}). {}",
+                tcp_needs_admin()
+            )
+        }
+        TcpHelperStatus::Idle | TcpHelperStatus::NotNeeded => tcp_needs_admin(),
+    }
 }
 
 pub fn tcp_note(s: &TcpStats, switched_on: u32, unreadable: u32) -> String {
@@ -87,5 +116,19 @@ mod tests {
             "{n}"
         );
         assert!(tcp_needs_admin().contains("Run as administrator"));
+        assert!(tcp_needs_admin().contains("Enable TCP statistics"));
+    }
+    #[test]
+    fn without_administrator_rights_the_note_follows_what_the_helper_is_doing() {
+        let n = |s: TcpHelperStatus| tcp_without_helper(&s);
+        assert!(n(TcpHelperStatus::Idle).contains("Enable TCP statistics"));
+        assert!(n(TcpHelperStatus::Starting).contains("Waiting for Windows' prompt"));
+        assert!(n(TcpHelperStatus::Active).contains("first reading"));
+        let declined = n(TcpHelperStatus::Declined);
+        assert!(
+            declined.contains("answered with No") && declined.contains("Enable TCP statistics")
+        );
+        let failed = n(TcpHelperStatus::Failed("boom".into()));
+        assert!(failed.contains("(boom)") && failed.contains("Run as administrator"));
     }
 }

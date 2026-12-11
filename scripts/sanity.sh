@@ -128,6 +128,7 @@ unsafe_allowed=(
   crates/backend-windows/src/bss.rs
   crates/backend-windows/src/elevate.rs
   crates/backend-windows/src/estats.rs
+  crates/backend-windows/src/helper.rs
   crates/backend-windows/src/iphlp.rs
   crates/backend-windows/src/msgbox.rs
   crates/backend-windows/src/netinfo.rs

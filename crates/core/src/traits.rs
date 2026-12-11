@@ -77,6 +77,13 @@ pub trait LinkStatsSource: Send + Sync {
 
 pub trait PerformanceSource: Send + Sync {
     fn sample(&self, iface: &str) -> BResult<PerformanceSample>;
+
+    /// The helper that measures with administrator rights for the unelevated program, on a
+    /// platform where TCP statistics need them (Windows); `None` everywhere else, and where the
+    /// program has those rights itself.
+    fn helper(&self) -> Option<&crate::tcp_helper::TcpHelper> {
+        None
+    }
 }
 
 /// Deliberately **active** and separate. Must be bound to the selected

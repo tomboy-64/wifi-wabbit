@@ -16,6 +16,7 @@ use crate::dns_probe::{self, DnsCheck, DnsOptions, ServerCheck};
 use crate::events::DiagEvent;
 use crate::models::*;
 use crate::sink::*;
+use crate::tcp_helper::TcpHelperStatus;
 use crate::traits::*;
 
 mod series;
@@ -66,6 +67,9 @@ pub struct Settings {
     pub dns_domain: String,
     /// Run the selected checks now (UI sets, worker clears).
     pub check_now: bool,
+    /// Start (`Some(true)`) or stop (`Some(false)`) the helper that measures TCP statistics with
+    /// administrator rights (UI sets, worker clears).
+    pub tcp_helper_request: Option<bool>,
 }
 
 impl Default for Settings {
@@ -79,6 +83,7 @@ impl Default for Settings {
             dns_enabled: true,
             dns_domain: dns_probe::DEFAULT_DOMAIN.into(),
             check_now: false,
+            tcp_helper_request: None,
         }
     }
 }
@@ -346,6 +351,8 @@ pub struct UiState {
     /// (rx, tx) in bit/s – from byte counters, no traffic of our own (C1).
     pub throughput_bps: Option<(f64, f64)>,
     pub perf: PerformanceSample,
+    /// The helper for TCP statistics (Windows without administrator rights); `NotNeeded` elsewhere.
+    pub tcp_helper: TcpHelperStatus,
     /// (timestamp, dBm) of the last [`RSSI_WINDOW_MS`].
     pub rssi_history: VecDeque<(TimestampMs, i16)>,
     /// The data rate of every tick of the last [`RATE_WINDOW_MS`] (graph under the RSSI graph).
@@ -388,6 +395,7 @@ impl Monitor {
         let state = Arc::new(Mutex::new(UiState {
             source_label: src.label.clone(),
             simulated: src.simulated,
+            tcp_helper: helper_status(&src),
             ..Default::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1029,6 +1037,13 @@ impl AssocTracker {
     }
 }
 
+/// What the helper for TCP statistics is doing (`NotNeeded` where the platform has none).
+fn helper_status(src: &Sources) -> TcpHelperStatus {
+    src.performance
+        .helper()
+        .map_or(TcpHelperStatus::NotNeeded, |h| h.status())
+}
+
 struct Worker {
     src: Sources,
     settings: Arc<Mutex<Settings>>,
@@ -1332,6 +1347,19 @@ impl Worker {
         };
         self.last_faults = Some(faults);
 
+        // The helper for TCP statistics: the UI's request, then what it is doing now.
+        if let Some(on) = cfg.tcp_helper_request {
+            lock(&self.settings).tcp_helper_request = None;
+            if let Some(h) = self.src.performance.helper() {
+                if on {
+                    h.start();
+                } else {
+                    h.stop();
+                }
+            }
+        }
+        let tcp_helper = helper_status(&self.src);
+
         // An error is a reason, not a blank: the counters show it as the tooltip of "not measurable".
         let perf = self
             .src
@@ -1355,6 +1383,7 @@ impl Worker {
         {
             let mut st = lock(&self.state);
             st.connection = conn.clone();
+            st.tcp_helper = tcp_helper;
             st.stats = stats;
             st.stats_err = stats_err;
             st.throughput_bps = throughput;

@@ -11,7 +11,7 @@ It is a Rust re-implementation of the idea of [NetHawk](https://service-doku.de/
 | Platform | How |
 |---|---|
 | **Linux** | `.deb` (Ubuntu 22.04 / Debian 12 or newer), Arch package, or the `.tar.gz`: unpack and run `./wifi-wabbit`. Needs X11 or Wayland with OpenGL. |
-| **Windows** | the installer (`…-setup.exe`, for all users or the current user) or the portable `.zip`. TCP round-trip times and retransmits need administrator rights; everything else does not. |
+| **Windows** | the installer (`…-setup.exe`, for all users or the current user) or the portable `.zip`. TCP round-trip times and retransmits need administrator rights: the button "Enable TCP statistics …" below the counters starts a small helper for that after an explanation and Windows' own prompt; the program itself stays a normal one, and everything else needs no rights. |
 | **Android** | the `.apk` (arm64). It asks for the location permission – Android hides the network name, access point address and scan list without it. |
 | **From source** | `cargo run -p wifi-wabbit` (needs the Rust toolchain). `--sim` starts a simulation without any Wi-Fi, `--android-profile` simulates the gaps of Android, `--size 400x800` sets the window size. |
 

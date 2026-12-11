@@ -21,6 +21,8 @@ pub mod elevate;
 #[cfg(windows)]
 pub mod estats;
 #[cfg(windows)]
+pub mod helper;
+#[cfg(windows)]
 pub mod iphlp;
 #[cfg(windows)]
 pub mod msgbox;

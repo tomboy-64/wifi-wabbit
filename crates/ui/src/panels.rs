@@ -18,6 +18,7 @@ use wifi_wabbit_core::correlator::RoamingEvent;
 use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
+use wifi_wabbit_core::tcp_helper::TcpHelperStatus;
 
 use crate::graphs::{
     FAULT_TIP, RATE_TIP, TCP_GRAPH_TIP, fault_graph, fault_summary, rate_graph, rate_summary,
@@ -167,7 +168,9 @@ fn roam_ft_text(ft: Option<bool>, inferred: Option<bool>) -> (&'static str, &'st
 
 // ───────────────────────── 3 · Current connection ─────────────────────────
 
-pub fn connection(ui: &mut Ui, st: &UiState) {
+pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
+    // The question before Windows' prompt (open only after "Enable TCP statistics …").
+    crate::tcp_helper_ui::dialog(ui.ctx(), &st.tcp_helper, settings);
     card(ui, "Current connection", Some(Axis::Passive), |ui| {
         let Some(c) = &st.connection else {
             ui.add(
@@ -350,6 +353,10 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
         ui.label(muted("Counters & passive performance"));
         ui.add_space(2.0);
         counters(ui, st);
+        if st.tcp_helper != TcpHelperStatus::NotNeeded {
+            ui.add_space(4.0);
+            crate::tcp_helper_ui::controls(ui, &st.tcp_helper, settings);
+        }
     });
 }
 
@@ -1788,6 +1795,57 @@ mod tests {
             tx_mbps: None,
             link_width_mhz: None,
         }
+    }
+
+    /// Every text the card drew in its last of a few frames.
+    fn card_texts(st: &UiState, settings: &SharedSettings) -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 3000.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| connection(ui, st, settings));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut texts = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        texts
+    }
+
+    #[test]
+    fn the_connection_card_offers_the_helper_only_where_the_platform_has_one() {
+        let settings: SharedSettings = Arc::new(Mutex::new(Settings::default()));
+        let mut st = UiState {
+            connection: Some(conn(1, Band::Ghz5, 5180)),
+            ..Default::default()
+        };
+        let has = |t: &[String], w: &str| t.iter().any(|x| x.contains(w));
+        let t = card_texts(&st, &settings);
+        assert!(!has(&t, "TCP statistics are"), "no helper needed: {t:?}");
+        assert!(!has(&t, "Enable TCP statistics"));
+
+        st.tcp_helper = TcpHelperStatus::Idle;
+        let t = card_texts(&st, &settings);
+        assert!(has(&t, "TCP statistics are off"), "{t:?}");
+        assert!(has(&t, "Enable TCP statistics …"), "{t:?}");
+
+        st.tcp_helper = TcpHelperStatus::Active;
+        let t = card_texts(&st, &settings);
+        assert!(has(&t, "TCP statistics are on") && has(&t, "Stop"), "{t:?}");
     }
 
     #[test]
