@@ -170,7 +170,7 @@ The correlator keeps a sliding window (default 10 s **before** the event) and en
 
 What a platform does not deliver is `None` (counters) or `Feature::NotMeasurable` (capabilities) — **never `0` or `false`**.
 
-- **UI:** shows "not measurable" (italic, grey). Capability chips are a bold neutral letter followed by a bold mark: green check (offered), red cross (not offered), blue `?` (not measurable); `~k` = inference, not a measurement (not produced so far). The check and the cross are drawn as lines, the bold letters by a second pass one pixel to the right (egui ships no bold font). A dotted underline marks the tooltip, here and on channels, band entries and the two column heads.
+- **UI:** shows "not measurable" (italic, grey). Capability chips are the letter as ordinary grey text of the row (since 0.8.15; before that a bold neutral letter) followed by a bold mark: green check (offered), red cross (not offered), blue `?` (not measurable); `~k` = inference, not a measurement (not produced so far). The check and the cross are drawn as lines, the bold `?` by a second pass one pixel to the right (egui ships no bold font). A dotted underline marks the tooltip, here and on channels, band entries and the two column heads.
 - **CSV:** empty cell, no field that suggests a measurement that does not exist.
 - **Correlator:** missing counters stay `None`; the finding text says "ohne verfügbare Zählerdaten" ("without available counter data").
 

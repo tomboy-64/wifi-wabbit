@@ -439,9 +439,10 @@ enum Mark {
     Nothing,
 }
 
-/// k/v/r chip: the letter in bold, then a bold mark – a green check = offered (read from the
-/// beacon), a red cross = the beacon was read and does not offer it, a blue `?` = could not be
-/// determined. The letter itself stays neutral, so the meaning does not rest on red against
+/// k/v/r chip: the letter in the regular grey text of the row (proportional font, like the
+/// channel and the standard next to it), then a bold mark – a green check = offered (read from
+/// the beacon), a red cross = the beacon was read and does not offer it, a blue `?` = could not
+/// be determined. The letter itself stays neutral, so the meaning does not rest on red against
 /// green. A dotted underline says that there is a tooltip. `explain` says what the feature
 /// does; `detail` is the bit-level evidence.
 pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Option<&str>) {
@@ -484,7 +485,12 @@ pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Op
     let font = FontId::new(MONO, FontFamily::Monospace);
     let lay = |t: &str, c: Color32| ui.painter().layout_no_wrap(t.to_string(), font.clone(), c);
     let tilde_g = tilde.map(|c| (lay("~", c), c));
-    let letter_g = lay(letter, TEXT);
+    // the letter is ordinary text of the row: body font, muted, not smeared
+    let letter_g = ui.painter().layout_no_wrap(
+        letter.to_string(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        MUTED,
+    );
     let question_g = matches!(mark, Mark::Question).then(|| lay("?", PASSIVE));
     const GAP: f32 = 3.0;
     const SHAPE: f32 = 8.0; // width and height of the check and the cross
@@ -507,7 +513,7 @@ pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Op
             bold(pos2(x, rect.top()), g, *c);
             x += g.size().x;
         }
-        bold(pos2(x, rect.top()), &letter_g, TEXT);
+        p.galley(pos2(x, rect.top()), letter_g.clone(), MUTED);
         x += letter_g.size().x + GAP;
         // The shapes sit on the lower part of the line, like lower-case letters.
         let cy = rect.center().y + 1.5;

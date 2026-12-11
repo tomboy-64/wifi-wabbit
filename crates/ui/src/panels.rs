@@ -982,11 +982,11 @@ fn ap_table(
                     );
                 });
             });
+            // the network's name has a line of its own (the table has a column for it)
+            if show_ssid {
+                ui.label(ap_ssid(a));
+            }
             ui.horizontal_wrapped(|ui| {
-                if show_ssid {
-                    ui.label(ap_ssid(a));
-                    ui.label(muted("·"));
-                }
                 let r = ui.add(
                     egui::Label::new(muted(format!(
                         "ch {} · {} · {}",
@@ -998,12 +998,11 @@ fn ap_table(
                 );
                 let tip = ap_channel_tip(a, adapter_blocks(details, a).as_deref());
                 tip_text(ui, r, MUTED, &tip);
+                ui.label(muted("·"));
                 cap_chips(ui, a);
                 if let Some(m) = age {
                     ui.label(muted("·"));
-                    ui.label(muted("seen"));
                     ui.label(age_text(*m));
-                    ui.label(muted("ago"));
                 }
             });
         }
@@ -2182,5 +2181,122 @@ mod tests {
                 .contains("association itself")
         );
         assert!(roam_ft_text(None, Some(true)).1.starts_with('~'));
+    }
+
+    /// Everything the UI drew as text in the last frame: the text, its font family and colour.
+    fn drawn_texts(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> Vec<(String, egui::FontFamily, egui::Color32)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::FontFamily, egui::Color32)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => {
+                    let f = &t.galley.job.sections[0].format;
+                    out.push((
+                        t.galley.text().to_string(),
+                        f.font_id.family.clone(),
+                        f.color,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn the_ap_rows_show_k_v_r_as_grey_text_after_a_dot_and_the_age_without_words() {
+        let mut st = UiState::default();
+        let now = now_ms();
+        let mut ap = ap_with(Band::Ghz5, 5180, RadioInfo::default());
+        ap.caps.k = Feature::Supported;
+        ap.caps.v = Feature::Supported;
+        ap.caps.r = Feature::NotSupported;
+        let mut other = ap.clone();
+        other.bssid = Bssid([0, 0, 0, 0, 0, 2]);
+        st.own_aps = vec![
+            OwnAp {
+                ap,
+                seen_at: now - 4_000,
+            },
+            OwnAp {
+                ap: other,
+                seen_at: now - 4_000,
+            },
+        ];
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| own_ssid_aps(ui, &st));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let t = drawn_texts(&shapes);
+        let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
+        // the letters: ordinary proportional text, grey – not the bold monospace of the marks
+        for letter in ["k", "v", "r"] {
+            let hit = t.iter().find(|(s, ..)| s == letter).expect(letter);
+            assert_eq!(hit.1, egui::FontFamily::Proportional, "{letter}");
+            assert_eq!(hit.2, MUTED, "{letter}");
+        }
+        // a centre dot stands in front of the k
+        let k = texts.iter().position(|s| *s == "k").unwrap();
+        assert_eq!(texts[k - 1], "·");
+        // the age is the bare time, behind a dot; "ago" stays in the line about the last scan
+        assert!(texts.contains(&"4 s"), "{texts:?}");
+        assert!(!texts.contains(&"seen"), "{texts:?}");
+        assert_eq!(
+            texts.iter().filter(|s| **s == "ago").count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(texts.contains(&"Alternatives last scanned"));
+    }
+
+    #[test]
+    fn in_other_networks_the_name_has_its_own_line() {
+        let mut st = UiState::default();
+        let mut ap = ap_with(Band::Ghz5, 5180, RadioInfo::default());
+        ap.ssid = Some("Corp-Guest".into());
+        st.aps = vec![ap];
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| other_networks(ui, &st));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let t = drawn_texts(&shapes);
+        let texts: Vec<&str> = t.iter().map(|(s, ..)| s.as_str()).collect();
+        let name = texts
+            .iter()
+            .position(|s| *s == "Corp-Guest")
+            .expect("the name");
+        // after the BSSID line, before the channel line, with no dot behind it
+        assert_eq!(texts[name - 1], "-60 dBm", "{texts:?}");
+        assert!(texts[name + 1].starts_with("ch "), "{texts:?}");
+        // no age in this card: nothing but the dot before the k
+        assert!(
+            !texts.contains(&"seen") && !texts.contains(&"ago"),
+            "{texts:?}"
+        );
     }
 }
