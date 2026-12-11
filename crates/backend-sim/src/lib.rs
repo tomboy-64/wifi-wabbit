@@ -511,10 +511,12 @@ impl Inner {
                     to
                 };
                 let a = &self.aps[to];
-                // a fresh connection: full handshake, no Fast Transition
+                // a fresh connection: full handshake, no Fast Transition; the association and the
+                // connect are one moment, so they carry one time
+                let ts = now_ms();
                 if tx
                     .send(DiagEvent::Association {
-                        ts: now_ms(),
+                        ts,
                         bssid: a.bssid,
                         facts: self.facts_of(false),
                     })
@@ -524,7 +526,7 @@ impl Inner {
                 }
                 if tx
                     .send(DiagEvent::Connect {
-                        ts: now_ms(),
+                        ts,
                         bssid: a.bssid,
                         ssid: a.ssid.unwrap_or("").into(),
                     })
@@ -552,9 +554,11 @@ impl Inner {
                 // a roam between two FT APs that was fast is a Fast Transition; the slow ones
                 // (and the outliers) were full handshakes – the simulation knows what it did
                 let was_ft = self.aps[from].ft && self.aps[to].ft && dur < 100;
+                // one moment, one time: two clock readings could differ by a millisecond
+                let ts = now_ms();
                 if tx
                     .send(DiagEvent::Association {
-                        ts: now_ms(),
+                        ts,
                         bssid: self.aps[to].bssid,
                         facts: self.facts_of(was_ft),
                     })
@@ -564,7 +568,7 @@ impl Inner {
                 }
                 if tx
                     .send(DiagEvent::Roam {
-                        ts: now_ms(),
+                        ts,
                         from: self.aps[from].bssid,
                         to: self.aps[to].bssid,
                         reason: None,

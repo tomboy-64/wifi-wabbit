@@ -20,8 +20,8 @@ use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
 
 use crate::graphs::{
-    FAULT_TIP, RATE_TIP, fault_graph, fault_summary, rate_graph, rate_summary, rssi_summary,
-    section,
+    FAULT_TIP, RATE_TIP, TCP_GRAPH_TIP, fault_graph, fault_summary, rate_graph, rate_summary,
+    rssi_summary, section, tcp_graph, tcp_summary,
 };
 use crate::theme::*;
 
@@ -318,6 +318,27 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
                         .then_some("not measurable: no retry or error counters on this platform"),
                     110.0,
                 )
+            },
+        );
+
+        // `tcp_active` is `None` where the platform cannot measure TCP at all (Android; Windows
+        // without administrator rights): the note says why. `Some(0)` = nothing is active.
+        let tcp_measurable = st.perf.tcp_active.is_some();
+        ui.add_space(8.0);
+        section(
+            ui,
+            "tcp",
+            "TCP",
+            TCP_GRAPH_TIP,
+            false,
+            &tcp_summary(&st.tcp_history, tcp_measurable),
+            |ui| {
+                let why = match (&st.perf.tcp_note, tcp_measurable) {
+                    (Some(note), false) => Some(note.as_str()),
+                    (None, false) => Some("not measurable on this platform"),
+                    (_, true) => Some("no TCP traffic in this window"),
+                };
+                tcp_graph(ui, &st.tcp_history, why, 110.0)
             },
         );
 

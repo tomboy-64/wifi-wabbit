@@ -36,6 +36,9 @@ pub const FAULT_RETRIES: Color32 = WARN;
 pub const FAULT_BEACON: Color32 = Color32::from_rgb(176, 148, 255);
 pub const FAULT_ERRORS: Color32 = BAD;
 pub const FAULT_DROPS: Color32 = Color32::from_rgb(90, 210, 170);
+/// The two lines of the TCP graph.
+pub const TCP_RTT: Color32 = Color32::from_rgb(190, 225, 100);
+pub const TCP_RETRANS: Color32 = Color32::from_rgb(255, 128, 96);
 
 // ───────────────────────── Type scale (points) ─────────────────────────
 

@@ -28,6 +28,8 @@ pub const RSSI_WINDOW_MS: i64 = 120_000;
 pub const RATE_WINDOW_MS: i64 = RSSI_WINDOW_MS;
 /// So does the graph of retries, beacon losses, errors and drops.
 pub const FAULT_WINDOW_MS: i64 = RSSI_WINDOW_MS;
+/// And the graph of the TCP round-trip time and retransmissions.
+pub const TCP_WINDOW_MS: i64 = RSSI_WINDOW_MS;
 const RSSI_MAX_SAMPLES: usize = 2400; // 2 min at the fastest poll (100 ms) is 1200
 const MAX_LOG: usize = 500;
 const MAX_LIST: usize = 200;
@@ -351,6 +353,9 @@ pub struct UiState {
     /// Retries, beacon losses, errors and drops per second of every tick of the last
     /// [`FAULT_WINDOW_MS`].
     pub fault_history: VecDeque<FaultRate>,
+    /// The TCP values of every tick of the last [`TCP_WINDOW_MS`], also the ticks without a value
+    /// (they are what ends a line).
+    pub tcp_history: VecDeque<TcpSample>,
     pub visits: Vec<Visit>,
     pub anomalies: VecDeque<Anomaly>,
     pub log: VecDeque<LogLine>,
@@ -496,6 +501,28 @@ fn rate_between(before: &Counts, now: &Counts, ts: TimestampMs) -> Option<RateSa
         rx_pps: packets(now.rx_packets, before.rx_packets),
         tx_pps: packets(now.tx_packets, before.tx_packets),
     })
+}
+
+/// The TCP values of one tick, for the graph. `None` = not measurable at that moment (no TCP
+/// traffic, too few segments for a percentage, or the platform cannot).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TcpSample {
+    pub ts: TimestampMs,
+    pub rtt_ms: Option<f64>,
+    pub retrans_pct: Option<f64>,
+    /// How many connections the values rest on (`Some(0)` = measurable, nothing active).
+    pub connections: Option<u32>,
+}
+
+impl TcpSample {
+    fn of(p: &PerformanceSample, ts: TimestampMs) -> Self {
+        Self {
+            ts,
+            rtt_ms: p.tcp_rtt_ms.map(f64::from),
+            retrans_pct: p.tcp_retrans_pct.map(f64::from),
+            connections: p.tcp_active,
+        }
+    }
 }
 
 /// How often per second the link had trouble over one tick: frames the adapter had to send again,
@@ -1249,6 +1276,7 @@ impl Worker {
             st.rssi_history.clear();
             st.rate_history.clear();
             st.fault_history.clear();
+            st.tcp_history.clear();
             st.anomalies.clear();
             st.probes.clear();
             st.dns_checks.clear();
@@ -1349,6 +1377,18 @@ impl Worker {
                 {
                     st.fault_history.pop_front();
                 }
+            }
+            push_capped(
+                &mut st.tcp_history,
+                TcpSample::of(&perf, now),
+                RSSI_MAX_SAMPLES,
+            );
+            while st
+                .tcp_history
+                .front()
+                .is_some_and(|s| now - s.ts > TCP_WINDOW_MS)
+            {
+                st.tcp_history.pop_front();
             }
             st.perf = perf;
             if let Some(r) = rssi {
@@ -2876,6 +2916,31 @@ mod tests {
         assert!(!half.any());
         // no time between two readings: no rate
         assert!(fault_rates_between(&a, &a, 1).is_none());
+    }
+
+    #[test]
+    fn a_tcp_sample_keeps_what_the_platform_measured() {
+        let p = PerformanceSample {
+            tcp_rtt_ms: Some(23.5),
+            tcp_retrans_pct: None,
+            tcp_active: Some(4),
+            tcp_note: Some("ignored".into()),
+        };
+        let s = TcpSample::of(&p, 9);
+        assert_eq!(
+            s,
+            TcpSample {
+                ts: 9,
+                rtt_ms: Some(23.5),
+                retrans_pct: None,
+                connections: Some(4)
+            }
+        );
+        let none = TcpSample::of(&PerformanceSample::default(), 10);
+        assert_eq!(
+            (none.rtt_ms, none.retrans_pct, none.connections),
+            (None, None, None)
+        );
     }
 
     #[test]

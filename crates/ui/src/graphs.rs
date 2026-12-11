@@ -14,7 +14,9 @@ use eframe::egui::{
     Stroke, Ui, pos2, vec2,
 };
 use wifi_wabbit_core::models::{TimestampMs, now_ms};
-use wifi_wabbit_core::monitor::{FAULT_WINDOW_MS, FaultRate, RATE_WINDOW_MS, RateSample};
+use wifi_wabbit_core::monitor::{
+    FAULT_WINDOW_MS, FaultRate, RATE_WINDOW_MS, RateSample, TCP_WINDOW_MS, TcpSample,
+};
 
 use crate::theme::*;
 
@@ -356,7 +358,15 @@ pub fn line_graph(ui: &mut Ui, g: &Graph, height: f32) {
         } else {
             g.unavailable.unwrap_or("waiting for samples …")
         };
-        p.text(plot.center(), Align2::CENTER_CENTER, msg, font, MUTED);
+        // a long reason wraps inside the plot instead of running out of it
+        let galley = p.layout(
+            msg.to_string(),
+            font,
+            MUTED,
+            (plot.width() - 16.0).max(40.0),
+        );
+        let at = plot.center() - galley.size() / 2.0;
+        p.galley(at, galley, MUTED);
         return;
     }
 
@@ -620,6 +630,86 @@ pub fn fault_summary(data: &VecDeque<FaultRate>) -> Vec<(String, Color32)> {
     out
 }
 
+// ───────────────────────── The TCP graph ─────────────────────────
+
+/// Explains the TCP graph (hint of its heading and hover text).
+pub const TCP_GRAPH_TIP: &str = "What the TCP connections of this computer over this adapter experience, over the last 2 minutes – \
+from the operating system's own TCP statistics, so passive: nothing is sent for it.\n\
+Round-trip time (left axis, solid): how long a packet and its acknowledgement need, the median of the connections that were active. \
+It covers the whole path to the servers you use, not just the Wi-Fi hop – a rise together with the retries in the Errors graph points at the radio, \
+a rise alone at the network behind it.\n\
+Retransmissions (right axis, dashed): the share of the segments sent in the last 10 s that had to be sent again, in per cent; \
+it only appears once there are at least 20 segments.\n\
+A gap in a line means nothing was measurable at that moment (no TCP traffic). Click an entry above the graph to hide or show its line.";
+
+const TCP_ID: &str = "tcp";
+
+/// The two lines of the TCP graph: round-trip time (ms) and retransmissions (%).
+pub fn tcp_lines(data: &VecDeque<TcpSample>) -> Vec<Line> {
+    let line = |id, label, color, side, get: &dyn Fn(&TcpSample) -> Option<f64>| Line {
+        id,
+        label,
+        color,
+        side,
+        points: data.iter().map(|s| (s.ts, get(s))).collect(),
+    };
+    vec![
+        line("rtt", "Round trip", TCP_RTT, Side::Left, &|s| s.rtt_ms),
+        line(
+            "retrans",
+            "Retransmissions",
+            TCP_RETRANS,
+            Side::Right,
+            &|s| s.retrans_pct,
+        ),
+    ]
+}
+
+/// `unavailable`: why there is nothing to show, if the platform cannot measure it.
+pub fn tcp_graph(ui: &mut Ui, data: &VecDeque<TcpSample>, unavailable: Option<&str>, height: f32) {
+    let lines = tcp_lines(data);
+    line_graph(
+        ui,
+        &Graph {
+            id: TCP_ID,
+            window_ms: TCP_WINDOW_MS,
+            left: AxisSpec {
+                unit: "ms",
+                floor: 5.0,
+            },
+            right: Some(AxisSpec {
+                unit: "%",
+                floor: 0.5,
+            }),
+            lines: &lines,
+            unavailable,
+            tip: TCP_GRAPH_TIP,
+        },
+        height,
+    );
+}
+
+/// The latest reading, for the header of a collapsed section.
+pub fn tcp_summary(data: &VecDeque<TcpSample>, measurable: bool) -> Vec<(String, Color32)> {
+    let Some(s) = data.back() else {
+        return vec![("no data yet".into(), MUTED)];
+    };
+    if !measurable {
+        return vec![("not measurable".into(), MUTED)];
+    }
+    let mut out = Vec::new();
+    if let Some(v) = s.rtt_ms {
+        out.push((format!("Round trip {} ms", value_text(v)), TCP_RTT));
+    }
+    if let Some(v) = s.retrans_pct {
+        out.push((format!("Retransmissions {} %", value_text(v)), TCP_RETRANS));
+    }
+    if out.is_empty() {
+        out.push(("no TCP traffic".into(), MUTED));
+    }
+    out
+}
+
 // ───────────────────────── The collapsible section ─────────────────────────
 
 /// A heading with a triangle; clicking the triangle, the title or the values toggles the body.
@@ -874,6 +964,97 @@ mod tests {
         let texts: Vec<_> = w.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(texts, ["Errors 2.00", "Drops 0.00 /s"]);
         assert_eq!(fault_summary(&VecDeque::new())[0].0, "no data yet");
+    }
+
+    fn tcp(n: i64, rtt: Option<f64>, retrans: Option<f64>) -> VecDeque<TcpSample> {
+        let now = now_ms();
+        (0..n)
+            .map(|i| TcpSample {
+                ts: now - (n - 1 - i) * 500,
+                rtt_ms: rtt,
+                retrans_pct: retrans,
+                connections: Some(3),
+            })
+            .collect()
+    }
+
+    fn tcp_texts(data: &VecDeque<TcpSample>, unavailable: Option<&str>) -> Vec<String> {
+        texts_of(&ctx(), 420.0, |ui| tcp_graph(ui, data, unavailable, 110.0))
+    }
+
+    #[test]
+    fn the_tcp_graph_has_milliseconds_on_the_left_and_per_cent_on_the_right() {
+        // 23 ms → steps of 10 (floor 5, 23/4 = 5.75); 1.8 % → steps of 0.5
+        let t = tcp_texts(&tcp(20, Some(23.0), Some(1.8)), None);
+        for want in [
+            "ms",
+            "%",
+            "Round trip",
+            "Retransmissions",
+            "10",
+            "20",
+            "30",
+            "40",
+            "0.5",
+            "1.0",
+            "1.5",
+            "2.0",
+        ] {
+            assert!(has(&t, want), "{want} in {t:?}");
+        }
+    }
+
+    #[test]
+    fn a_tcp_line_without_values_is_not_in_the_legend() {
+        // too little traffic for a percentage: only the round trip
+        let t = tcp_texts(&tcp(20, Some(23.0), None), None);
+        assert!(
+            has(&t, "Round trip") && !has(&t, "Retransmissions"),
+            "{t:?}"
+        );
+        assert!(!has(&t, "%"), "no right axis without a line on it: {t:?}");
+    }
+
+    #[test]
+    fn the_tcp_graph_gives_the_reason_when_nothing_was_measurable() {
+        let note = "Windows lets only administrators read the round-trip time and retransmits of TCP connections. \
+Start wifi-wabbit with \"Run as administrator\" to measure them (nothing is sent either way).";
+        let t = tcp_texts(&tcp(20, None, None), Some(note));
+        assert!(has(&t, note), "{t:?}");
+        let t = tcp_texts(&VecDeque::new(), Some("no TCP traffic in this window"));
+        assert!(has(&t, "no TCP traffic in this window"), "{t:?}");
+    }
+
+    #[test]
+    fn the_tcp_summary_names_the_latest_values_or_the_reason() {
+        let s = tcp_summary(&tcp(3, Some(23.4), Some(0.5)), true);
+        let t: Vec<_> = s.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(t, ["Round trip 23.4 ms", "Retransmissions 0.50 %"]);
+        let s = tcp_summary(&tcp(3, None, None), true);
+        assert_eq!(s[0].0, "no TCP traffic");
+        assert_eq!(
+            tcp_summary(&tcp(3, None, None), false)[0].0,
+            "not measurable"
+        );
+        assert_eq!(tcp_summary(&VecDeque::new(), true)[0].0, "no data yet");
+    }
+
+    #[test]
+    fn a_gap_in_the_tcp_values_is_not_bridged() {
+        // the connection was idle for 5 ticks in the middle: two runs, not one line
+        let pts: Vec<(TimestampMs, Option<f64>)> = (0..15)
+            .map(|i| {
+                (
+                    i * 500,
+                    if (5..10).contains(&i) {
+                        None
+                    } else {
+                        Some(20.0)
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(runs(&pts).len(), 2);
     }
 
     #[test]
