@@ -713,8 +713,8 @@ pub fn tcp_summary(data: &VecDeque<TcpSample>, measurable: bool) -> Vec<(String,
 // ───────────────────────── The collapsible section ─────────────────────────
 
 /// A heading with a triangle; clicking the triangle, the title or the values toggles the body.
-/// While collapsed, `summary` (the latest values, in the colours of their lines) stands behind the
-/// title, so a closed graph still tells its numbers. `tip` explains the title on hover.
+/// `summary` (the latest values, in the colours of their lines) stands behind the title open or
+/// closed, so the numbers are there while the graph is shown too. `tip` explains the title on hover.
 pub fn section(
     ui: &mut Ui,
     id: &str,
@@ -726,7 +726,6 @@ pub fn section(
 ) {
     let sid = ui.make_persistent_id(("graph_section", id));
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), sid, default_open);
-    let open = state.is_open();
     let mut clicked = false;
     ui.horizontal_wrapped(|ui| {
         let (rect, arrow) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::click());
@@ -743,12 +742,10 @@ pub fn section(
         ));
         clicked |= arrow.clicked();
         clicked |= hint_label_resp(ui, title, Some(tip)).clicked();
-        if !open {
-            for (text, color) in summary {
-                clicked |= ui
-                    .add(egui::Label::new(RichText::new(text).color(*color)).sense(Sense::click()))
-                    .clicked();
-            }
+        for (text, color) in summary {
+            clicked |= ui
+                .add(egui::Label::new(RichText::new(text).color(*color)).sense(Sense::click()))
+                .clicked();
         }
     });
     if clicked {
@@ -1128,7 +1125,7 @@ Start wifi-wabbit with \"Run as administrator\" to measure them (nothing is sent
     }
 
     #[test]
-    fn a_collapsed_section_shows_its_values_and_not_its_body_an_open_one_the_body() {
+    fn a_section_shows_its_values_open_or_closed_and_its_body_only_when_open() {
         let summary = [("Down 4.00".to_string(), PASSIVE)];
         for (open, body_shown) in [(false, false), (true, true)] {
             let mut ran = false;
@@ -1142,8 +1139,8 @@ Start wifi-wabbit with \"Run as administrator\" to measure them (nothing is sent
             assert_eq!(ran, body_shown, "open = {open}");
             assert_eq!(has(&t, "BODY"), body_shown, "{t:?}");
             assert!(has(&t, "Data rate"), "{t:?}");
-            // the values stand behind the title only while the section is closed
-            assert_eq!(has(&t, "Down 4.00"), !open, "open = {open}: {t:?}");
+            // the values stand behind the title in both states
+            assert!(has(&t, "Down 4.00"), "open = {open}: {t:?}");
         }
     }
 

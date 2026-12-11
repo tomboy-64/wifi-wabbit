@@ -295,7 +295,7 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             "rate",
             "Data rate",
             RATE_TIP,
-            true,
+            false,
             &rate_summary(&st.rate_history),
             |ui| rate_graph(ui, &st.rate_history, st.stats.rx_bytes.is_some(), 110.0),
         );
