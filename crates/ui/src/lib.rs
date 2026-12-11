@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod graphs;
 mod panels;
 mod theme;
 

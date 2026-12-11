@@ -19,6 +19,7 @@ use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::monitor::*;
 
+use crate::graphs::{RATE_TIP, rate_graph, rate_summary, rssi_summary, section};
 use crate::theme::*;
 
 pub type SharedSettings = Arc<Mutex<Settings>>;
@@ -272,8 +273,26 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
         );
 
         ui.add_space(8.0);
-        hint_label(ui, "RSSI (dBm) over the last 2 minutes", Some(RSSI_TIP));
-        rssi_graph(ui, &st.rssi_history, 124.0);
+        section(
+            ui,
+            "signal",
+            "Signal (RSSI)",
+            RSSI_TIP,
+            true,
+            &rssi_summary(&st.rssi_history),
+            |ui| rssi_graph(ui, &st.rssi_history, 124.0),
+        );
+
+        ui.add_space(8.0);
+        section(
+            ui,
+            "rate",
+            "Data rate",
+            RATE_TIP,
+            true,
+            &rate_summary(&st.rate_history),
+            |ui| rate_graph(ui, &st.rate_history, st.stats.rx_bytes.is_some(), 110.0),
+        );
 
         ui.add_space(8.0);
         hint_label(ui, "Data rate over the last 2 minutes", Some(RATE_TIP));
