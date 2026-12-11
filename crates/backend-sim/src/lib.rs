@@ -606,6 +606,12 @@ impl ConnectionMonitor for SimBackend {
             ),
             proxy_note: Some("Checked:\n• simulation – no real settings are read".into()),
             adapter_channels: (self.profile == Profile::Desktop).then(sim_channels),
+            // The Android profile is a phone without 6 GHz, like many 5 GHz-only devices.
+            adapter_bands: if self.profile == Profile::AndroidLike {
+                vec![(Band::Ghz5, true), (Band::Ghz6, false)]
+            } else {
+                Vec::new()
+            },
         })
     }
 }

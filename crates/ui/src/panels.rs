@@ -197,18 +197,19 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
                         )))
                         .wrap(),
                     );
-                    tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), &channel_tip);
+                    tip_text(ui, r, MUTED, &channel_tip);
                     // The bands this network is offered on right now – where a roam could lead.
                     ui.horizontal_wrapped(|ui| {
                         ui.label(muted("network seen on").small());
                         for ((b, n), tip) in bands.iter().zip(&band_tips) {
                             let t = RichText::new(format!("{} ×{n}", b.label())).small();
-                            let r = ui.label(if *b == c.band {
-                                t.strong().color(PASSIVE)
-                            } else {
-                                t
-                            });
-                            tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), tip);
+                            let here = *b == c.band;
+                            // One piece: a wrapping row moves the whole entry, never half of it.
+                            let r = ui.add(
+                                egui::Label::new(if here { t.strong().color(PASSIVE) } else { t })
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                            tip_text(ui, r, if here { PASSIVE } else { MUTED }, tip);
                         }
                     });
                 })
@@ -247,9 +248,9 @@ const CHANNEL_TIP: &str = "Channel: the numbered slice of the band the AP transm
 Band: 2.4 GHz reaches far but is crowded and slow (only channels 1, 6 and 11 do not overlap). \
 5 GHz is faster and less crowded, with a shorter range. 6 GHz (Wi-Fi 6E / 7) is the cleanest and has the shortest range.\n\n\
 Network seen on: the bands in which access points of this network were seen during the last minute, \
-with their number (the band you are on is highlighted). It shows where a roam could lead. \
-It does not say which bands your adapter supports.\n\n\
-Hover the channel for the width of this AP and the channels available; hover a band entry for the access points seen there.";
+with their number (the band you are on is highlighted). It shows where a roam could lead.\n\n\
+Hover the channel for the width of this AP and the channels available; hover a band entry for the access points seen there \
+and for what your adapter can use in that band.";
 
 const STANDARD_TIP: &str = "The Wi-Fi generation of the current link as the OS reports it: \
 a/b/g = legacy, n = Wi-Fi 4, ac = Wi-Fi 5, ax = Wi-Fi 6 / 6E, be = Wi-Fi 7. \
@@ -402,8 +403,8 @@ calls and enterprise (802.1X) networks.";
 
 const KVR_HEAD_TIP: &str = "Roaming helpers the AP announces in its beacon: k = neighbour lists, v = steering by the AP, \
 r = fast key handover (hover a chip for details).\n\
-Green: offered. Red: the beacon was read and does not offer it. Grey: unknown (the beacon could not be read \
-here, e.g. Android before 11).\n\
+Green check: offered. Red cross: the beacon was read and does not offer it. Blue ?: unknown (the beacon could \
+not be read here, e.g. Android before 11).\n\
 This is the AP's side; the client has to support it too.";
 
 const CHANNEL_HEAD_TIP: &str = "Primary channel and band. Hover a channel for the width the AP uses and for the channels \
@@ -475,6 +476,11 @@ fn fmt_channels(band: Band, chs: &[u16]) -> String {
 /// Everything a beacon tells about the channel of an AP and the area it is in; the
 /// first line names the channel.
 fn ap_channel_text(a: &ApEntry) -> String {
+    ap_channel_tip(a, None)
+}
+
+/// [`ap_channel_text`] with a notice about the adapter right under the first line.
+fn ap_channel_tip(a: &ApEntry, notice: Option<&str>) -> String {
     use channel_plan::{Source, allowed, blocks, is_dfs, overlap_2g};
     let mut t = format!(
         "Channel {} · {} ({} MHz)",
@@ -482,6 +488,10 @@ fn ap_channel_text(a: &ApEntry) -> String {
         a.band.label(),
         a.freq_mhz
     );
+    if let Some(n) = notice {
+        t.push('\n');
+        t.push_str(n);
+    }
     match &a.radio.span {
         Some(s) if s.width_mhz > 20 => t.push_str(&format!(
             "\nWidth: {} MHz – occupies channels {} (centre {} MHz). A wide channel uses several neighbouring channels at once.",
@@ -551,17 +561,63 @@ fn ap_channel_text(a: &ApEntry) -> String {
     t
 }
 
+/// ` (regulatory domain DE)` – empty when the system did not say.
+fn domain_note(ac: &AdapterChannels) -> String {
+    match ac.regdomain.as_deref() {
+        Some("00") => " (regulatory domain 00 = world, the most restrictive)".to_string(),
+        Some("99") => " (regulatory domain 99 = set by the driver)".to_string(),
+        Some(c) => format!(" (regulatory domain {c})"),
+        None => String::new(),
+    }
+}
+
+/// Why the adapter cannot use this AP – only when the platform says so: no channel of its
+/// band in the adapter's list (Linux) or switched off there, or a band the device reports as
+/// unsupported (Android). `None` = it can, or the platform does not say.
+fn adapter_blocks(details: Option<&NetworkDetails>, a: &ApEntry) -> Option<String> {
+    let d = details?;
+    if let Some(ac) = &d.adapter_channels {
+        if !ac
+            .channels
+            .iter()
+            .any(|c| Band::from_freq_mhz(c.freq_mhz) == a.band)
+        {
+            return Some(format!(
+                "Your adapter{} lists no {} channel: it cannot use this AP.",
+                domain_note(ac),
+                a.band.label()
+            ));
+        }
+        if ac
+            .channels
+            .iter()
+            .any(|c| c.freq_mhz == a.freq_mhz && c.disabled)
+        {
+            return Some(format!(
+                "Channel {} is switched off for your adapter{}: it cannot use this AP.",
+                a.channel,
+                domain_note(ac)
+            ));
+        }
+        return None;
+    }
+    d.adapter_bands
+        .iter()
+        .any(|&(b, ok)| b == a.band && !ok)
+        .then(|| {
+            format!(
+                "Your device reports that it does not support {}: it cannot use this AP.",
+                a.band.label()
+            )
+        })
+}
+
 /// What the adapter may use in one band under its regulatory domain (Linux): usable
 /// channels with DFS / indoor / listen-only marks, how many are switched off, and the
 /// legend of the marks that appear. A band the adapter lists nothing for is a band it
 /// does not offer.
 fn adapter_band_text(ac: &AdapterChannels, band: Band) -> String {
-    let domain = match ac.regdomain.as_deref() {
-        Some("00") => " (regulatory domain 00 = world, the most restrictive)".to_string(),
-        Some("99") => " (regulatory domain 99 = set by the driver)".to_string(),
-        Some(c) => format!(" (regulatory domain {c})"),
-        None => String::new(),
-    };
+    let domain = domain_note(ac);
     let in_band: Vec<&AdapterChannel> = ac
         .channels
         .iter()
@@ -645,17 +701,30 @@ fn adapter_band_text(ac: &AdapterChannels, band: Band) -> String {
 
 /// The adapter's part of a tooltip for `band`: the list on Linux, a remark elsewhere.
 fn adapter_part(st: &UiState, band: Band, remark: bool) -> Option<String> {
-    match st
-        .details
-        .as_ref()
-        .and_then(|d| d.adapter_channels.as_ref())
-    {
-        Some(ac) => Some(adapter_band_text(ac, band)),
-        None if remark => Some(
+    let d = st.details.as_ref();
+    if let Some(ac) = d.and_then(|d| d.adapter_channels.as_ref()) {
+        return Some(adapter_band_text(ac, band));
+    }
+    // No channel list: perhaps the platform still says whether it supports the band.
+    let verdict = d
+        .and_then(|d| d.adapter_bands.iter().find(|(b, _)| *b == band))
+        .map(|&(_, ok)| {
+            format!(
+                "Your device reports that it {} {}.",
+                if ok { "supports" } else { "does not support" },
+                band.label()
+            )
+        });
+    match (verdict, remark) {
+        (Some(v), true) => Some(format!(
+            "{v} Its own channel list is not measurable on this platform (Linux only)."
+        )),
+        (Some(v), false) => Some(v),
+        (None, true) => Some(
             "Your adapter's own channel list is not measurable on this platform (Linux only)."
                 .to_string(),
         ),
-        None => None,
+        (None, false) => None,
     }
 }
 
@@ -797,7 +866,14 @@ fn age_text(age_ms: i64) -> RichText {
 }
 
 /// Wide: a table. Narrow: one compact two-line entry per AP – same information.
-fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, show_ssid: bool) {
+fn ap_table(
+    ui: &mut Ui,
+    id: &str,
+    rows: &[ApRow],
+    connected: Option<Bssid>,
+    show_ssid: bool,
+    details: Option<&NetworkDetails>,
+) {
     let with_age = rows.iter().any(|r| r.1.is_some());
     let need = (if show_ssid {
         AP_TABLE_MIN_SSID
@@ -822,12 +898,8 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                     for h in heads {
                         let r = ui.label(RichText::new(h).strong().color(MUTED));
                         match h {
-                            "Channel" => {
-                                tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), CHANNEL_HEAD_TIP)
-                            }
-                            "k · v · r" => {
-                                tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), KVR_HEAD_TIP)
-                            }
+                            "Channel" => tip_text(ui, r, MUTED, CHANNEL_HEAD_TIP),
+                            "k · v · r" => tip_text(ui, r, MUTED, KVR_HEAD_TIP),
                             _ => r,
                         };
                     }
@@ -843,10 +915,9 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                             ui.label(ap_ssid(a));
                         }
                         ui.label(mono(a.bssid.to_string()));
-                        tip_ui(
-                            ui.label(format!("{} · {}", a.channel, a.band.label())),
-                            &ap_channel_text(a),
-                        );
+                        let r = ui.label(format!("{} · {}", a.channel, a.band.label()));
+                        let tip = ap_channel_tip(a, adapter_blocks(details, a).as_deref());
+                        tip_text(ui, r, MUTED, &tip);
                         ui.label(
                             RichText::new(a.rssi_dbm.to_string())
                                 .color(if stale { MUTED } else { rssi_color(a.rssi_dbm) })
@@ -885,15 +956,17 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                     ui.label(ap_ssid(a));
                     ui.label(muted("·"));
                 }
-                tip_ui(
-                    ui.label(muted(format!(
+                let r = ui.add(
+                    egui::Label::new(muted(format!(
                         "ch {} · {} · {}",
                         a.channel,
                         a.band.label(),
                         a.standard.label()
-                    ))),
-                    &ap_channel_text(a),
+                    )))
+                    .wrap_mode(egui::TextWrapMode::Extend),
                 );
+                let tip = ap_channel_tip(a, adapter_blocks(details, a).as_deref());
+                tip_text(ui, r, MUTED, &tip);
                 cap_chips(ui, a);
                 if let Some(m) = age {
                     ui.label(muted("·"));
@@ -947,7 +1020,7 @@ pub fn own_ssid_aps(ui: &mut Ui, st: &UiState) {
                     ui.label(muted("No alternative AP seen yet"));
                 }
             });
-            ap_table(ui, "ap_own", &rows, connected, false);
+            ap_table(ui, "ap_own", &rows, connected, false, st.details.as_ref());
         },
     );
 }
@@ -969,7 +1042,7 @@ pub fn other_networks(ui: &mut Ui, st: &UiState) {
             if rows.is_empty() {
                 ui.label(muted("No other networks visible"));
             } else {
-                ap_table(ui, "ap_other", &rows, None, true);
+                ap_table(ui, "ap_other", &rows, None, true, st.details.as_ref());
             }
             ui.add_space(4.0);
             ui.add(egui::Label::new(muted("Passive: only the scan results already collected by the operating system are read.").small()).wrap());
@@ -1923,5 +1996,107 @@ mod tests {
         // not in any scan yet: the channel is named, the width is not claimed
         let t = connection_channel_tip(&state_with(vec![], None), &c);
         assert!(t.contains("Width: not known"), "{t}");
+    }
+
+    fn channel(freq_mhz: u32, disabled: bool) -> AdapterChannel {
+        AdapterChannel {
+            freq_mhz,
+            disabled,
+            no_ir: false,
+            radar: false,
+            indoor_only: false,
+        }
+    }
+
+    fn linux_adapter() -> NetworkDetails {
+        NetworkDetails {
+            adapter_channels: Some(AdapterChannels {
+                regdomain: Some("DE".into()),
+                channels: vec![
+                    channel(5180, false),
+                    channel(5720, true),
+                    channel(2437, false),
+                ],
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_ap_the_adapter_cannot_use_says_so_under_its_first_line() {
+        let d = linux_adapter();
+        // usable channel, a channel switched off, a band the list does not have
+        assert_eq!(
+            adapter_blocks(Some(&d), &ap_with(Band::Ghz5, 5180, RadioInfo::default())),
+            None
+        );
+        let off =
+            adapter_blocks(Some(&d), &ap_with(Band::Ghz5, 5720, RadioInfo::default())).unwrap();
+        assert_eq!(
+            off,
+            "Channel 144 is switched off for your adapter (regulatory domain DE): it cannot use this AP."
+        );
+        let none =
+            adapter_blocks(Some(&d), &ap_with(Band::Ghz6, 6135, RadioInfo::default())).unwrap();
+        assert!(
+            none.starts_with("Your adapter (regulatory domain DE) lists no 6 GHz channel"),
+            "{none}"
+        );
+        // a channel the list does not mention in a band it does list: no claim
+        assert_eq!(
+            adapter_blocks(Some(&d), &ap_with(Band::Ghz5, 5200, RadioInfo::default())),
+            None
+        );
+        // the notice sits right under the first line, before the width
+        let t = ap_channel_tip(&ap_with(Band::Ghz5, 5720, RadioInfo::default()), Some(&off));
+        let mut lines = t.lines();
+        assert_eq!(lines.next(), Some("Channel 144 · 5 GHz (5720 MHz)"));
+        assert_eq!(lines.next(), Some(off.as_str()));
+        assert!(lines.next().unwrap().starts_with("Width:"), "{t}");
+        // without a notice the text is the old one
+        assert!(
+            !ap_channel_text(&ap_with(Band::Ghz5, 5720, RadioInfo::default()))
+                .contains("cannot use")
+        );
+    }
+
+    #[test]
+    fn android_band_flags_block_a_band_and_never_a_band_they_do_not_list() {
+        let d = NetworkDetails {
+            adapter_bands: vec![(Band::Ghz5, true), (Band::Ghz6, false)],
+            ..Default::default()
+        };
+        let six = ap_with(Band::Ghz6, 6135, RadioInfo::default());
+        assert_eq!(
+            adapter_blocks(Some(&d), &six).as_deref(),
+            Some("Your device reports that it does not support 6 GHz: it cannot use this AP.")
+        );
+        for a in [
+            ap_with(Band::Ghz5, 5180, RadioInfo::default()),
+            ap_with(Band::Ghz2_4, 2437, RadioInfo::default()), // 2.4 GHz is not listed: unknown
+        ] {
+            assert_eq!(adapter_blocks(Some(&d), &a), None);
+        }
+        // nothing known at all (Windows, or Android before the call worked)
+        assert_eq!(adapter_blocks(Some(&NetworkDetails::default()), &six), None);
+        assert_eq!(adapter_blocks(None, &six), None);
+
+        // the band entries and the channel value say the same in their adapter part
+        let now = now_ms();
+        let c = conn(1, Band::Ghz5, 5180);
+        let st = state_with(vec![own(1, Band::Ghz5, 5180, now)], Some(d));
+        assert!(
+            band_tip(&st, &c, Band::Ghz6, now)
+                .contains("Your device reports that it does not support 6 GHz.")
+        );
+        let t = connection_channel_tip(&st, &c);
+        assert!(
+            t.contains(
+                "Your device reports that it supports 5 GHz. Its own channel list is not measurable"
+            ),
+            "{t}"
+        );
+        // 2.4 GHz: no flag, no sentence in a band entry
+        assert!(!band_tip(&st, &c, Band::Ghz2_4, now).contains("device"));
     }
 }

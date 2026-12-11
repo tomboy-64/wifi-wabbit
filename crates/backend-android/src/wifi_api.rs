@@ -3,7 +3,7 @@
 use jni::JNIEnv;
 use jni::objects::JObject;
 
-use wifi_wabbit_core::models::ApEntry;
+use wifi_wabbit_core::models::{ApEntry, Band};
 
 use crate::ie::RawIe;
 use crate::jni_util::*;
@@ -138,6 +138,21 @@ pub fn read_dhcp(env: &mut JNIEnv, wifi: &JObject) -> JResult<Option<RawDhcp>> {
         server: int_field(env, &di, "serverAddress")?,
         lease_secs: int_field(env, &di, "leaseDuration")?,
     }))
+}
+
+/// `WifiManager.is5GHzBandSupported()` (public API) and, from Android 11, `is6GHzBandSupported()`.
+/// A call that fails leaves its band out (unknown); 2.4 GHz has no call and is not listed.
+pub fn read_bands(env: &mut JNIEnv, wifi: &JObject, sdk: i32) -> Vec<(Band, bool)> {
+    let mut v = Vec::new();
+    if let Ok(b) = call_bool(env, wifi, "is5GHzBandSupported", "()Z", &[]) {
+        v.push((Band::Ghz5, b));
+    }
+    if sdk >= 30
+        && let Ok(b) = call_bool(env, wifi, "is6GHzBandSupported", "()Z", &[])
+    {
+        v.push((Band::Ghz6, b));
+    }
+    v
 }
 
 /// `TrafficStats`: bytes of all traffic minus mobile traffic, `(rx, tx)`. `None` where the

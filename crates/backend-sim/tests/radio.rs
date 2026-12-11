@@ -51,4 +51,10 @@ fn only_the_desktop_profile_lists_the_adapter_channels() {
         .details("wlan0")
         .unwrap();
     assert!(a.adapter_channels.is_none());
+    // the phone profile answers like WifiManager: 5 GHz yes, 6 GHz no, 2.4 GHz not asked
+    assert_eq!(
+        a.adapter_bands,
+        vec![(Band::Ghz5, true), (Band::Ghz6, false)]
+    );
+    assert!(d.adapter_bands.is_empty());
 }

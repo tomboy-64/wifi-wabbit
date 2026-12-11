@@ -259,6 +259,7 @@ impl ConnectionMonitor for Windows {
             dhcp_note: Some(dhcp_note),
             proxy_note: Some(p.note),
             adapter_channels: None, // Windows has no call for the channels the adapter may use
+            adapter_bands: Vec::new(),
         })
     }
 }

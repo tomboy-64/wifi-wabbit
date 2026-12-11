@@ -345,6 +345,7 @@ impl ConnectionMonitor for Nl80211 {
             dhcp_note: Some(found.note),
             proxy_note: Some(proxy.note),
             adapter_channels: self.adapter_channels(iface),
+            adapter_bands: Vec::new(), // the channel list says it
         })
     }
 }

@@ -431,35 +431,44 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     });
 }
 
-/// k/v/r chip. Green = offered (read from the beacon), red = the beacon was read and does
-/// not offer it, grey = could not be determined (`k?`). The dotted underline says that
-/// there is a tooltip. `explain` says what the feature does; `detail` is the bit-level
-/// evidence.
+/// What follows the letter of a k/v/r chip.
+enum Mark {
+    Check,
+    Cross,
+    Question,
+    Nothing,
+}
+
+/// k/v/r chip: the letter in bold, then a bold mark – a green check = offered (read from the
+/// beacon), a red cross = the beacon was read and does not offer it, a blue `?` = could not be
+/// determined. The letter itself stays neutral, so the meaning does not rest on red against
+/// green. A dotted underline says that there is a tooltip. `explain` says what the feature
+/// does; `detail` is the bit-level evidence.
 pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Option<&str>) {
-    let (text, color, status) = match f {
+    let (tilde, mark, status) = match f {
         Feature::Supported => (
-            letter.to_string(),
-            OK,
+            None,
+            Mark::Check,
             "Offered by this AP – read directly from its beacon.",
         ),
         Feature::NotSupported => (
-            letter.to_string(),
-            BAD,
+            None,
+            Mark::Cross,
             "Not offered by this AP – its beacon was read and does not announce it.",
         ),
         Feature::Inferred(true) => (
-            format!("~{letter}"),
-            WARN,
+            Some(WARN),
+            Mark::Nothing,
             "INFERENCE: probably used (not a measurement).",
         ),
         Feature::Inferred(false) => (
-            format!("~{letter}"),
-            MUTED,
+            Some(MUTED),
+            Mark::Nothing,
             "INFERENCE: probably not used (not a measurement).",
         ),
         Feature::NotMeasurable => (
-            format!("{letter}?"),
-            MUTED,
+            None,
+            Mark::Question,
             "Unknown – the beacon could not be read on this platform / with this data.",
         ),
     };
@@ -468,18 +477,89 @@ pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Op
         tip.push('\n');
         tip.push_str(d);
     }
-    let r = ui.label(RichText::new(text).monospace().strong().color(color));
-    dotted_underline(ui, &r, color);
+
+    // egui ships no bold font: a second pass one physical pixel to the right thickens the
+    // strokes (the check and the cross are drawn as lines with a thicker stroke).
+    let smear = 1.0 / ui.ctx().pixels_per_point();
+    let font = FontId::new(MONO, FontFamily::Monospace);
+    let lay = |t: &str, c: Color32| ui.painter().layout_no_wrap(t.to_string(), font.clone(), c);
+    let tilde_g = tilde.map(|c| (lay("~", c), c));
+    let letter_g = lay(letter, TEXT);
+    let question_g = matches!(mark, Mark::Question).then(|| lay("?", PASSIVE));
+    const GAP: f32 = 3.0;
+    const SHAPE: f32 = 8.0; // width and height of the check and the cross
+    let mark_w = match mark {
+        Mark::Check | Mark::Cross => SHAPE,
+        Mark::Question => question_g.as_ref().map_or(0.0, |g| g.size().x),
+        Mark::Nothing => 0.0,
+    };
+    let tilde_w = tilde_g.as_ref().map_or(0.0, |(g, _)| g.size().x);
+    let w = tilde_w + letter_g.size().x + if mark_w > 0.0 { GAP + mark_w } else { 0.0 } + smear;
+    let (rect, r) = ui.allocate_exact_size(vec2(w, letter_g.size().y), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let bold = |pos: egui::Pos2, g: &std::sync::Arc<egui::Galley>, c: Color32| {
+            p.galley(pos, g.clone(), c);
+            p.galley(pos + vec2(smear, 0.0), g.clone(), c);
+        };
+        let mut x = rect.left();
+        if let Some((g, c)) = &tilde_g {
+            bold(pos2(x, rect.top()), g, *c);
+            x += g.size().x;
+        }
+        bold(pos2(x, rect.top()), &letter_g, TEXT);
+        x += letter_g.size().x + GAP;
+        // The shapes sit on the lower part of the line, like lower-case letters.
+        let cy = rect.center().y + 1.5;
+        let half = SHAPE / 2.0;
+        match mark {
+            Mark::Check => {
+                p.add(Shape::line(
+                    vec![
+                        pos2(x, cy + 0.5),
+                        pos2(x + 0.38 * SHAPE, cy + half),
+                        pos2(x + SHAPE, cy - half),
+                    ],
+                    Stroke::new(2.4, OK),
+                ));
+            }
+            Mark::Cross => {
+                let s = Stroke::new(2.4, BAD);
+                p.line_segment(
+                    [pos2(x + 0.5, cy - half), pos2(x + SHAPE - 0.5, cy + half)],
+                    s,
+                );
+                p.line_segment(
+                    [pos2(x + 0.5, cy + half), pos2(x + SHAPE - 0.5, cy - half)],
+                    s,
+                );
+            }
+            Mark::Question => {
+                if let Some(g) = &question_g {
+                    bold(pos2(x, rect.top()), g, PASSIVE);
+                }
+            }
+            Mark::Nothing => {}
+        }
+        dotted_underline(ui, rect, MUTED);
+    }
     tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), &tip);
 }
 
-/// The dotted line under a text that has a tooltip (same look as [`hint_label`]).
-pub fn dotted_underline(ui: &Ui, r: &Response, color: Color32) {
-    let y = r.rect.bottom() - 3.0; // close to the glyphs of a monospace letter
+/// The dotted line under a text that has a tooltip (same look as [`hint_label`]); `rect` is
+/// the rect of the text.
+pub fn dotted_underline(ui: &Ui, rect: Rect, color: Color32) {
+    let y = rect.bottom() - 1.0;
     ui.painter().extend(Shape::dotted_line(
-        &[pos2(r.rect.left(), y), pos2(r.rect.right(), y)],
+        &[pos2(rect.left(), y), pos2(rect.right(), y)],
         color,
         3.0,
         0.7,
     ));
+}
+
+/// A text that carries a tooltip: dotted underline, help cursor and the tooltip itself.
+pub fn tip_text(ui: &Ui, r: Response, color: Color32, tip: &str) -> Response {
+    dotted_underline(ui, r.rect, color);
+    tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), tip)
 }

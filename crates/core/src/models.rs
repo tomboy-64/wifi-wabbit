@@ -285,6 +285,10 @@ pub struct NetworkDetails {
     /// The channels the adapter may use right now (regulatory domain applied).
     /// `None` = not measurable on this platform.
     pub adapter_channels: Option<AdapterChannels>,
+    /// Bands the platform says the adapter does (`true`) or does not (`false`) support, for
+    /// platforms that answer that but give no channel list (Android: `WifiManager`). A band
+    /// that is not listed is unknown, not unsupported.
+    pub adapter_bands: Vec<(Band, bool)>,
 }
 
 /// One channel as the adapter's driver lists it under the active regulatory domain.

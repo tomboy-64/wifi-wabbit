@@ -205,7 +205,14 @@ impl ConnectionMonitor for Android {
         })
         .ok()
         .flatten();
-        Ok(net::details(link.as_ref(), dhcp))
+        let mut d = net::details(link.as_ref(), dhcp);
+        d.adapter_bands = with_env(|env, act| {
+            let sdk = wifi_api::sdk_int(env)?;
+            let wifi = wifi_api::wifi_manager(env, act)?;
+            Ok(wifi_api::read_bands(env, &wifi, sdk))
+        })
+        .unwrap_or_default();
+        Ok(d)
     }
 }
 
