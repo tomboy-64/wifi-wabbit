@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod channel_plan;
 pub mod correlator;
 pub mod dns_probe;
 pub mod events;

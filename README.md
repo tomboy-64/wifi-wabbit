@@ -4,8 +4,7 @@ A Wi-Fi diagnosis tool for **Linux, Windows and Android**. It watches how a devi
 
 It is a Rust re-implementation of the idea of [NetHawk](https://service-doku.de/de/projects/net-hawk/) (Jürgen Ladengast). One user interface (egui) runs on all three platforms.
 
-> **Status.** This software is experimental.
-The Linux version has been run on real Wi-Fi hardware. The Windows and Android versions are written and type-checked, but have not been run on a real Windows machine or phone yet. What each platform can and cannot measure is listed in [ARCHITECTURE.md](ARCHITECTURE.md), section 3 – whatever a platform cannot provide is shown as *not measurable* and is an empty cell in the CSV files, never a `0`.
+> **Status.** The Linux version has been run on real Wi-Fi hardware. The Windows and Android versions are written and type-checked, but have not been run on a real Windows machine or phone yet. What each platform can and cannot measure is listed in [ARCHITECTURE.md](ARCHITECTURE.md), section 3 – whatever a platform cannot provide is shown as *not measurable* and is an empty cell in the CSV files, never a `0`.
 
 ## Install and start
 
@@ -23,7 +22,7 @@ The Linux version has been run on real Wi-Fi hardware. The Windows and Android v
    - *Roaming timeline* – the access points you were connected to, one after the other: since when, and – if the online check is ticked – how it ended on that access point; the roam time and whether it looked like a fast transition.
    - *Current connection* – network, access point, signal (with a graph), channel and band, standard, link rate, error and retry counters.
    - *Roaming findings* – a sentence per roam: what the counters and the signal looked like just before it.
-   - *Network profile*, *Access points of the connected SSID*, *Other detected Wi-Fi networks* – addresses and DHCP, the access points of your network with what they announce (802.11k/v/r), and the neighbours.
+   - *Network profile*, *Access points of the connected SSID*, *Other detected Wi-Fi networks* – addresses and DHCP, the access points of your network with what they announce (802.11k/v/r), and the neighbours. The k, v and r marks are green when the access point offers the feature, red when its beacon was read and does not offer it, and grey when that is unknown (hover for what each does); hover a channel for the width the access point uses and the channels its area allows.
    - *Online check* (active, **generates traffic**) – tick HTTP and/or DNS and press **Check** (one attempt, with the normal time limits; the DNS check then also compares a cached with an uncached lookup). The ticked checks also run by themselves at start, after every connect and after every access-point change, so you see right away whether the new access point has a working path to the internet. Right after a connect the network is often not ready yet, so these automatic checks **try again every second** until they get the expected answer – HTTP code 204 (or 200) and an answer from every DNS server – and keep trying for ten more seconds after anything changed, at most a minute. The card shows the code and time of the last result (`● 204 · 24 ms`, `● 504 · 80 ms`, `● timeout`) and, when it took a while, how many seconds after the start it appeared (`+2 s`); every try is in the CSV. A **red line** between two rows marks a disconnect or roam: the checks above it belong to the new link.
    - *Log & recording* – the log of the session and the state of the recording.
 3. **Not measurable** values are shown in grey italics. Android, for example, gives apps no error counters; Windows has no retry counter.

@@ -12,7 +12,7 @@ use std::mem::size_of;
 
 use windows_sys::Win32::NetworkManagement::WiFi::WLAN_BSS_ENTRY;
 
-use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_standard};
+use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_radio, parse_standard};
 use wifi_wabbit_core::models::{ApEntry, Band, Bssid, WifiStandard};
 
 use crate::util::{age_ms, khz_to_mhz, phy_standard, ssid_to_string};
@@ -104,6 +104,7 @@ impl RawBss {
             band,
             standard,
             caps: parse_capabilities(&self.ies),
+            radio: parse_radio(&self.ies, freq_mhz),
             seen_ms_ago: age_ms(e.ullHostTimestamp, now_unix_ms),
         })
     }

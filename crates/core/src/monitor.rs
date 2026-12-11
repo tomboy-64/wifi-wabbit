@@ -1559,6 +1559,7 @@ mod tests {
             band: Band::Ghz5,
             standard: WifiStandard::Wifi6,
             caps: NetworkCapabilities::default(),
+            radio: RadioInfo::default(),
             seen_ms_ago,
         }
     }

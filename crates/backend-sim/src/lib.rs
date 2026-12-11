@@ -16,9 +16,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use wifi_wabbit_core::channel_plan;
 use wifi_wabbit_core::dns_probe::{DnsCheck, DnsOptions, DnsReply, Rcode, ServerCheck};
 use wifi_wabbit_core::events::DiagEvent;
-use wifi_wabbit_core::ie_parser::parse_capabilities;
+use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_radio};
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::traits::*;
 
@@ -120,7 +121,86 @@ fn tlv(id: u8, body: &[u8]) -> Vec<u8> {
     v
 }
 
-fn build_ies(k: bool, v: bool, r: bool) -> Vec<u8> {
+/// What a desktop adapter in Germany lists: channel 144 off, 36–48 indoors, DFS from 52, and
+/// the lower 6 GHz band (to channel 93) indoors without active scanning.
+fn sim_channels() -> AdapterChannels {
+    let mut channels = Vec::new();
+    let mut ch = |freq_mhz: u32, f: fn(&mut AdapterChannel)| {
+        let mut c = AdapterChannel {
+            freq_mhz,
+            disabled: false,
+            no_ir: false,
+            radar: false,
+            indoor_only: false,
+        };
+        f(&mut c);
+        channels.push(c);
+    };
+    for n in 1..=13u32 {
+        ch(2407 + 5 * n, |_| {});
+    }
+    for n in (36..=48u32).step_by(4) {
+        ch(5000 + 5 * n, |c| c.indoor_only = true);
+    }
+    for n in (52..=64u32).step_by(4).chain((100..=140).step_by(4)) {
+        ch(5000 + 5 * n, |c| c.radar = true);
+    }
+    ch(5000 + 5 * 144, |c| c.disabled = true);
+    for n in (149..=165u32).step_by(4) {
+        ch(5000 + 5 * n, |_| {});
+    }
+    for n in (1..=93u32).step_by(4) {
+        ch(5950 + 5 * n, |c| {
+            c.indoor_only = true;
+            c.no_ir = true;
+        });
+    }
+    AdapterChannels {
+        regdomain: Some("DE".into()),
+        channels,
+    }
+}
+
+/// Operation elements and Country element of a simulated AP: Wi-Fi 4 bonds 40 MHz,
+/// Wi-Fi 5/6 on 5 GHz 80 MHz, a 6 GHz AP 160 MHz; 2.4 GHz stays at 20 MHz.
+fn radio_ies(freq: u32, standard: WifiStandard) -> Vec<u8> {
+    let band = Band::from_freq_mhz(freq);
+    let primary = band.channel_of(freq);
+    let centre = |w: u16| {
+        channel_plan::span(band, primary, w, None, &[])
+            .map(|s| ((s.first + s.last) / 2) as u8)
+            .unwrap_or(0)
+    };
+    let mut out = Vec::new();
+    // Country element: the AP announces the channels of its own band (Germany).
+    out.extend(match band {
+        Band::Ghz2_4 => tlv(7, &[b'D', b'E', b' ', 1, 13, 20]),
+        Band::Ghz5 => tlv(7, &[b'D', b'E', b' ', 36, 4, 23, 52, 4, 23, 100, 11, 30, 0]),
+        Band::Ghz6 => tlv(7, &[b'D', b'E', b' ', 201, 131, 0]),
+    });
+    let p = primary as u8;
+    match (band, standard) {
+        (Band::Ghz2_4, _) => out.extend(tlv(61, &[p, 0, 0, 0, 0])),
+        (Band::Ghz5, WifiStandard::Wifi4) => {
+            let above = primary % 8 == 4; // 36, 44 … have their partner above
+            out.extend(tlv(61, &[p, if above { 0b101 } else { 0b111 }, 0, 0, 0]));
+        }
+        (Band::Ghz5, _) => {
+            out.extend(tlv(61, &[p, 0b101, 0, 0, 0]));
+            out.extend(tlv(192, &[1, centre(80), 0, 0, 0]));
+        }
+        (Band::Ghz6, _) => {
+            // HE Operation with 6 GHz Operation Information (bit 17): 160 MHz
+            out.extend(tlv(
+                255,
+                &[36, 0, 0, 0b10, 0, 0, 0, p, 3, centre(80), centre(160), 0],
+            ));
+        }
+    }
+    out
+}
+
+fn build_ies(k: bool, v: bool, r: bool, freq: u32, standard: WifiStandard) -> Vec<u8> {
     let mut out = tlv(0, b""); // SSID IE (content irrelevant)
     let mut rsn = vec![1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4];
     let akms: &[u8] = if r { &[2, 4] } else { &[2] }; // PSK (+ FT-PSK)
@@ -137,6 +217,7 @@ fn build_ies(k: bool, v: bool, r: bool) -> Vec<u8> {
     if r {
         out.extend(tlv(54, &[0x42, 0x01, 0x01])); // MDID 0x0142, FT-over-DS
     }
+    out.extend(radio_ies(freq, standard));
     out
 }
 
@@ -156,7 +237,7 @@ fn ap(
         freq,
         standard,
         base_rssi,
-        ies: build_ies(kvr.0, kvr.1, kvr.2),
+        ies: build_ies(kvr.0, kvr.1, kvr.2, freq, standard),
         android_ies_empty: false,
         black_hole: false,
         ft: kvr.2,
@@ -321,6 +402,14 @@ impl Inner {
             NetworkCapabilities::default() // → NotMeasurable
         } else {
             parse_capabilities(&a.ies)
+        }
+    }
+
+    fn radio_of(&self, a: &SimAp) -> RadioInfo {
+        if self.profile == Profile::AndroidLike && a.android_ies_empty {
+            RadioInfo::default()
+        } else {
+            parse_radio(&a.ies, a.freq)
         }
     }
 
@@ -516,6 +605,7 @@ impl ConnectionMonitor for SimBackend {
                 "Source: simulation.\n• No real lease is read; the values are made up.".into(),
             ),
             proxy_note: Some("Checked:\n• simulation – no real settings are read".into()),
+            adapter_channels: (self.profile == Profile::Desktop).then(sim_channels),
         })
     }
 }
@@ -535,6 +625,7 @@ impl WifiScanner for SimBackend {
                 band: Band::from_freq_mhz(a.freq),
                 standard: a.standard,
                 caps: self.caps_of(a),
+                radio: self.radio_of(a),
                 seen_ms_ago: None,
             })
             .collect())

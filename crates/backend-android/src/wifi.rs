@@ -267,6 +267,7 @@ mod tests {
             band: Band::Ghz5,
             standard: WifiStandard::Wifi6,
             caps: NetworkCapabilities::default(),
+            radio: Default::default(),
             seen_ms_ago: Some(2000),
         };
         let c = l.to_connection(None, Some(&scan)).unwrap();

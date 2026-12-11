@@ -43,7 +43,7 @@ use wifi_wabbit_core::events::DiagEvent;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::traits::*;
 
-use netlink::{Family, GenlSocket, NLM_F_DUMP, messages, put_u32};
+use netlink::{Family, GenlSocket, NLM_F_ACK, NLM_F_DUMP, messages, put_attr, put_u32};
 use nl80211::*;
 
 /// Fetch the BSS dump at most every 800 ms (`current` and `cached_results`
@@ -54,6 +54,9 @@ const BSS_TTL: Duration = Duration::from_millis(800);
 const DHCP_TTL: Duration = Duration::from_secs(20);
 /// Proxy settings rarely change and the lookup can spawn `gsettings`.
 const PROXY_TTL: Duration = Duration::from_secs(30);
+/// The regulatory domain can change while connected (the kernel follows the country of
+/// the AP), but not often: the channel list is read again after this time.
+const CHANNELS_TTL: Duration = Duration::from_secs(30);
 
 /// (when, interface, IPv4 addresses it was looked up for, result)
 type DhcpEntry = (Instant, String, Vec<Ipv4Addr>, dhcp::Found);
@@ -64,6 +67,8 @@ struct Cache {
     bss: Option<(Instant, u32, Vec<Bss>)>,
     dhcp: Option<DhcpEntry>,
     proxy: Option<(Instant, proxy::ProxyInfo)>,
+    /// (when, interface, result – `None` = could not be read)
+    channels: Option<(Instant, String, Option<AdapterChannels>)>,
 }
 
 #[derive(Default)]
@@ -174,6 +179,53 @@ impl Nl80211 {
         let p = proxy::detect();
         lock(&self.cache).proxy = Some((Instant::now(), p.clone()));
         p
+    }
+
+    /// The channels the adapter may use under the active regulatory domain (cached).
+    /// `None` = not readable here (no nl80211, no wiphy for the interface).
+    fn adapter_channels(&self, iface: &str) -> Option<AdapterChannels> {
+        if let Some((t, i, c)) = &lock(&self.cache).channels
+            && i == iface
+            && t.elapsed() < CHANNELS_TTL
+        {
+            return c.clone();
+        }
+        let found = Self::ifindex(iface)
+            .and_then(|ix| self.read_channels(ix))
+            .ok()
+            .filter(|c| !c.channels.is_empty());
+        lock(&self.cache).channels = Some((Instant::now(), iface.to_string(), found.clone()));
+        found
+    }
+
+    fn read_channels(&self, ifindex: u32) -> BResult<AdapterChannels> {
+        let mut a = Vec::new();
+        put_u32(&mut a, ATTR_IFINDEX, ifindex);
+        put_attr(&mut a, ATTR_SPLIT_WIPHY_DUMP, &[]);
+        let m = self.request(CMD_GET_WIPHY, NLM_F_DUMP, &a)?;
+        let phy = m.iter().find_map(|(_, at)| wiphy_index(at));
+        let channels = merge_channels(m.iter().flat_map(|(_, at)| parse_wiphy_channels(at)));
+        Ok(AdapterChannels {
+            regdomain: self.regdomain(phy),
+            channels,
+        })
+    }
+
+    /// Country code of the wiphy's regulatory domain (its own one if it manages it itself,
+    /// else the global one).
+    fn regdomain(&self, phy: Option<u32>) -> Option<String> {
+        let ask = |attrs: &[u8]| {
+            self.request(CMD_GET_REG, NLM_F_ACK, attrs)
+                .ok()?
+                .iter()
+                .find_map(|(_, a)| parse_reg_alpha2(a))
+        };
+        phy.and_then(|p| {
+            let mut a = Vec::new();
+            put_u32(&mut a, ATTR_WIPHY, p);
+            ask(&a)
+        })
+        .or_else(|| ask(&[]))
     }
 
     fn stations(&self, ifindex: u32) -> BResult<Vec<Station>> {
@@ -292,6 +344,7 @@ impl ConnectionMonitor for Nl80211 {
             wpad,
             dhcp_note: Some(found.note),
             proxy_note: Some(proxy.note),
+            adapter_channels: self.adapter_channels(iface),
         })
     }
 }

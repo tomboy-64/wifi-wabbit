@@ -9,11 +9,17 @@
 //! The result is a **measurement** (`Feature::Supported/NotSupported`),
 //! not an estimate.
 
-use crate::models::{Feature, NetworkCapabilities, WifiStandard};
+use crate::channel_plan;
+use crate::models::{Band, CountryInfo, Feature, NetworkCapabilities, RadioInfo, WifiStandard};
 
 const EID_RSN: u8 = 48;
 const EID_MOBILITY_DOMAIN: u8 = 54;
 const EID_SSID: u8 = 0;
+const EID_COUNTRY: u8 = 7;
+const EID_HT_OPERATION: u8 = 61;
+const EID_VHT_OPERATION: u8 = 192;
+const EXT_HE_OPERATION: u8 = 36;
+const EXT_EHT_OPERATION: u8 = 106;
 const EID_HT_CAPS: u8 = 45;
 const EID_RM_ENABLED_CAPS: u8 = 70;
 const EID_VHT_CAPS: u8 = 191;
@@ -120,17 +126,21 @@ pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
             // bit 1 Neighbor Report, bit 4 Beacon Passive, bit 5 Beacon Active
             EID_RM_ENABLED_CAPS if !body.is_empty() => {
                 let nr = bit(body, 1);
+                let beacon = bit(body, 4) || bit(body, 5);
                 caps.k_neighbor_report = Some(nr);
-                if nr || bit(body, 4) || bit(body, 5) {
+                caps.k_beacon_report = Some(beacon);
+                if nr || beacon {
                     caps.k = Feature::Supported;
                 }
             }
             // 802.11v – Extended Capabilities: bit 19 BSS Transition,
             // bit 17 WNM sleep mode (bit 22 would be "Multiple BSSID"!)
             EID_EXT_CAPS => {
-                if bit(body, 19) {
+                let bss_transition = bit(body, 19);
+                if bss_transition {
                     caps.v = Feature::Supported;
                 }
+                caps.v_bss_transition = Some(bss_transition);
                 caps.v_wnm_sleep = Some(bit(body, 17));
             }
             // 802.11r – Mobility Domain: MDID(2) + FT Capability and Policy(1)
@@ -152,6 +162,143 @@ pub fn parse_capabilities(ies: &[u8]) -> NetworkCapabilities {
         }
     }
     caps
+}
+
+/// Country element (ID 7): code, environment and the channels of its sub-band triplets.
+/// Triplets with a first byte of 201 or more are operating classes (6 GHz) and carry no
+/// channel list.
+fn parse_country(body: &[u8]) -> Option<CountryInfo> {
+    let code = body.get(..2)?;
+    if !code.iter().all(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let environment = match body.get(2) {
+        Some(b'I') => 'I',
+        Some(b'O') => 'O',
+        _ => ' ',
+    };
+    let mut channels: Vec<u16> = Vec::new();
+    for t in body.get(3..).unwrap_or_default().as_chunks::<3>().0 {
+        let (first, count) = (u16::from(t[0]), u16::from(t[1]));
+        if first == 0 || first >= 201 {
+            continue;
+        }
+        // Up to 14 the channels are 1 apart (2.4 GHz), above they are 4 apart.
+        let step = if first <= 14 { 1 } else { 4 };
+        channels.extend((0..count.min(64)).map(|i| first + step * i));
+    }
+    channels.sort_unstable();
+    channels.dedup();
+    Some(CountryInfo {
+        code: String::from_utf8_lossy(code).to_ascii_uppercase(),
+        environment,
+        channels,
+    })
+}
+
+/// Channel width in MHz from the HE Operation element's 6 GHz Operation Information
+/// (Ext 36): `[ext id, params(3), BSS colour, basic MCS(2), …]`. Also returns the
+/// two centre channel numbers.
+fn he_6ghz_width(body: &[u8]) -> Option<(u16, [u16; 2])> {
+    let params = u32::from_le_bytes([*body.get(1)?, *body.get(2)?, *body.get(3)?, 0]);
+    let mut off = 7;
+    if params & (1 << 14) != 0 {
+        off += 3; // VHT Operation Information
+    }
+    if params & (1 << 15) != 0 {
+        off += 1; // Max Co-Hosted BSSID Indicator
+    }
+    if params & (1 << 17) == 0 {
+        return None; // no 6 GHz Operation Information: a 2.4/5 GHz AP
+    }
+    let info = body.get(off..off + 5)?; // primary, control, CCFS0, CCFS1, min rate
+    let (c0, c1) = (info[2], info[3]);
+    let w = match info[1] & 3 {
+        0 => 20,
+        1 => 40,
+        2 => 80,
+        // 160 MHz, or 80+80 when the two segments are not neighbours
+        _ if c1 != 0 && c0.abs_diff(c1) > 8 => 80,
+        _ => 160,
+    };
+    Some((w, [u16::from(c0), u16::from(c1)]))
+}
+
+/// Channel width from the EHT Operation element (Ext 106): `[ext id, params, basic
+/// EHT-MCS(4), control, CCFS0, CCFS1, …]`; the operation information is optional.
+fn eht_width(body: &[u8]) -> Option<(u16, [u16; 2])> {
+    if body.get(1)? & 1 == 0 {
+        return None;
+    }
+    let info = body.get(6..9)?;
+    let w = match info[0] & 7 {
+        0 => 20,
+        1 => 40,
+        2 => 80,
+        3 => 160,
+        4 => 320,
+        _ => return None,
+    };
+    Some((w, [u16::from(info[1]), u16::from(info[2])]))
+}
+
+/// Country and occupied channel block of the AP, from its beacon IEs. `freq_mhz` is the
+/// primary channel's frequency (it decides the band and the block). Empty IEs give
+/// nothing (not measurable); IEs without any operation element mean a 20 MHz AP.
+pub fn parse_radio(ies: &[u8], freq_mhz: u32) -> RadioInfo {
+    if ies.is_empty() {
+        return RadioInfo::default();
+    }
+    let band = Band::from_freq_mhz(freq_mhz);
+    let primary = band.channel_of(freq_mhz);
+    let mut width: u16 = 20;
+    let mut sec_above: Option<bool> = None;
+    let mut hints: Vec<u16> = Vec::new();
+    let mut country = None;
+    for (id, body) in iter_ies(ies) {
+        match id {
+            EID_COUNTRY => country = parse_country(body),
+            // HT Operation: primary channel, then bits 0-1 secondary channel offset
+            // (1 above, 3 below), bit 2 "any channel width" (40 MHz allowed).
+            EID_HT_OPERATION => {
+                if let Some(&b) = body.get(1) {
+                    let off = b & 3;
+                    if b & 4 != 0 && (off == 1 || off == 3) {
+                        width = width.max(40);
+                        sec_above = Some(off == 1);
+                    }
+                }
+            }
+            // VHT Operation: width 0 = 20/40 (HT decides), 1 = 80 (160 when the second
+            // centre is 8 channels away), 2 = 160, 3 = 80+80 (counted as 80).
+            EID_VHT_OPERATION => {
+                if let [w, c0, c1, ..] = *body {
+                    width = width.max(match w {
+                        1 if c1 != 0 && c0.abs_diff(c1) == 8 => 160,
+                        1 | 3 => 80,
+                        2 => 160,
+                        _ => 20,
+                    });
+                }
+            }
+            EID_EXTENSION => {
+                let found = match body.first() {
+                    Some(&EXT_HE_OPERATION) => he_6ghz_width(body),
+                    Some(&EXT_EHT_OPERATION) => eht_width(body),
+                    _ => None,
+                };
+                if let Some((w, h)) = found {
+                    width = width.max(w);
+                    hints.extend(h.into_iter().filter(|c| *c != 0));
+                }
+            }
+            _ => {}
+        }
+    }
+    RadioInfo {
+        country,
+        span: channel_plan::span(band, primary, width, sec_above, &hints),
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +376,34 @@ mod tests {
     }
 
     #[test]
+    fn k_and_v_keep_the_bits_they_decide_on() {
+        // beacon report passive only: k is supported, the neighbor report is not
+        let c = parse_capabilities(&tlv(EID_RM_ENABLED_CAPS, &[0b0001_0000, 0, 0, 0, 0]));
+        assert_eq!(c.k, Feature::Supported);
+        assert_eq!(
+            (c.k_neighbor_report, c.k_beacon_report),
+            (Some(false), Some(true))
+        );
+        let c = parse_capabilities(&tlv(EID_RM_ENABLED_CAPS, &[0, 0, 0, 0, 0]));
+        assert_eq!(c.k, Feature::NotSupported);
+        assert_eq!(
+            (c.k_neighbor_report, c.k_beacon_report),
+            (Some(false), Some(false))
+        );
+        // v: BSS transition is what counts, WNM sleep alone is not v
+        let c = parse_capabilities(&tlv(EID_EXT_CAPS, &[0, 0, 0b0000_0010]));
+        assert_eq!(
+            (c.v, c.v_bss_transition, c.v_wnm_sleep),
+            (Feature::NotSupported, Some(false), Some(true))
+        );
+        let c = parse_capabilities(&tlv(EID_EXT_CAPS, &[0, 0, 0b0000_1000]));
+        assert_eq!(c.v_bss_transition, Some(true));
+        // no element, no statement
+        let c = parse_capabilities(&tlv(EID_SSID, b"x"));
+        assert_eq!((c.k_beacon_report, c.v_bss_transition), (None, None));
+    }
+
+    #[test]
     fn abgeschnittene_ies_paniken_nicht() {
         let mut ies = tlv(EID_EXT_CAPS, &[0, 0, 0b1000]);
         ies.extend([EID_RSN, 200, 1, 2, 3]); // length points beyond the end
@@ -260,5 +435,138 @@ mod tests {
         assert_eq!(parse_standard(&v), WifiStandard::Wifi7);
         // other extension IEs change nothing
         assert_eq!(parse_standard(&tlv(255, &[36, 0])), WifiStandard::Legacy);
+    }
+
+    // ───── parse_radio ─────
+
+    #[test]
+    fn country_element_gives_code_environment_and_channels() {
+        // DE, indoor+outdoor: 1-13, 36-48 (4 channels), 100-140 (11 channels), plus padding
+        let body = [b'D', b'E', b' ', 1, 13, 20, 36, 4, 23, 100, 11, 30, 0];
+        let c = parse_country(&body).unwrap();
+        assert_eq!(c.code, "DE");
+        assert_eq!(c.environment, ' ');
+        assert_eq!(c.channels.len(), 13 + 4 + 11);
+        assert!(c.channels.contains(&13) && c.channels.contains(&48) && c.channels.contains(&140));
+        assert!(!c.channels.contains(&52) && !c.channels.contains(&14));
+        // indoor, and an operating-class triplet (201, class, coverage) adds no channels
+        let body = [b'u', b's', b'I', 201, 131, 0];
+        let c = parse_country(&body).unwrap();
+        assert_eq!((c.code.as_str(), c.environment), ("US", 'I'));
+        assert!(c.channels.is_empty());
+        // junk
+        assert!(parse_country(&[0, 0, b' ']).is_none());
+        assert!(parse_country(b"D").is_none());
+    }
+
+    #[test]
+    fn radio_from_an_ap_without_operation_elements_is_20_mhz() {
+        let r = parse_radio(&tlv(EID_SSID, b"x"), 5180);
+        let s = r.span.unwrap();
+        assert_eq!(
+            (s.width_mhz, s.first, s.last, s.center_mhz),
+            (20, 36, 36, 5180)
+        );
+        assert!(r.country.is_none());
+        assert_eq!(parse_radio(&[], 5180), RadioInfo::default());
+    }
+
+    #[test]
+    fn ht40_on_2_4_ghz_follows_the_secondary_channel() {
+        // primary 6, secondary above, any width
+        let r = parse_radio(&tlv(EID_HT_OPERATION, &[6, 0b101, 0, 0, 0]), 2437);
+        let s = r.span.unwrap();
+        assert_eq!(
+            (s.width_mhz, s.first, s.last, s.center_mhz),
+            (40, 6, 10, 2447)
+        );
+        // secondary below
+        let r = parse_radio(&tlv(EID_HT_OPERATION, &[11, 0b111, 0, 0, 0]), 2462);
+        assert_eq!(r.span.map(|s| (s.first, s.last)), Some((7, 11)));
+        // 40 MHz not allowed (bit 2 clear) → 20 MHz
+        let r = parse_radio(&tlv(EID_HT_OPERATION, &[6, 0b001, 0, 0, 0]), 2437);
+        assert_eq!(r.span.map(|s| s.width_mhz), Some(20));
+    }
+
+    #[test]
+    fn vht_widths_on_5_ghz() {
+        let mut ies = tlv(EID_HT_OPERATION, &[44, 0b101, 0, 0, 0]);
+        ies.extend(tlv(EID_VHT_OPERATION, &[1, 42, 0, 0, 0]));
+        let s = parse_radio(&ies, 5220).span.unwrap();
+        assert_eq!(
+            (s.width_mhz, s.first, s.last, s.center_mhz),
+            (80, 36, 48, 5210)
+        );
+        // 160 MHz announced as width 1 with the second centre 8 channels away
+        let mut ies = tlv(EID_HT_OPERATION, &[36, 0b101, 0, 0, 0]);
+        ies.extend(tlv(EID_VHT_OPERATION, &[1, 42, 50, 0, 0]));
+        let s = parse_radio(&ies, 5180).span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (160, 36, 64));
+        // width 0 leaves it to HT: 40 MHz, 36+40
+        let mut ies = tlv(EID_HT_OPERATION, &[36, 0b101, 0, 0, 0]);
+        ies.extend(tlv(EID_VHT_OPERATION, &[0, 0, 0, 0, 0]));
+        let s = parse_radio(&ies, 5180).span.unwrap();
+        assert_eq!(
+            (s.width_mhz, s.first, s.last, s.center_mhz),
+            (40, 36, 40, 5190)
+        );
+        // a 160 MHz block would have to bond across the DFS gap (channel 132 up): not claimed
+        let ies = tlv(EID_VHT_OPERATION, &[2, 114, 0, 0, 0]);
+        assert!(parse_radio(&ies, 5660).span.is_none());
+    }
+
+    fn he_operation(params: u32, rest: &[u8]) -> Vec<u8> {
+        let mut b = vec![EXT_HE_OPERATION];
+        b.extend(&params.to_le_bytes()[..3]);
+        b.extend([0, 0, 0]); // BSS colour, basic HE-MCS
+        b.extend(rest);
+        tlv(EID_EXTENSION, &b)
+    }
+
+    #[test]
+    fn he_6ghz_operation_information() {
+        // 6 GHz op info present (bit 17): primary 5, control 80 MHz, CCFS0 7
+        let ies = he_operation(1 << 17, &[5, 2, 7, 0, 0]);
+        let s = parse_radio(&ies, 5975).span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (80, 1, 13));
+        // VHT info (bit 14) and co-hosted (bit 15) in front shift the offset: 160 MHz
+        let ies = he_operation(
+            (1 << 17) | (1 << 14) | (1 << 15),
+            &[0, 0, 0, 0, 5, 3, 7, 15, 0],
+        );
+        let s = parse_radio(&ies, 5975).span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (160, 1, 29));
+        // 5 GHz AP: no 6 GHz info, HE adds nothing
+        let ies = he_operation(0, &[]);
+        assert_eq!(parse_radio(&ies, 5180).span.map(|s| s.width_mhz), Some(20));
+        // truncated: nothing, no panic
+        let ies = he_operation(1 << 17, &[5, 2]);
+        assert_eq!(parse_radio(&ies, 5975).span.map(|s| s.width_mhz), Some(20));
+    }
+
+    #[test]
+    fn eht_320_uses_the_centres_to_pick_the_alignment() {
+        let eht = |ccfs0: u8, ccfs1: u8| {
+            let mut b = vec![EXT_EHT_OPERATION, 1, 0, 0, 0, 0, 4, ccfs0, ccfs1];
+            b.extend([0, 0]);
+            tlv(EID_EXTENSION, &b)
+        };
+        // primary channel 37 (5 GHz-like 6 GHz freq 6135): 320-1 has centre 31, 320-2 centre 63
+        let s = parse_radio(&eht(47, 63), 6135).span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (320, 33, 93));
+        let s = parse_radio(&eht(15, 31), 6135).span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (320, 1, 61));
+        // without operation information the width stays 20
+        let ies = tlv(EID_EXTENSION, &[EXT_EHT_OPERATION, 0, 0, 0, 0, 0]);
+        assert_eq!(parse_radio(&ies, 6135).span.map(|s| s.width_mhz), Some(20));
+    }
+
+    #[test]
+    fn radio_keeps_country_and_survives_truncated_ies() {
+        let mut ies = tlv(EID_COUNTRY, &[b'D', b'E', b' ', 36, 4, 23, 0]);
+        ies.extend([EID_HT_OPERATION, 200, 1]); // length beyond the end
+        let r = parse_radio(&ies, 5180);
+        assert_eq!(r.country.map(|c| c.code), Some("DE".to_string()));
+        assert_eq!(r.span.map(|s| s.width_mhz), Some(20));
     }
 }

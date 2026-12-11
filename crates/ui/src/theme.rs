@@ -431,39 +431,43 @@ pub fn rssi_graph(ui: &mut Ui, data: &VecDeque<(TimestampMs, i16)>, height: f32)
     });
 }
 
-/// k/v/r chip. Honestly three-valued: measured / inference / not measurable.
-pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, extra: Option<&str>) {
-    let (text, color, tip) = match f {
+/// k/v/r chip. Green = offered (read from the beacon), red = the beacon was read and does
+/// not offer it, grey = could not be determined. The letter carries the same state
+/// (`k` / `k−` / `k?`), so the colour is never the only signal.
+/// `explain` says what the feature does; `detail` is the bit-level evidence.
+pub fn cap_chip(ui: &mut Ui, letter: &str, f: Feature, explain: &str, detail: Option<&str>) {
+    let (text, color, status) = match f {
         Feature::Supported => (
             letter.to_string(),
             OK,
-            "supported – read directly from the IEs",
+            "Offered by this AP – read directly from its beacon.",
         ),
         Feature::NotSupported => (
             format!("{letter}\u{2212}"),
-            MUTED,
-            "not offered – read directly from the IEs",
+            BAD,
+            "Not offered by this AP – its beacon was read and does not announce it.",
         ),
         Feature::Inferred(true) => (
             format!("~{letter}"),
             WARN,
-            "INFERENCE: probably used (not a measurement)",
+            "INFERENCE: probably used (not a measurement).",
         ),
         Feature::Inferred(false) => (
             format!("~{letter}\u{2212}"),
             MUTED,
-            "INFERENCE: probably not used (not a measurement)",
+            "INFERENCE: probably not used (not a measurement).",
         ),
         Feature::NotMeasurable => (
             format!("{letter}?"),
             MUTED,
-            "not measurable on this platform / with this data",
+            "Unknown – the beacon could not be read on this platform / with this data.",
         ),
     };
-    let tip = match extra {
-        Some(e) => format!("{tip}\n{e}"),
-        None => tip.to_string(),
-    };
+    let mut tip = format!("{explain}\n\n{status}");
+    if let Some(d) = detail {
+        tip.push('\n');
+        tip.push_str(d);
+    }
     tip_ui(
         ui.label(RichText::new(text).monospace().strong().color(color)),
         &tip,

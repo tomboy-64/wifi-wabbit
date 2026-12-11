@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{
     self, Align, FontFamily, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
 };
+use wifi_wabbit_core::channel_plan;
 use wifi_wabbit_core::correlator::RoamingEvent;
 use wifi_wabbit_core::dns_probe::DnsReply;
 use wifi_wabbit_core::models::*;
@@ -151,6 +152,7 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
             "{RSSI_TIP}\n\nThe percentage is a convenience scale derived from dBm (OS-specific, e.g. -100 dBm = 0 %, \
              -50 dBm = 100 % on Linux). Rely on the dBm value."
         );
+        let channel_tip = connection_channel_tip(st, c);
         let now = now_ms();
         let bands = ssid_bands(st, c, now);
         kv_table(
@@ -204,7 +206,7 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
                         }
                     });
                 })
-                .tip(CHANNEL_TIP),
+                .tip(&channel_tip),
                 Row::text("Wi-Fi standard", RichText::new(c.standard.label())).tip(STANDARD_TIP),
                 Row::opt(
                     "Rx / Tx",
@@ -379,33 +381,281 @@ fn counters(ui: &mut Ui, st: &UiState) {
 
 // ───────────────────────── 4/5 · AP tables ─────────────────────────
 
+const K_TIP: &str = "802.11k – Radio Resource Management. The AP can give a client a list of neighbouring \
+access points and ask it to measure other APs. The client then knows where to look instead of scanning every \
+channel: roams are faster and better chosen.";
+
+const V_TIP: &str = "802.11v – BSS Transition Management. The AP can advise or ask a client to move to another \
+access point (weak signal, overloaded AP) and name candidates. This is how roaming gets steered; it helps \
+clients that cling to a poor AP.";
+
+const R_TIP: &str = "802.11r – Fast BSS Transition. The keys for the next AP are prepared while the client is still \
+connected to the current one, so a roam takes a few milliseconds instead of a new full login. It matters for \
+calls and enterprise (802.1X) networks.";
+
+const KVR_HEAD_TIP: &str = "Roaming helpers the AP announces in its beacon: k = neighbour lists, v = steering by the AP, \
+r = fast key handover (hover a chip for details).\n\
+Green: offered. Red: the beacon was read and does not offer it. Grey: unknown (the beacon could not be read \
+here, e.g. Android before 11).\n\
+This is the AP's side; the client has to support it too.";
+
+const CHANNEL_HEAD_TIP: &str = "Primary channel and band. Hover a channel for the width the AP uses and for the channels \
+its area allows.";
+
 fn cap_chips(ui: &mut Ui, a: &ApEntry) {
     let c = &a.caps;
     let yn = |b: bool| if b { "yes" } else { "no" };
-    cap_chip(
-        ui,
-        "k",
-        c.k,
-        c.k_neighbor_report
-            .map(|b| format!("Neighbor report: {}", yn(b)))
-            .as_deref(),
+    let k = c
+        .k_neighbor_report
+        .zip(c.k_beacon_report)
+        .map(|(n, b)| format!("Neighbor report: {} · Beacon report: {}", yn(n), yn(b)));
+    let v = c.v_bss_transition.map(|t| {
+        let sleep = c
+            .v_wnm_sleep
+            .map(|s| format!(" · WNM sleep: {}", yn(s)))
+            .unwrap_or_default();
+        format!("BSS transition: {}{sleep}", yn(t))
+    });
+    let r = match (c.r_over_ds, c.mdid) {
+        (Some(ds), Some(id)) => {
+            let mut t = format!("Over the DS: {} · Mobility domain: {id:#06x}", yn(ds));
+            if c.r == Feature::NotSupported {
+                t.push_str("\nThe mobility domain is announced, but the security settings offer no fast-transition key management.");
+            }
+            Some(t)
+        }
+        _ => None,
+    };
+    cap_chip(ui, "k", c.k, K_TIP, k.as_deref());
+    cap_chip(ui, "v", c.v, V_TIP, v.as_deref());
+    cap_chip(ui, "r", c.r, R_TIP, r.as_deref());
+}
+
+// ───────────────────────── Channel tooltips ─────────────────────────
+
+fn fmt_run(a: u16, b: u16) -> String {
+    if a == b {
+        a.to_string()
+    } else {
+        format!("{a}–{b}")
+    }
+}
+
+/// `36–48 · 52–64 DFS · 100–140 DFS` – channels in runs, DFS channels marked.
+fn fmt_channels(band: Band, chs: &[u16]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut seg: Vec<u16> = Vec::new();
+    let mut seg_dfs = false;
+    let mut flush = |seg: &mut Vec<u16>, dfs: bool| {
+        for (a, b) in channel_plan::runs(band, seg) {
+            let mark = if dfs { " DFS" } else { "" };
+            parts.push(format!("{}{mark}", fmt_run(a, b)));
+        }
+        seg.clear();
+    };
+    for &c in chs {
+        let d = channel_plan::is_dfs(band, c);
+        if !seg.is_empty() && d != seg_dfs {
+            flush(&mut seg, seg_dfs);
+        }
+        seg_dfs = d;
+        seg.push(c);
+    }
+    flush(&mut seg, seg_dfs);
+    parts.join(" · ")
+}
+
+/// Everything a beacon tells about the channel of an AP and the area it is in; the
+/// first line names the channel.
+fn ap_channel_text(a: &ApEntry) -> String {
+    use channel_plan::{Source, allowed, blocks, is_dfs, overlap_2g};
+    let mut t = format!(
+        "Channel {} · {} ({} MHz)",
+        a.channel,
+        a.band.label(),
+        a.freq_mhz
     );
-    cap_chip(
-        ui,
-        "v",
-        c.v,
-        c.v_wnm_sleep
-            .map(|b| format!("WNM sleep: {}", yn(b)))
-            .as_deref(),
-    );
-    cap_chip(
-        ui,
-        "r",
-        c.r,
-        c.r_over_ds
-            .map(|b| format!("FT over-DS: {}", yn(b)))
-            .as_deref(),
-    );
+    match &a.radio.span {
+        Some(s) if s.width_mhz > 20 => t.push_str(&format!(
+            "\nWidth: {} MHz – occupies channels {} (centre {} MHz). A wide channel uses several neighbouring channels at once.",
+            s.width_mhz,
+            fmt_run(s.first, s.last),
+            s.center_mhz
+        )),
+        Some(_) => t.push_str("\nWidth: 20 MHz – this channel only."),
+        None => t.push_str("\nWidth: not known (the beacon could not be read here)."),
+    }
+    if is_dfs(a.band, a.channel) {
+        t.push_str("\nDFS channel: shares the spectrum with radar. The AP must check for radar and leave the channel when it shows up; that can briefly drop clients.");
+    }
+    if a.band == Band::Ghz2_4 {
+        let (lo, hi) = overlap_2g(a.channel);
+        t.push_str(&format!(
+            "\nOverlaps channels {lo}–{hi}. Only 1, 6 and 11 do not overlap each other."
+        ));
+    }
+    let country = a.radio.country.as_ref();
+    let (chs, src) = allowed(a.band, country);
+    let env = match country.map(|c| c.environment) {
+        Some('I') => ", indoor use",
+        Some('O') => ", outdoor use",
+        _ => "",
+    };
+    let head = match (src, country) {
+        (Source::Announced, Some(c)) => {
+            format!(
+                "{} channels this AP announces for {}{env}",
+                a.band.label(),
+                c.code
+            )
+        }
+        (Source::CountryRule, Some(c)) => format!(
+            "{} channels for {} (this app's rule: {})",
+            a.band.label(),
+            c.code,
+            if chs.last() == Some(&93) {
+                "the lower 6 GHz band only"
+            } else {
+                "the whole 6 GHz band"
+            }
+        ),
+        _ => format!(
+            "{} channels (generic plan – {})",
+            a.band.label(),
+            if country.is_some() {
+                "the area is not known to this app for this band, so your own region may allow fewer"
+            } else {
+                "the AP announces no country, so your own region may allow fewer"
+            }
+        ),
+    };
+    t.push_str(&format!("\n\n{head}:\n{}", fmt_channels(a.band, &chs)));
+    if let Some(s) = a.radio.span.filter(|s| s.width_mhz > 20) {
+        let b = blocks(a.band, s.width_mhz, &chs);
+        if !b.is_empty() {
+            let list: Vec<String> = b.iter().map(|&(x, y)| fmt_run(x, y)).collect();
+            t.push_str(&format!(
+                "\n\nPossible {} MHz blocks there:\n{}",
+                s.width_mhz,
+                list.join(" · ")
+            ));
+        }
+    }
+    t
+}
+
+/// What the adapter may use under its regulatory domain (Linux): usable channels per band,
+/// with DFS / indoor / listen-only marks.
+fn adapter_channels_text(ac: &AdapterChannels) -> String {
+    let domain = match ac.regdomain.as_deref() {
+        Some("00") => "00 = world domain, the most restrictive".to_string(),
+        Some("99") => "99 = set by the driver".to_string(),
+        Some(c) => c.to_string(),
+        None => "not reported".to_string(),
+    };
+    let mut t = format!("Your adapter may use (regulatory domain {domain}):");
+    let (mut dfs, mut indoor, mut listen) = (false, false, false);
+    for band in [Band::Ghz2_4, Band::Ghz5, Band::Ghz6] {
+        let in_band: Vec<&AdapterChannel> = ac
+            .channels
+            .iter()
+            .filter(|c| Band::from_freq_mhz(c.freq_mhz) == band)
+            .collect();
+        if in_band.is_empty() {
+            continue;
+        }
+        let off = in_band.iter().filter(|c| c.disabled).count();
+        let usable: Vec<&AdapterChannel> = in_band.into_iter().filter(|c| !c.disabled).collect();
+        // Neighbouring channels with the same restrictions form one entry.
+        let mut parts: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < usable.len() {
+            let key = |c: &AdapterChannel| (c.radar, c.indoor_only, c.no_ir);
+            let mut j = i;
+            while j < usable.len() && key(usable[j]) == key(usable[i]) {
+                j += 1;
+            }
+            let chs: Vec<u16> = usable[i..j]
+                .iter()
+                .map(|c| band.channel_of(c.freq_mhz))
+                .collect();
+            let (radar, ind, no_ir) = key(usable[i]);
+            let mut marks: Vec<&str> = Vec::new();
+            if radar {
+                marks.push("DFS");
+                dfs = true;
+            }
+            if ind {
+                marks.push("indoor");
+                indoor = true;
+            }
+            if no_ir {
+                marks.push("listen only");
+                listen = true;
+            }
+            for (a, b) in channel_plan::runs(band, &chs) {
+                let m = if marks.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", marks.join(", "))
+                };
+                parts.push(format!("{}{m}", fmt_run(a, b)));
+            }
+            i = j;
+        }
+        let off_note = if off > 0 {
+            format!(" ({off} switched off)")
+        } else {
+            String::new()
+        };
+        let list = if parts.is_empty() {
+            "none".to_string()
+        } else {
+            parts.join(" · ")
+        };
+        t.push_str(&format!("\n{}: {list}{off_note}", band.label()));
+    }
+    let mut legend: Vec<&str> = Vec::new();
+    if dfs {
+        legend.push("DFS = radar detection applies");
+    }
+    if indoor {
+        legend.push("indoor = indoor use only");
+    }
+    if listen {
+        legend.push("listen only = the adapter may not transmit first (no active scan, no AP)");
+    }
+    if !legend.is_empty() {
+        t.push_str(&format!("\n{}.", legend.join("; ")));
+    }
+    t
+}
+
+/// Tooltip of the connected channel: bands, this AP and what the adapter may use.
+fn connection_channel_tip(st: &UiState, c: &ConnectionInfo) -> String {
+    let ap = st.aps.iter().find(|a| a.bssid == c.bssid).or_else(|| {
+        st.own_aps
+            .iter()
+            .map(|k| &k.ap)
+            .find(|a| a.bssid == c.bssid)
+    });
+    let mut t = CHANNEL_TIP.to_string();
+    if let Some(a) = ap {
+        t.push_str("\n\nThis AP:\n");
+        t.push_str(&ap_channel_text(a));
+    }
+    t.push_str("\n\n");
+    match st
+        .details
+        .as_ref()
+        .and_then(|d| d.adapter_channels.as_ref())
+    {
+        Some(ac) => t.push_str(&adapter_channels_text(ac)),
+        None => t.push_str(
+            "Your adapter's own channel list is not measurable on this platform (Linux only).",
+        ),
+    }
+    t
 }
 
 fn ap_ssid(a: &ApEntry) -> RichText {
@@ -464,7 +714,16 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                         heads.push("Last seen");
                     }
                     for h in heads {
-                        ui.label(RichText::new(h).strong().color(MUTED));
+                        let r = ui.label(RichText::new(h).strong().color(MUTED));
+                        match h {
+                            "Channel" => {
+                                tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), CHANNEL_HEAD_TIP)
+                            }
+                            "k · v · r" => {
+                                tip_ui(r.on_hover_cursor(egui::CursorIcon::Help), KVR_HEAD_TIP)
+                            }
+                            _ => r,
+                        };
                     }
                     ui.end_row();
                     for (a, age) in rows {
@@ -478,7 +737,10 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                             ui.label(ap_ssid(a));
                         }
                         ui.label(mono(a.bssid.to_string()));
-                        ui.label(format!("{} · {}", a.channel, a.band.label()));
+                        tip_ui(
+                            ui.label(format!("{} · {}", a.channel, a.band.label())),
+                            &ap_channel_text(a),
+                        );
                         ui.label(
                             RichText::new(a.rssi_dbm.to_string())
                                 .color(if stale { MUTED } else { rssi_color(a.rssi_dbm) })
@@ -517,12 +779,15 @@ fn ap_table(ui: &mut Ui, id: &str, rows: &[ApRow], connected: Option<Bssid>, sho
                     ui.label(ap_ssid(a));
                     ui.label(muted("·"));
                 }
-                ui.label(muted(format!(
-                    "ch {} · {} · {}",
-                    a.channel,
-                    a.band.label(),
-                    a.standard.label()
-                )));
+                tip_ui(
+                    ui.label(muted(format!(
+                        "ch {} · {} · {}",
+                        a.channel,
+                        a.band.label(),
+                        a.standard.label()
+                    ))),
+                    &ap_channel_text(a),
+                );
                 cap_chips(ui, a);
                 if let Some(m) = age {
                     ui.label(muted("·"));
@@ -1148,6 +1413,7 @@ mod tests {
                 band,
                 standard: WifiStandard::Wifi6,
                 caps: NetworkCapabilities::default(),
+                radio: RadioInfo::default(),
                 seen_ms_ago: None,
             },
             seen_at,
@@ -1320,5 +1586,142 @@ mod tests {
         // the 31st row does not make the card taller: it is scrolled
         assert!((thirty - thirty_one).abs() < 3.0, "{thirty} {thirty_one}");
         assert!((thirty_one - many).abs() < 1.0, "{thirty_one} {many}");
+    }
+
+    fn ap_with(band: Band, freq_mhz: u32, radio: RadioInfo) -> ApEntry {
+        ApEntry {
+            bssid: Bssid([0, 0, 0, 0, 0, 1]),
+            ssid: Some("Corp".into()),
+            rssi_dbm: -60,
+            channel: band.channel_of(freq_mhz),
+            freq_mhz,
+            band,
+            standard: WifiStandard::Wifi6,
+            caps: NetworkCapabilities::default(),
+            radio,
+            seen_ms_ago: None,
+        }
+    }
+
+    fn de(channels: Vec<u16>) -> CountryInfo {
+        CountryInfo {
+            code: "DE".into(),
+            environment: ' ',
+            channels,
+        }
+    }
+
+    #[test]
+    fn channels_are_shown_in_runs_with_dfs_marked() {
+        let five = channel_plan::channels(Band::Ghz5);
+        assert_eq!(
+            fmt_channels(Band::Ghz5, &five),
+            "36–48 · 52–64 DFS · 100–144 DFS · 149–177"
+        );
+        assert_eq!(fmt_channels(Band::Ghz2_4, &[1, 2, 3, 6]), "1–3 · 6");
+        assert_eq!(fmt_channels(Band::Ghz5, &[]), "");
+    }
+
+    #[test]
+    fn an_80_mhz_ap_says_which_channels_it_blocks_and_which_blocks_exist() {
+        let radio = RadioInfo {
+            country: Some(de((36..=64)
+                .step_by(4)
+                .chain((100..=140).step_by(4))
+                .collect())),
+            span: channel_plan::span(Band::Ghz5, 44, 80, None, &[]),
+        };
+        let t = ap_channel_text(&ap_with(Band::Ghz5, 5220, radio));
+        assert!(t.starts_with("Channel 44 · 5 GHz (5220 MHz)"), "{t}");
+        assert!(
+            t.contains("Width: 80 MHz – occupies channels 36–48 (centre 5210 MHz)"),
+            "{t}"
+        );
+        assert!(t.contains("channels this AP announces for DE"), "{t}");
+        assert!(t.contains("36–48 · 52–64 DFS · 100–140 DFS"), "{t}");
+        assert!(
+            t.contains("Possible 80 MHz blocks there:\n36–48 · 52–64 · 100–112 · 116–128"),
+            "{t}"
+        );
+        assert!(!t.contains("144"), "channel 144 is not announced: {t}");
+        assert!(!t.contains("DFS channel:"), "channel 44 is not DFS: {t}");
+    }
+
+    #[test]
+    fn a_dfs_channel_and_a_2_4_ghz_channel_get_their_own_remarks() {
+        let radio = RadioInfo {
+            country: None,
+            span: channel_plan::span(Band::Ghz5, 100, 20, None, &[]),
+        };
+        let t = ap_channel_text(&ap_with(Band::Ghz5, 5500, radio));
+        assert!(t.contains("DFS channel:"), "{t}");
+        assert!(t.contains("generic plan"), "{t}");
+        assert!(t.contains("Width: 20 MHz"), "{t}");
+        let t = ap_channel_text(&ap_with(Band::Ghz2_4, 2437, RadioInfo::default()));
+        assert!(t.contains("Overlaps channels 2–10"), "{t}");
+        assert!(t.contains("Width: not known"), "{t}");
+        assert!(t.contains("1–13"), "{t}");
+    }
+
+    #[test]
+    fn six_ghz_uses_the_rule_of_the_country() {
+        let radio = RadioInfo {
+            country: Some(de(vec![])),
+            span: channel_plan::span(Band::Ghz6, 37, 160, None, &[]),
+        };
+        let t = ap_channel_text(&ap_with(Band::Ghz6, 6135, radio));
+        assert!(
+            t.contains("for DE (this app's rule: the lower 6 GHz band only)"),
+            "{t}"
+        );
+        assert!(
+            t.contains("Width: 160 MHz – occupies channels 33–61"),
+            "{t}"
+        );
+        assert!(t.contains("1–93"), "{t}");
+        assert!(!t.contains("97"), "{t}");
+    }
+
+    #[test]
+    fn the_adapter_list_groups_by_restriction_and_explains_only_what_it_uses() {
+        let ch = |freq_mhz, f: fn(&mut AdapterChannel)| {
+            let mut c = AdapterChannel {
+                freq_mhz,
+                disabled: false,
+                no_ir: false,
+                radar: false,
+                indoor_only: false,
+            };
+            f(&mut c);
+            c
+        };
+        let ac = AdapterChannels {
+            regdomain: Some("DE".into()),
+            channels: vec![
+                ch(2412, |_| {}),
+                ch(2417, |_| {}),
+                ch(2472, |c| c.disabled = true),
+                ch(5180, |c| c.indoor_only = true),
+                ch(5200, |c| c.indoor_only = true),
+                ch(5260, |c| c.radar = true),
+                ch(5280, |c| c.radar = true),
+                ch(5745, |_| {}),
+            ],
+        };
+        let t = adapter_channels_text(&ac);
+        assert!(t.contains("regulatory domain DE"), "{t}");
+        assert!(t.contains("2.4 GHz: 1–2 (1 switched off)"), "{t}");
+        assert!(t.contains("5 GHz: 36–40 indoor · 52–56 DFS · 149"), "{t}");
+        assert!(
+            t.contains("DFS = radar detection applies; indoor = indoor use only."),
+            "{t}"
+        );
+        assert!(!t.contains("listen only"), "{t}");
+        assert!(!t.contains("6 GHz"), "{t}");
+        let world = AdapterChannels {
+            regdomain: Some("00".into()),
+            channels: vec![],
+        };
+        assert!(adapter_channels_text(&world).contains("00 = world domain"));
     }
 }

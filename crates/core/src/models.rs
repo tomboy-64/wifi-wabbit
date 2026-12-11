@@ -158,8 +158,12 @@ pub struct NetworkCapabilities {
     pub k: Feature,
     pub v: Feature,
     pub r: Feature,
-    /// 802.11k: Neighbor Report bit set?
+    /// 802.11k: Neighbor Report bit set (RM Enabled Capabilities, bit 1)?
     pub k_neighbor_report: Option<bool>,
+    /// 802.11k: Beacon Report passive or active (RM Enabled Capabilities, bits 4 / 5)?
+    pub k_beacon_report: Option<bool>,
+    /// 802.11v: BSS Transition (Extended Capabilities, bit 19) – this is what `v` decides on.
+    pub v_bss_transition: Option<bool>,
     /// 802.11v: WNM sleep mode (Ext. Cap. bit 17).
     pub v_wnm_sleep: Option<bool>,
     /// 802.11r: FT over DS (Mobility Domain IE, FT policy bit 0).
@@ -174,11 +178,48 @@ impl Default for NetworkCapabilities {
             v: Feature::NotMeasurable,
             r: Feature::NotMeasurable,
             k_neighbor_report: None,
+            k_beacon_report: None,
+            v_bss_transition: None,
             v_wnm_sleep: None,
             r_over_ds: None,
             mdid: None,
         }
     }
+}
+
+// ───────────────────────── Radio side of a beacon ─────────────────────────
+
+/// The Country element (802.11d) of a beacon: where the AP says it operates and
+/// which channels it announces for that area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryInfo {
+    /// ISO 3166 alpha-2 code as the AP announces it (`DE`; `XX` = not a country).
+    pub code: String,
+    /// Third octet of the element: `' '` indoors and outdoors, `'I'` indoor only,
+    /// `'O'` outdoor only (anything else is shown as `' '`).
+    pub environment: char,
+    /// 20 MHz channel numbers of the sub-band triplets (2.4 and 5 GHz). Empty when the
+    /// element carries none (6 GHz APs announce operating classes instead).
+    pub channels: Vec<u16>,
+}
+
+/// The block of 20 MHz channels an AP occupies, read from its operation elements
+/// (HT, VHT, HE 6 GHz, EHT).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelSpan {
+    pub width_mhz: u16,
+    /// First and last 20 MHz channel number inside the block (equal for 20 MHz).
+    pub first: u16,
+    pub last: u16,
+    pub center_mhz: u32,
+}
+
+/// What a beacon says about the radio, besides k/v/r. Both parts are `None` where the
+/// IEs are missing (e.g. Android before API 30) or do not carry them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RadioInfo {
+    pub country: Option<CountryInfo>,
+    pub span: Option<ChannelSpan>,
 }
 
 // ───────────────────────── Connection / AP lists ─────────────────────────
@@ -210,6 +251,8 @@ pub struct ApEntry {
     pub band: Band,
     pub standard: WifiStandard,
     pub caps: NetworkCapabilities,
+    /// Country and occupied channel block from the beacon IEs.
+    pub radio: RadioInfo,
     /// Age of the scan entry (when the OS last saw this AP). `None` = unknown
     /// (the entry is then treated as seen at scan time).
     pub seen_ms_ago: Option<u32>,
@@ -239,6 +282,29 @@ pub struct NetworkDetails {
     pub dhcp_note: Option<String>,
     /// Which places were checked for a proxy (tooltip text).
     pub proxy_note: Option<String>,
+    /// The channels the adapter may use right now (regulatory domain applied).
+    /// `None` = not measurable on this platform.
+    pub adapter_channels: Option<AdapterChannels>,
+}
+
+/// One channel as the adapter's driver lists it under the active regulatory domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdapterChannel {
+    pub freq_mhz: u32,
+    /// Switched off by the regulatory domain (or the driver).
+    pub disabled: bool,
+    /// "No initiating radiation": listening only, no probing, no AP.
+    pub no_ir: bool,
+    /// Radar detection (DFS) applies.
+    pub radar: bool,
+    pub indoor_only: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdapterChannels {
+    /// Regulatory domain (`DE`, `00` = world) – `None` when the system did not say.
+    pub regdomain: Option<String>,
+    pub channels: Vec<AdapterChannel>,
 }
 
 // ───────────────────────── Counters & performance ─────────────────────────

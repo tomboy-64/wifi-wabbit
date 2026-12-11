@@ -1,6 +1,6 @@
 //! `WifiManager.getScanResults()` → `ApEntry`.
 
-use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_ssid, parse_standard};
+use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_radio, parse_ssid, parse_standard};
 use wifi_wabbit_core::models::{ApEntry, Band, NetworkCapabilities, WifiStandard};
 
 use crate::ie::{RawIe, assemble};
@@ -61,6 +61,7 @@ impl RawScan {
             band,
             standard,
             caps,
+            radio: parse_radio(&blob, freq_mhz),
             seen_ms_ago: age_ms(self.timestamp_us, now_us),
         })
     }

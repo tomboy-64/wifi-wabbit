@@ -4,7 +4,7 @@
 //! All numbers are verified against `linux/nl80211.h` (kernel 6.18).
 
 use wifi_wabbit_core::events::DiagEvent;
-use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_ssid, parse_standard};
+use wifi_wabbit_core::ie_parser::{parse_capabilities, parse_radio, parse_ssid, parse_standard};
 use wifi_wabbit_core::models::*;
 
 use crate::netlink::{Attr, attrs, find};
@@ -153,6 +153,7 @@ impl Bss {
             band,
             standard: parse_standard(ies),
             caps: parse_capabilities(ies),
+            radio: parse_radio(ies, self.freq_mhz),
             seen_ms_ago: self.seen_ms_ago,
         })
     }
@@ -455,6 +456,77 @@ impl EventDecoder {
         }
         out
     }
+}
+
+// ───────────────────────── Channels of the adapter (wiphy) ─────────────────────────
+
+pub const CMD_GET_WIPHY: u8 = 1;
+pub const CMD_GET_REG: u8 = 31;
+const ATTR_WIPHY_BANDS: u16 = 22;
+pub const ATTR_REG_ALPHA2: u16 = 33;
+/// Flag attribute: the kernel splits the (large) wiphy description over several messages.
+pub const ATTR_SPLIT_WIPHY_DUMP: u16 = 174;
+const BAND_ATTR_FREQS: u16 = 1;
+const FREQ_ATTR_FREQ: u16 = 1;
+const FREQ_ATTR_DISABLED: u16 = 2;
+const FREQ_ATTR_NO_IR: u16 = 3;
+const FREQ_ATTR_RADAR: u16 = 5;
+const FREQ_ATTR_INDOOR_ONLY: u16 = 14;
+
+/// Index of the wiphy a `GET_WIPHY` message describes.
+pub fn wiphy_index(a: &[u8]) -> Option<u32> {
+    find(a, ATTR_WIPHY)?.u32()
+}
+
+/// The channels listed in one `GET_WIPHY` message, with the flags the active regulatory
+/// domain put on them. Bands and frequencies are nested lists (indexed, not typed).
+pub fn parse_wiphy_channels(a: &[u8]) -> Vec<AdapterChannel> {
+    let Some(bands) = find(a, ATTR_WIPHY_BANDS) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for band in bands.nested() {
+        let Some(freqs) = find(band.data, BAND_ATTR_FREQS) else {
+            continue;
+        };
+        for f in freqs.nested() {
+            let Some(freq_mhz) = find(f.data, FREQ_ATTR_FREQ).and_then(|x| x.u32()) else {
+                continue;
+            };
+            let flag = |ty| find(f.data, ty).is_some();
+            out.push(AdapterChannel {
+                freq_mhz,
+                disabled: flag(FREQ_ATTR_DISABLED),
+                no_ir: flag(FREQ_ATTR_NO_IR),
+                radar: flag(FREQ_ATTR_RADAR),
+                indoor_only: flag(FREQ_ATTR_INDOOR_ONLY),
+            });
+        }
+    }
+    out
+}
+
+/// Joins the parts of a split dump: one entry per frequency (flags added up), sorted.
+pub fn merge_channels(parts: impl IntoIterator<Item = AdapterChannel>) -> Vec<AdapterChannel> {
+    let mut by_freq: std::collections::BTreeMap<u32, AdapterChannel> = Default::default();
+    for c in parts {
+        by_freq
+            .entry(c.freq_mhz)
+            .and_modify(|e| {
+                e.disabled |= c.disabled;
+                e.no_ir |= c.no_ir;
+                e.radar |= c.radar;
+                e.indoor_only |= c.indoor_only;
+            })
+            .or_insert(c);
+    }
+    by_freq.into_values().collect()
+}
+
+/// Country code of a `GET_REG` reply (`00` = world domain, `99` = driver-specific).
+pub fn parse_reg_alpha2(a: &[u8]) -> Option<String> {
+    let s = find(a, ATTR_REG_ALPHA2)?.cstr()?;
+    (s.len() == 2).then_some(s)
 }
 
 #[cfg(test)]
@@ -830,5 +902,106 @@ mod tests {
             DiagEvent::SupplicantState { state, .. } => assert!(state.contains("60 ms"), "{state}"),
             e => panic!("{e:?}"),
         }
+    }
+
+    fn freq_entry(index: u16, freq: u32, flags: &[u16]) -> Vec<u8> {
+        let mut f = Vec::new();
+        put_u32(&mut f, FREQ_ATTR_FREQ, freq);
+        for fl in flags {
+            put_attr(&mut f, *fl, &[]);
+        }
+        let mut out = Vec::new();
+        put_nested(&mut out, index, &f);
+        out
+    }
+
+    fn wiphy_msg(phy: u32, freqs: &[Vec<u8>]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for f in freqs {
+            list.extend_from_slice(f);
+        }
+        let mut band = Vec::new();
+        put_nested(&mut band, BAND_ATTR_FREQS, &list);
+        let mut bands = Vec::new();
+        put_nested(&mut bands, 0, &band);
+        let mut a = Vec::new();
+        put_u32(&mut a, ATTR_WIPHY, phy);
+        put_nested(&mut a, ATTR_WIPHY_BANDS, &bands);
+        a
+    }
+
+    #[test]
+    fn wiphy_channels_carry_the_flags_of_the_regulatory_domain() {
+        let m = wiphy_msg(
+            2,
+            &[
+                freq_entry(0, 2412, &[]),
+                freq_entry(1, 5180, &[FREQ_ATTR_INDOOR_ONLY]),
+                freq_entry(2, 5260, &[FREQ_ATTR_RADAR, FREQ_ATTR_NO_IR]),
+                freq_entry(3, 5720, &[FREQ_ATTR_DISABLED]),
+            ],
+        );
+        assert_eq!(wiphy_index(&m), Some(2));
+        let c = parse_wiphy_channels(&m);
+        assert_eq!(c.len(), 4);
+        assert!(!c[0].disabled && !c[0].no_ir && !c[0].radar && !c[0].indoor_only);
+        assert!(c[1].indoor_only && !c[1].radar);
+        assert!(c[2].radar && c[2].no_ir);
+        assert!(c[3].disabled);
+    }
+
+    #[test]
+    fn a_split_dump_is_merged_per_frequency() {
+        let a = wiphy_msg(1, &[freq_entry(0, 5180, &[]), freq_entry(1, 5260, &[])]);
+        let b = wiphy_msg(
+            1,
+            &[
+                freq_entry(1, 5260, &[FREQ_ATTR_RADAR]),
+                freq_entry(2, 2412, &[]),
+            ],
+        );
+        let all = merge_channels([a, b].iter().flat_map(|m| parse_wiphy_channels(m)));
+        let f: Vec<u32> = all.iter().map(|c| c.freq_mhz).collect();
+        assert_eq!(f, vec![2412, 5180, 5260]);
+        assert!(all[2].radar && !all[1].radar);
+    }
+
+    #[test]
+    fn wiphy_without_bands_or_with_junk_gives_nothing() {
+        assert!(parse_wiphy_channels(&[]).is_empty());
+        let mut a = Vec::new();
+        put_u32(&mut a, ATTR_WIPHY, 0);
+        assert!(parse_wiphy_channels(&a).is_empty());
+        assert!(parse_wiphy_channels(&[9, 9, 9]).is_empty());
+    }
+
+    #[test]
+    fn regulatory_country_from_get_reg() {
+        let mut a = Vec::new();
+        put_cstr(&mut a, ATTR_REG_ALPHA2, "DE");
+        assert_eq!(parse_reg_alpha2(&a).as_deref(), Some("DE"));
+        let mut a = Vec::new();
+        put_cstr(&mut a, ATTR_REG_ALPHA2, "00");
+        assert_eq!(parse_reg_alpha2(&a).as_deref(), Some("00"));
+        let mut a = Vec::new();
+        put_cstr(&mut a, ATTR_REG_ALPHA2, "DEU");
+        assert_eq!(parse_reg_alpha2(&a), None);
+        assert_eq!(parse_reg_alpha2(&[]), None);
+    }
+
+    #[test]
+    fn bss_entry_carries_country_and_block() {
+        let mut ies = tlv(0, b"Corp");
+        ies.extend(tlv(7, &[b'D', b'E', b' ', 36, 4, 23, 0]));
+        ies.extend(tlv(61, &[44, 0b101, 0, 0, 0]));
+        ies.extend(tlv(192, &[1, 42, 0, 0, 0]));
+        let b = parse_bss(&bss_msg(AP1, 5220, Some(-5000), None, &ies)).unwrap();
+        let e = b.to_ap_entry().unwrap();
+        assert_eq!(
+            e.radio.country.as_ref().map(|c| c.code.as_str()),
+            Some("DE")
+        );
+        let s = e.radio.span.unwrap();
+        assert_eq!((s.width_mhz, s.first, s.last), (80, 36, 48));
     }
 }
