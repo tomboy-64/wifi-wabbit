@@ -285,6 +285,10 @@ pub struct ConnectionInfo {
     pub standard: WifiStandard,
     pub rx_mbps: Option<f32>,
     pub tx_mbps: Option<f32>,
+    /// Channel width of the link in MHz as the platform reports it for the rates in use (the
+    /// wider of the last transmit and receive rate). Can be narrower than the channel the AP
+    /// announces. `None` = the platform does not say.
+    pub link_width_mhz: Option<u16>,
 }
 
 #[derive(Clone, Debug)]

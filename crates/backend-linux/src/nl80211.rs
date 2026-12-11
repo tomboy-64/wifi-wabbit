@@ -82,7 +82,14 @@ const STA_FLAG_MFP: u32 = 4;
 
 // NL80211_RATE_INFO_*
 const RATE_BITRATE: u16 = 1;
+const RATE_40_MHZ_WIDTH: u16 = 3;
 const RATE_BITRATE32: u16 = 5;
+const RATE_80_MHZ_WIDTH: u16 = 8;
+const RATE_80P80_MHZ_WIDTH: u16 = 9;
+const RATE_160_MHZ_WIDTH: u16 = 10;
+const RATE_10_MHZ_WIDTH: u16 = 11;
+const RATE_5_MHZ_WIDTH: u16 = 12;
+const RATE_320_MHZ_WIDTH: u16 = 18;
 
 // ───────────────────────── Interfaces ─────────────────────────
 
@@ -203,6 +210,9 @@ pub struct Station {
     /// Management frame protection in use on this link. `None` = the driver gives no flags
     /// (the mask does not name the bit).
     pub pmf: Option<bool>,
+    /// Channel width of the last rates in MHz (the wider of transmit and receive), see
+    /// [`rate_width_mhz`].
+    pub width_mhz: Option<u16>,
 }
 
 fn rate_mbps(a: Attr<'_>) -> Option<f32> {
@@ -221,6 +231,28 @@ fn rate_mbps(a: Attr<'_>) -> Option<f32> {
     Some(v as f32 / 10.0)
 }
 
+/// Channel width of the rate in `a`: the width flag that is set; no flag means 20 MHz (the kernel
+/// sets none for legacy and 20 MHz HT/VHT/HE rates). `None` if the rate itself is missing – an
+/// empty rate says nothing about the width. (80+80 MHz counts as 160, like the kernel does.)
+fn rate_width_mhz(a: Attr<'_>) -> Option<u16> {
+    let r = a.nested().collect::<Vec<_>>();
+    r.iter()
+        .any(|x| x.ty == RATE_BITRATE32 || x.ty == RATE_BITRATE)
+        .then(|| {
+            r.iter()
+                .find_map(|x| match x.ty {
+                    RATE_40_MHZ_WIDTH => Some(40),
+                    RATE_80_MHZ_WIDTH => Some(80),
+                    RATE_80P80_MHZ_WIDTH | RATE_160_MHZ_WIDTH => Some(160),
+                    RATE_320_MHZ_WIDTH => Some(320),
+                    RATE_10_MHZ_WIDTH => Some(10),
+                    RATE_5_MHZ_WIDTH => Some(5),
+                    _ => None,
+                })
+                .unwrap_or(20)
+        })
+}
+
 /// A flag of `struct nl80211_sta_flag_update`: `None` where the mask does not name it.
 fn sta_flag(d: &[u8], bit: u32) -> Option<bool> {
     let mask = u32::from_ne_bytes(d.get(0..4)?.try_into().ok()?);
@@ -235,12 +267,19 @@ pub fn parse_station(a: &[u8]) -> Option<Station> {
         mac,
         ..Default::default()
     };
+    let (mut tx_width, mut rx_width) = (None, None);
     for x in info.nested() {
         match x.ty {
             STA_SIGNAL => s.signal_dbm = x.i8().map(i16::from),
             STA_SIGNAL_AVG => s.signal_avg_dbm = x.i8().map(i16::from),
-            STA_TX_BITRATE => s.tx_mbps = rate_mbps(x),
-            STA_RX_BITRATE => s.rx_mbps = rate_mbps(x),
+            STA_TX_BITRATE => {
+                s.tx_mbps = rate_mbps(x);
+                tx_width = rate_width_mhz(x);
+            }
+            STA_RX_BITRATE => {
+                s.rx_mbps = rate_mbps(x);
+                rx_width = rate_width_mhz(x);
+            }
             STA_RX_BYTES64 => s.rx_bytes = x.u64(),
             STA_TX_BYTES64 => s.tx_bytes = x.u64(),
             STA_RX_BYTES if s.rx_bytes.is_none() => s.rx_bytes = x.u32().map(u64::from),
@@ -253,6 +292,8 @@ pub fn parse_station(a: &[u8]) -> Option<Station> {
             _ => {}
         }
     }
+    // an idle link can show a narrow rate in one direction: the wider one is the link's
+    s.width_mhz = tx_width.max(rx_width);
     Some(s)
 }
 
@@ -1210,5 +1251,54 @@ mod tests {
         // the mask does not name the bit: the driver does not know, not "off"
         assert_eq!(station(flags(authorized, authorized)), None);
         assert_eq!(station(vec![1, 2, 3]), None);
+    }
+
+    #[test]
+    fn the_link_width_is_the_flag_of_the_rate_and_the_wider_direction_wins() {
+        let station = |tx: Vec<u8>, rx: Vec<u8>| {
+            let mut info = Vec::new();
+            if !tx.is_empty() {
+                put_nested(&mut info, STA_TX_BITRATE, &tx);
+            }
+            if !rx.is_empty() {
+                put_nested(&mut info, STA_RX_BITRATE, &rx);
+            }
+            let mut a = Vec::new();
+            put_attr(&mut a, ATTR_MAC, &AP1);
+            put_nested(&mut a, ATTR_STA_INFO, &info);
+            parse_station(&a).unwrap().width_mhz
+        };
+        let with = |flag: Option<u16>| {
+            let mut r = rate(8640);
+            if let Some(f) = flag {
+                put_attr(&mut r, f, &[]); // a flag attribute has no payload
+            }
+            r
+        };
+        // no flag: 20 MHz (legacy and 20 MHz rates carry none)
+        assert_eq!(station(with(None), vec![]), Some(20));
+        for (flag, mhz) in [
+            (RATE_40_MHZ_WIDTH, 40),
+            (RATE_80_MHZ_WIDTH, 80),
+            (RATE_160_MHZ_WIDTH, 160),
+            (RATE_80P80_MHZ_WIDTH, 160),
+            (RATE_320_MHZ_WIDTH, 320),
+            (RATE_10_MHZ_WIDTH, 10),
+            (RATE_5_MHZ_WIDTH, 5),
+        ] {
+            assert_eq!(station(with(Some(flag)), vec![]), Some(mhz), "flag {flag}");
+        }
+        // an idle link may show a narrow rate one way: the wider direction is the link's
+        assert_eq!(station(with(None), with(Some(RATE_80_MHZ_WIDTH))), Some(80));
+        assert_eq!(
+            station(with(Some(RATE_40_MHZ_WIDTH)), with(Some(RATE_80_MHZ_WIDTH))),
+            Some(80)
+        );
+        assert_eq!(station(vec![], with(Some(RATE_40_MHZ_WIDTH))), Some(40));
+        // no rate at all, or a rate record without a bitrate: nothing is known – not 20
+        assert_eq!(station(vec![], vec![]), None);
+        let mut flag_only = Vec::new();
+        put_attr(&mut flag_only, RATE_80_MHZ_WIDTH, &[]);
+        assert_eq!(station(flag_only, vec![]), None);
     }
 }

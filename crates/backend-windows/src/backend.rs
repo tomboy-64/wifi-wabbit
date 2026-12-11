@@ -210,6 +210,7 @@ impl ConnectionMonitor for Windows {
             standard,
             rx_mbps: kbps(assoc.ulRxRate),
             tx_mbps: kbps(assoc.ulTxRate),
+            link_width_mhz: None, // the WLAN API does not report it
         }))
     }
 

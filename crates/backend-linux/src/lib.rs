@@ -302,6 +302,7 @@ impl ConnectionMonitor for Nl80211 {
             standard: wifi_wabbit_core::ie_parser::parse_standard(cur.best_ies()),
             rx_mbps: st.as_ref().and_then(|s| s.rx_mbps),
             tx_mbps: st.as_ref().and_then(|s| s.tx_mbps),
+            link_width_mhz: st.as_ref().and_then(|s| s.width_mhz),
         }))
     }
 

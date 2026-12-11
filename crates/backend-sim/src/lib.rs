@@ -628,6 +628,19 @@ impl ConnectionMonitor for SimBackend {
             standard: a.standard,
             rx_mbps: Some((max * pct as f32 / 100.0).round()),
             tx_mbps: Some((max * pct as f32 / 100.0 * 0.85).round()),
+            // The desktop reads the width of the rates like Linux does: the AP's width, halved
+            // where the signal is weak (rate control falls back to narrower channels). The phone
+            // profile gets none, like Android.
+            link_width_mhz: (self.profile == Profile::Desktop)
+                .then(|| wifi_wabbit_core::ie_parser::parse_radio(&a.ies, a.freq).span)
+                .flatten()
+                .map(|s| {
+                    if rssi < -72 {
+                        (s.width_mhz / 2).max(20)
+                    } else {
+                        s.width_mhz
+                    }
+                }),
         }))
     }
 

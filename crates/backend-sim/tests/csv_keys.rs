@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::monitor::Monitor;
-use wifi_wabbit_core::sink::{H_ACTIVE_DNS, H_ACTIVE_PROBES, H_ASSOCIATIONS, H_ROAMING};
+use wifi_wabbit_core::sink::{
+    H_ACTIVE_DNS, H_ACTIVE_PROBES, H_ASSOCIATIONS, H_CONNECTION, H_ROAMING,
+};
 
 mod common;
 use common::{Row, read_table, wait_for};
@@ -264,4 +266,32 @@ fn every_association_has_a_row_and_a_roam_finds_its_own() {
     assert!(row["ap_akm"].contains("PSK"), "{}", row["ap_akm"]);
     assert!(!row["ap_width_mhz"].is_empty());
     assert!(!row["ap_r"].is_empty());
+}
+
+#[test]
+fn the_connection_rows_say_how_wide_the_link_is_next_to_the_aps_channel() {
+    let (mon, dir) = spawn("width");
+    mon.settings.lock().unwrap().recording = true;
+
+    // the AP's width is known once a scan has shown the connected AP
+    let rows = wait_for(Duration::from_secs(30), || {
+        let (_, rows) = read_table(&dir, "connection");
+        let known: Vec<_> = rows
+            .into_iter()
+            .filter(|r| !r["ap_width_mhz"].is_empty())
+            .collect();
+        (known.len() >= 3).then_some(known)
+    });
+    mon.settings.lock().unwrap().recording = false;
+    let rows = rows.expect("no connection rows with the AP's width");
+
+    assert_eq!(read_table(&dir, "connection").0.join(","), H_CONNECTION);
+    for r in &rows {
+        // the simulated desktop reads the width like Linux: always one, never above the AP's
+        let (link, ap): (u16, u16) = (
+            r["link_width_mhz"].parse().expect("link width"),
+            r["ap_width_mhz"].parse().expect("AP width"),
+        );
+        assert!(link >= 20 && link <= ap, "link {link} MHz, AP {ap} MHz");
+    }
 }

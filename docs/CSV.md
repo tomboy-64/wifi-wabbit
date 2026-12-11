@@ -241,6 +241,13 @@ sample itself.
 | `freq_mhz` | int | centre frequency of the channel |
 | `standard` | text | `a/b/g`, `Wi-Fi 4` … `Wi-Fi 8` – the PHY generation of the current link |
 | `rx_mbps`, `tx_mbps` | float | negotiated link rate (Mbit/s), **not** throughput; may be fractional; empty if the OS gives none |
+| `link_width_mhz` | int | channel width of the **link** in MHz (5, 10, 20, 40, 80, 160 or 320), as the driver reports it for the rates in use – the wider of the last transmit and receive rate. **Linux only**; empty on Windows and Android, and on Linux while the driver gives no rate. A rate without a width flag is 20 MHz |
+| `ap_width_mhz` | int | the channel width the connected AP's **beacon announces** (20, 40, 80, 160 or 320) as the last scan showed it; empty without beacon IEs or while the AP is not in a scan. The same value as `associations.ap_width_mhz`, but per tick |
+
+`link_width_mhz` is the width the radio actually uses; `ap_width_mhz` is what the AP offers. The
+link can be narrower than the AP – an adapter that supports less, or rate control that falls back
+to a narrower channel at weak signal or on a busy channel – and then `link_width_mhz < ap_width_mhz`.
+It is never meant to be wider. Neither is a measure of throughput.
 
 No row while disconnected (`link_stats` goes on).
 
@@ -442,6 +449,12 @@ only `timeout` rows; the series ends 10 ticks after the last change.
   wpa_supplicant (the common case). `ap_akm` is what the AP *offers*, not what was used. `ft` is
   proven only where the exchange was visible; an empty `ft` is "not seen", never "no".
 * **`signal_pct`** has two definitions (Linux/Android versus Windows).
+* **`connection.link_width_mhz` is the width of the rates in use, not a setting.** Linux reads it
+  from the width flag of the last transmit and receive rate; an idle link can show a narrow rate in
+  one direction, so the program takes the wider one. A single narrow value is not proof of a
+  narrow channel – look at a run of rows. Windows and Android do not report it (empty throughout).
+  `ap_width_mhz` is read from the beacon, so an AP that hides its HT/VHT/HE operation elements
+  from the scan shows nothing there.
 * **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s, so
   a slow answer (a resolver that needs 2 s) is a `timeout` in the series and shows its real time only
   in a manual check. The abandoned request still ends in the background and warms the resolver cache
@@ -459,7 +472,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 | version | change |
 |---|---|
-| **0.8.15** | **New table `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). No other table changed. |
+| **0.8.15** | **New table `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`connection`** gained two columns at its end: `link_width_mhz` (Linux only) and `ap_width_mhz`. No other table changed. |
 | 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
 | 0.8.14 | none (the headers equal those of 0.8.13) |
 | 0.8.12 | none (the headers equal those of 0.8.11) |

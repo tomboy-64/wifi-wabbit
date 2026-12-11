@@ -134,6 +134,7 @@ impl Link {
             standard,
             rx_mbps: self.rx_mbps,
             tx_mbps: self.tx_mbps,
+            link_width_mhz: None, // WifiInfo does not report it
         })
     }
 }

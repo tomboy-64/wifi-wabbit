@@ -1288,6 +1288,8 @@ impl Worker {
                     c.standard.label().into(),
                     opt(c.rx_mbps),
                     opt(c.tx_mbps),
+                    opt(c.link_width_mhz),
+                    opt(self.ap_width_of(c.bssid)),
                 ]);
                 self.rec("connection", H_CONNECTION, f);
             }
@@ -1313,6 +1315,19 @@ impl Worker {
             return Some(o.ap.clone());
         }
         lock(&self.state).aps.iter().find(|a| a.bssid == b).cloned()
+    }
+
+    /// The channel width the AP's beacon announces, as the last scan showed it.
+    fn ap_width_of(&self, b: Bssid) -> Option<u16> {
+        let width = |a: &ApEntry| a.radio.span.map(|s| s.width_mhz);
+        if let Some(o) = self.own_map.get(&b.0) {
+            return width(&o.ap);
+        }
+        lock(&self.state)
+            .aps
+            .iter()
+            .find(|a| a.bssid == b)
+            .and_then(width)
     }
 
     /// Starts the rows of the associations the tracker numbered since the last call (`ev_ts`: the
@@ -1848,6 +1863,7 @@ mod tests {
             standard: WifiStandard::Wifi6,
             rx_mbps: None,
             tx_mbps: None,
+            link_width_mhz: None,
         }
     }
 

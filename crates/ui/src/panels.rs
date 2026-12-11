@@ -245,7 +245,11 @@ pub fn connection(ui: &mut Ui, st: &UiState) {
                     });
                 })
                 .tip(CHANNEL_TIP),
-                Row::text("Wi-Fi standard", RichText::new(c.standard.label())).tip(STANDARD_TIP),
+                Row::text(
+                    "Wi-Fi standard",
+                    RichText::new(standard_text(c.standard, c.link_width_mhz)),
+                )
+                .tip(STANDARD_TIP),
                 Row::opt(
                     "Rx / Tx",
                     c.rx_mbps
@@ -285,7 +289,18 @@ and for what your adapter can use in that band.";
 
 const STANDARD_TIP: &str = "The Wi-Fi generation of the current link as the OS reports it: \
 a/b/g = legacy, n = Wi-Fi 4, ac = Wi-Fi 5, ax = Wi-Fi 6 / 6E, be = Wi-Fi 7. \
-Usually the best generation AP and adapter both support.";
+Usually the best generation AP and adapter both support.\n\
+Behind it: the channel width of the link, as the driver reports it for the rates in use. \
+It can be narrower than the channel the AP announces (hover the channel), e.g. when the signal is weak. \
+Not shown where the OS does not report it (Windows, Android).";
+
+/// `Wi-Fi 6` or, where the platform reports the width of the link, `Wi-Fi 6 · 80 MHz`.
+fn standard_text(standard: WifiStandard, width_mhz: Option<u16>) -> String {
+    match width_mhz {
+        Some(w) => format!("{} · {w} MHz", standard.label()),
+        None => standard.label().to_string(),
+    }
+}
 
 const LINK_RATE_TIP: &str = "Link rate: the data rate the radio currently uses to receive (Rx) and to transmit (Tx). \
 It is chosen continuously from signal quality, channel width and number of streams.\n\
@@ -1642,6 +1657,7 @@ mod tests {
             standard: WifiStandard::Wifi6,
             rx_mbps: None,
             tx_mbps: None,
+            link_width_mhz: None,
         }
     }
 
@@ -2298,5 +2314,18 @@ mod tests {
             !texts.contains(&"seen") && !texts.contains(&"ago"),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn the_standard_row_adds_the_link_width_where_the_platform_reports_it() {
+        assert_eq!(
+            standard_text(WifiStandard::Wifi6, Some(80)),
+            "Wi-Fi 6 · 80 MHz"
+        );
+        assert_eq!(
+            standard_text(WifiStandard::Wifi4, Some(20)),
+            "Wi-Fi 4 · 20 MHz"
+        );
+        assert_eq!(standard_text(WifiStandard::Wifi6, None), "Wi-Fi 6");
     }
 }

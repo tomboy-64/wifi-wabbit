@@ -243,8 +243,8 @@ impl CsvSink {
 /// The link a row belongs to, right after `ts_ms`: `session` = program start, `assoc` = the
 /// association counter of the program (see `monitor::AssocTracker`), `ssid`, `bssid`. Empty
 /// `assoc`/`ssid`/`bssid` = not associated.
-pub const H_CONNECTION: &str =
-    "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,standard,rx_mbps,tx_mbps";
+pub const H_CONNECTION: &str = "ts_ms,session,assoc,ssid,bssid,rssi_dbm,signal_pct,channel,freq_mhz,\
+standard,rx_mbps,tx_mbps,link_width_mhz,ap_width_mhz";
 pub const H_LINK_STATS: &str = "ts_ms,session,assoc,ssid,bssid,rx_bytes,tx_bytes,rx_errors,tx_errors,\
 rx_dropped,tx_dropped,retries,beacon_loss";
 /// `assoc` = the association the roam created; `run`, `probe_id`: the check(s) started because of
