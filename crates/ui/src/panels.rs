@@ -346,10 +346,6 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
         );
 
         ui.add_space(8.0);
-        hint_label(ui, "Data rate over the last 2 minutes", Some(RATE_TIP));
-        rate_graph(ui, &st.rate_history, st.stats.rx_bytes.is_some(), 110.0);
-
-        ui.add_space(8.0);
         ui.label(muted("Counters & passive performance"));
         ui.add_space(2.0);
         counters(ui, st);
@@ -2407,97 +2403,6 @@ mod tests {
         let mut out = Vec::new();
         shapes.iter().for_each(|c| walk(&c.shape, &mut out));
         out
-    }
-
-    /// The texts `rate_graph` draws for `data`.
-    fn rate_graph_texts(data: &VecDeque<RateSample>, counted: bool) -> Vec<String> {
-        let ctx = egui::Context::default();
-        crate::theme::apply(&ctx);
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(420.0, 400.0),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| rate_graph(ui, data, counted, 110.0));
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        }
-        drawn_texts(&shapes).into_iter().map(|t| t.0).collect()
-    }
-
-    fn rates(n: i64, mbit: f64, pps: Option<f64>) -> VecDeque<RateSample> {
-        let now = now_ms();
-        (0..n)
-            .map(|i| RateSample {
-                ts: now - (n - 1 - i) * 500,
-                rx_bps: mbit * 1e6,
-                tx_bps: mbit * 0.25e6,
-                rx_pps: pps,
-                tx_pps: pps.map(|p| p / 4.0),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_axes_of_the_rate_graph_are_round_numbers_from_zero() {
-        // 4 Mbit/s and 600 packets/s: steps 1 and 200
-        let t = rate_graph_texts(&rates(20, 4.0, Some(600.0)), true);
-        for want in ["0", "1", "2", "3", "4", "200", "400", "600", "800"] {
-            assert!(t.iter().any(|x| x == want), "{want} in {t:?}");
-        }
-        assert!(t.iter().any(|x| x == "Mbit/s"), "{t:?}");
-        assert!(t.iter().any(|x| x == "packets/s"), "{t:?}");
-        assert!(
-            t.iter().any(|x| x == "Down") && t.iter().any(|x| x == "Up"),
-            "{t:?}"
-        );
-        // idle: the smallest axes, 0.5 Mbit/s and 10 packets/s per step
-        let t = rate_graph_texts(&rates(20, 0.0, Some(0.0)), true);
-        for want in ["0.5", "1.0", "1.5", "2.0", "10", "20", "30", "40"] {
-            assert!(t.iter().any(|x| x == want), "{want} in {t:?}");
-        }
-    }
-
-    #[test]
-    fn without_packet_counters_the_right_axis_and_its_legend_are_gone() {
-        let t = rate_graph_texts(&rates(20, 4.0, None), true);
-        assert!(t.iter().any(|x| x == "Mbit/s"), "{t:?}");
-        assert!(
-            !t.iter()
-                .any(|x| x == "packets/s" || x.starts_with("dashed")),
-            "{t:?}"
-        );
-    }
-
-    #[test]
-    fn the_rate_graph_says_why_it_is_empty() {
-        let few = rate_graph_texts(&rates(1, 4.0, Some(100.0)), true);
-        assert!(few.iter().any(|x| x == "waiting for samples …"), "{few:?}");
-        let none = rate_graph_texts(&VecDeque::new(), false);
-        assert!(
-            none.iter().any(|x| x.starts_with("not measurable")),
-            "{none:?}"
-        );
-    }
-
-    #[test]
-    fn an_axis_step_is_the_smallest_1_2_5_that_reaches_the_maximum() {
-        use crate::theme::axis_step;
-        assert_eq!(axis_step(0.0, 0.5), 0.5);
-        assert_eq!(axis_step(2.0, 0.5), 0.5); // 4 × 0.5 = 2 reaches 2
-        assert_eq!(axis_step(2.1, 0.5), 1.0);
-        assert_eq!(axis_step(4.0, 0.5), 1.0);
-        assert_eq!(axis_step(4.1, 0.5), 2.0);
-        assert_eq!(axis_step(18.0, 0.5), 5.0);
-        assert_eq!(axis_step(940.0, 0.5), 500.0);
-        assert_eq!(axis_step(2400.0, 0.5), 1000.0);
-        assert_eq!(axis_step(600.0, 10.0), 200.0);
-        assert_eq!(axis_step(0.0, 10.0), 10.0);
-        assert_eq!(axis_step(1e7, 10.0), 5e6);
     }
 
     #[test]
