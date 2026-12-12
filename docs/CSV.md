@@ -25,7 +25,9 @@ generated traffic.
   it begin with the local time (`20261210_115204_001_link.csv`) and `001`… counts the files of that
   recording. A folder is one recording – several recordings are several folders, do not mix them. The
   button **Save as …** next to *Record* packs the current recording (the last one when none is
-  running) into one zip file: a folder of that name with its files inside.
+  running) into one zip file: a folder of that name with its files inside. The code in this document
+  reads `*_<table>.csv` of the **current directory**: run it inside the recording's folder (an unpacked
+  zip is one); for all recordings of a log folder use `*/*_<table>.csv`.
 * **A table without a file had no rows.** No `roaming` file means no roam was seen (and an empty
   `anomaly` column in it means nothing was flagged), no `active_*` file means no check ended in the recording.
 * **Read `sessions` first.** It has one row per recording start: the program `version` (with the short
@@ -87,6 +89,27 @@ driver; other drivers may differ):
   `active_dns` measures the DNS servers one by one. A slow or timing-out resolver shows in both and
   is **not** a Wi-Fi fault – compare with the cached time and with the same check on the other band
   or access point.
+* **Which DNS answer is normal.** The **uncached** query asks a name that cannot exist
+  (`wabbit-<random>.<domain>`), so **`NXDOMAIN` is the expected answer there** (`NOERROR` with an address
+  means a rewriting resolver or a wildcard – the row's `note` says so). The **cached** query – the
+  **manual** check only – asks the check's own `domain` (default `google.com`: a name that exists, with
+  an address at its apex), so its normal answer is **`NOERROR`**. **`NXDOMAIN` for the domain itself is
+  not a normal answer**: the resolver – or a filter, a split-horizon or captive resolver, a broken
+  forwarder – denies a name that exists. **The program does not flag it**: the reply is *usable*
+  (`cached_ms` is filled), the row has no `note`, and the readiness rule below looks only at
+  `uncached_result`, so "every server answered" means *they replied*, **not that they replied
+  correctly**. Judge `cached_result` yourself and never count `NXDOMAIN` there as a healthy answer.
+  If `active_probes` of the same time is `ok` (for example `204` from `connectivitycheck.gstatic.com`),
+  the Wi-Fi path itself works – then the DNS answer is the anomaly, a resolver or filtering problem and
+  **not** a radio fault. Mind that the HTTP check resolves through the **system** resolver, while
+  `active_dns` asks each DNS server of the adapter **directly**: the two can disagree.
+
+  ```python
+  import glob, pandas as pd
+  d = pd.concat(pd.read_csv(f) for f in sorted(glob.glob("*_active_dns.csv")))
+  # the domain itself must answer NOERROR; anything else in cached_result is a problem
+  wrong = d[d.cached_result.notna() & (d.cached_result != "NOERROR")]
+  ```
 * The `ts_ms` of an active row is the **start** of that try; the row is written when the try ends.
 * After a connect or roam the checks **try again every second** until they succeed (section 5): one
   row per try, numbered by `tick`. A failure that is **followed by `ok` in the same run is
@@ -105,7 +128,9 @@ driver; other drivers may differ):
 **Time until the network was ready.** For one `run`, the HTTP check is ready at its first `ok` row;
 the time since the run started is `ts_ms + duration_ms` of that row minus the `ts_ms` of its
 `tick` 1. For DNS the same with the row of each `server` whose `uncached_result` is `NXDOMAIN` or
-`NOERROR` first (all servers answered = the last of them):
+`NOERROR` first (all servers answered = the last of them). *Answered* means that a reply came back for
+the **uncached** name, where `NXDOMAIN` is the expected reply; it says nothing about whether the
+resolver resolves real names correctly (see the pitfall *Which DNS answer is normal*):
 
 ```python
 import glob, pandas as pd
@@ -399,7 +424,8 @@ has an IPv4 address (after 20 s without one the series starts anyway). **Every t
   never beyond **60 ticks**. A link that stays broken therefore stays broken in the data: the same
   failure in 11 rows.
 * **DNS.** Each tick asks the **uncached** name of every server that has **not yet given a usable
-  answer** (`NOERROR` or `NXDOMAIN`), with a limit of 1 s per query. The cached name is not asked
+  answer** (`NOERROR` or `NXDOMAIN` – for that name `NXDOMAIN` is the expected one), with a limit of
+  1 s per query. The cached name is not asked
   in a series (`cached_ms` and `cached_result` are empty). The series ends when **all servers have
   answered**, or 10 ticks after the last change (a server that answers is a change, so is another
   result of a server), at most 60. The servers are read again every tick, so one that is handed out
@@ -457,8 +483,8 @@ servers on loopback and link-local IPv6 are not asked.
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `domain` | text | the domain of the check (setting) |
 | `server` | text | the DNS server asked (IP address); **empty in a row that says there was nobody to ask** (see below) |
-| `cached_ms`, `uncached_ms` | float | answer time in ms with two decimals; empty unless the answer was usable (`NOERROR` or `NXDOMAIN`). `cached_*` are **always empty in a series** (not asked) |
-| `cached_result`, `uncached_result` | text | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `rcode <n>`, `timeout`, or `error` (the query could not be sent – the reason is in `note`); empty if that query was not asked |
+| `cached_ms`, `uncached_ms` | float | answer time in ms with two decimals; empty unless the answer was usable (`NOERROR` or `NXDOMAIN`). *Usable* means a reply with timing came back – **not** that it was the right one: an `NXDOMAIN` for the domain itself is usable and wrong. `cached_*` are **always empty in a series** (not asked) |
+| `cached_result`, `uncached_result` | text | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `rcode <n>`, `timeout`, or `error` (the query could not be sent – the reason is in `note`); empty if that query was not asked. **Normal: `uncached_result` = `NXDOMAIN`, `cached_result` = `NOERROR`.** An `NXDOMAIN` in `cached_result` (the domain exists) is an anomaly that **`note` does not mention** |
 | `note` | text | empty if nothing is doubtful. Otherwise: why the numbers cannot be trusted (`answers a name that cannot exist …` – NXDOMAIN rewriting or a wildcard; `the resolver refused or failed the lookup`) and/or the reason for `error` (`queries failed: …`, `cached query failed: …`, `uncached query failed: …`), separated by `; ` |
 
 **No server to ask** (none handed out, or only loopback/link-local ones): the try writes **one row
@@ -472,6 +498,10 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 ## 6 · What the files cannot tell
 
+* **Whether a DNS answer was correct.** The program compares nothing with the truth. Only the uncached
+  name is checked (`NOERROR` with an address is flagged in `note`); for the domain itself every usable
+  reply – also `NXDOMAIN` – passes without a `note`. A resolver that denies an existing name shows
+  only as `cached_result = NXDOMAIN`.
 * **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link`.
   On Windows and Android they do not exist. Some Linux drivers never move `beacon_loss`; then only
   retries mark a new association with the same AP, and the beacon losses are in `events`.
@@ -526,7 +556,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 | version | change |
 |---|---|
-| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `rx_packets` and `tx_packets` (after the byte counters), `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. |
+| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `rx_packets` and `tx_packets` (after the byte counters), `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. **Folders:** every recording has a folder of its own named after its start (`20261210_115204/`); the files in it keep their names (no column changes), and *Save as …* writes that folder as a zip. |
 | 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
 | 0.8.14 | none (the headers equal those of 0.8.13) |
 | 0.8.12 | none (the headers equal those of 0.8.11) |
