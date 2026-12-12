@@ -12,7 +12,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 ---
 
-## 0. Status (version 0.8.15)
+## 0. Status (version 0.9.0)
 
 | Component | Status |
 |---|---|
