@@ -194,11 +194,6 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             vec![
                 Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP),
                 Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP),
-                Row::text(
-                    "Signal",
-                    RichText::new(signal_text(c.rssi_dbm)).color(rssi_color(c.rssi_dbm)),
-                )
-                .tip(RSSI_TIP),
                 Row::new("Channel / band", |ui| {
                     let r = ui.add(
                         egui::Label::new(RichText::new(format!(
@@ -441,12 +436,6 @@ Passive: no packets of our own. \"no TCP traffic\" = nothing was active.";
 const TCP_RETRANS_TIP: &str = "Share of TCP segments that had to be sent again because they were lost or arrived too late, \
 for the connections currently running over this adapter. A few percent already slow transfers noticeably. \
 Passive: no packets of our own. Needs some traffic to be meaningful.";
-
-/// The Signal row: the level in dBm and its rating, `-47 dBm · good`. The platform's percentage
-/// is not shown – it is a scale of the driver's own and says nothing the dBm value does not.
-fn signal_text(rssi_dbm: i16) -> String {
-    format!("{rssi_dbm} dBm · {}", rssi_quality(rssi_dbm))
-}
 
 /// An AP of the connected network that was in the latest scan (see [`KnownAp::present`]).
 fn in_connected_network(k: &KnownAp, c: &ConnectionInfo) -> bool {
