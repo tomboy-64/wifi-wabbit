@@ -22,3 +22,4 @@ libxkbcommon.so.0	dlopen	libxkbcommon0	libxkbcommon
 libxkbcommon-x11.so.0	dlopen	libxkbcommon-x11-0	libxkbcommon-x11
 libwayland-client.so.0	dlopen	libwayland-client0	wayland
 libwayland-egl.so.1	dlopen	libwayland-egl1	wayland
+libdbus-1.so.3	dlopen	libdbus-1-3	dbus
