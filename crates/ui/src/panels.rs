@@ -194,11 +194,6 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             vec![
                 Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP),
                 Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP),
-                Row::text(
-                    "Signal",
-                    RichText::new(signal_text(c.rssi_dbm)).color(rssi_color(c.rssi_dbm)),
-                )
-                .tip(RSSI_TIP),
                 Row::new("Channel / band", |ui| {
                     let r = ui.add(
                         egui::Label::new(RichText::new(format!(
