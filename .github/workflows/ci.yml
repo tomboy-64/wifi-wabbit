@@ -70,6 +70,9 @@ jobs:
       - name: Known vulnerabilities in the dependencies (cargo audit)
         run: bash scripts/cargo-audit.sh
 
+      - name: Third-party licence file is current
+        run: python3 scripts/third-party-licenses.py --check
+
       - name: Formatting (rustfmt)
         run: cargo fmt --all --check
 

@@ -79,6 +79,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
 - Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
 
+### Third-party licenses
+
+- `docs/THIRD-PARTY-LICENSES.md`: every Rust crate that is compiled into the program (for Linux x86_64, Windows x86_64 and Android arm64, build helpers included) with its version, licence and source, and the licence texts – identical texts once, with the crates that carry them; the Apache-2.0 text is given once and the crates' own copyright lines under it. The few crates that ship no licence file (egui and its siblings, jni, ndk, ...) are listed with the authors of their manifest and get the standard text; the bundled fonts of egui bring their own licences (OFL, Ubuntu Font Licence, MIT).
+- `scripts/third-party-licenses.py` writes it from `Cargo.lock` (`cargo metadata`, standard library only), `--check` compares; the CI job *sanity* runs `--check`, so a changed `Cargo.lock` needs the file renewed (Dependabot pull requests included). The script stops when a crate is only available under a copyleft licence (none is). README: the file is linked from the *License* section.
+
 ### License: BSD 2-Clause
 
 - The program is under the BSD 2-Clause License, copyright (c) 2026 Markus Bossert: `LICENSE` in the repository root, `license = "BSD-2-Clause"` in `Cargo.toml` and the PKGBUILD, a real `packaging/debian/copyright` (holder and licence text, in place of the placeholder), a *License* section in the README.

@@ -72,10 +72,11 @@ Treat the answer like any other analysis: ask for the rows behind a claim and lo
 
 ## License
 
-wifi-wabbit is free software under the [BSD 2-Clause License](LICENSE) – copyright (c) 2026 Markus Bossert. You may use, change and pass it on, in source or as a program, as long as the licence text and the copyright notice go with it.
+wifi-wabbit is free software under the [BSD 2-Clause License](LICENSE) – copyright (c) 2026 Markus Bossert. You may use, change and pass it on, in source or as a program, as long as the licence text and the copyright notice go with it. The Rust crates it is built from keep their own licences; they are listed with their texts in [`docs/THIRD-PARTY-LICENSES.md`](docs/THIRD-PARTY-LICENSES.md).
 
 ## More
 
 - [`docs/CSV.md`](docs/CSV.md) – the CSV reference.
+- [`docs/THIRD-PARTY-LICENSES.md`](docs/THIRD-PARTY-LICENSES.md) – the crates the program is built from, with their licences.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) – requirements, architecture, what each platform measures and what it cannot, building, CI, packaging.
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md) – the version history.
