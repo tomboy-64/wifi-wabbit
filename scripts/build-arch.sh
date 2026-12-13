@@ -48,8 +48,8 @@ cp -r packaging/arch packaging/linux "$work/packaging/"
 mkdir -p "$work/assets/icon/generated"
 cp -r assets/icon/generated/linux "$work/assets/icon/generated/"
 mkdir -p "$work/docs"
-cp README.md "$work/"
-cp docs/CHANGELOG.md docs/CSV.md "$work/docs/"
+cp README.md LICENSE "$work/"
+cp docs/CHANGELOG.md docs/CSV.md docs/THIRD-PARTY-LICENSES.md "$work/docs/"
 cp "$bin" "$work/wifi-wabbit.bin"
 
 as_builder=()

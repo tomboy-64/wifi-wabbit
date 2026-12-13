@@ -79,6 +79,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
 - Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
 
+### Licence files in every download
+
+- `LICENSE` and `docs/THIRD-PARTY-LICENSES.md` are part of every download except the APK: the Linux archive (next to the program), the Windows zip (`LICENSE.txt`, `THIRD-PARTY-LICENSES.md`), the installer (both files, removed by the uninstaller; its file properties name the copyright holder), the `.deb` (`copyright` names the holder and carries the licence text, the third-party file is in the documentation folder) and the Arch package (`/usr/share/licenses/wifi-wabbit/`).
+- The CI check of the installer's file list includes the two files; `scripts/sanity.sh` checks that the holder of `LICENSE` is named in the installer and the Debian file.
+
 ### Third-party licenses
 
 - `docs/THIRD-PARTY-LICENSES.md`: every Rust crate that is compiled into the program (for Linux x86_64, Windows x86_64 and Android arm64, build helpers included) with its version, licence and source, and the licence texts – identical texts once, with the crates that carry them; the Apache-2.0 text is given once and the crates' own copyright lines under it. The few crates that ship no licence file (egui and its siblings, jni, ndk, ...) are listed with the authors of their manifest and get the standard text; the bundled fonts of egui bring their own licences (OFL, Ubuntu Font Licence, MIT).

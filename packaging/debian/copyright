@@ -1,5 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: wifi-wabbit
+Comment: The program contains Rust crates, each under its own licence. They are listed with their licence
+ texts in /usr/share/doc/wifi-wabbit/THIRD-PARTY-LICENSES.md.gz.
 
 Files: *
 Copyright: 2026 Markus Bossert

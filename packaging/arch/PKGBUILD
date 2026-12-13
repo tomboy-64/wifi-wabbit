@@ -62,4 +62,5 @@ package() {
     install -Dm644 "assets/icon/generated/linux/$icon" "$pkgdir/usr/share/icons/$icon"
   done < <(cd assets/icon/generated/linux && find hicolor -type f | sort)
   install -Dm644 README.md docs/CHANGELOG.md docs/CSV.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE docs/THIRD-PARTY-LICENSES.md -t "$pkgdir/usr/share/licenses/$pkgname"
 }

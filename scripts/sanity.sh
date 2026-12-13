@@ -103,6 +103,12 @@ deb_license=$(sed -n '1,/^$/!{/^License: /{s/^License: //p;q}}' packaging/debian
 [[ ${deb_license,,} == "${license,,}" ]] || err "packaging/debian/copyright: License is '$deb_license', Cargo.toml says '$license' (Debian writes BSD-2-clause, Cargo BSD-2-Clause: case is ignored)"
 [[ -s LICENSE ]] || err "LICENSE is missing or empty"
 grep -q 'Copyright (c) .* [A-Za-z]' LICENSE 2> /dev/null || err "LICENSE: no copyright line with a holder"
+[[ -s docs/THIRD-PARTY-LICENSES.md ]] || err "docs/THIRD-PARTY-LICENSES.md is missing (python3 scripts/third-party-licenses.py writes it)"
+# year and holder of the LICENSE line (2026 Markus Bossert) are named in the installer and the Debian file as well
+holder=$(sed -n 's/^Copyright (c) //p' LICENSE | head -n 1)
+for f in installer/wifi-wabbit.nsi packaging/debian/copyright; do
+  grep -qF "$holder" "$f" || err "$f: does not name '$holder' (the copyright line of LICENSE)"
+done
 icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
 [[ -f assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg ]] \
   || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg does not exist"
