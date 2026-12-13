@@ -1745,7 +1745,13 @@ pub fn log(ui: &mut Ui, st: &UiState, height: f32) {
         });
 }
 
-pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
+/// The recording info at the top of the log pane.
+///
+/// While recording: the red dot and `Recording since …`, with the button on the right of that row
+/// that folds the list of the CSV files being written (`files_open`, a **−**, or a **+** when the
+/// list is folded). After the stop the same place says that the recording has stopped, when, and
+/// in which folder the files are; the list is gone then, and so is the button.
+pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool, files_open: &mut bool) {
     if recording {
         let label = match &st.recording_span {
             Some(span) => format!("Recording {}", span.timeframe()),
@@ -1754,24 +1760,39 @@ pub fn recording_info(ui: &mut Ui, st: &UiState, recording: bool) {
         ui.horizontal(|ui| {
             dot(ui, BAD);
             ui.label(RichText::new(label).color(BAD));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                files_toggle(ui, files_open);
+            });
         });
-        for f in &st.csv_files {
-            ui.add(egui::Label::new(muted(f.display().to_string()).small()).wrap());
+        if *files_open {
+            for f in &st.csv_files {
+                ui.add(egui::Label::new(muted(f.display().to_string()).small()).wrap());
+            }
         }
+    } else if let Some(span) = st.recording_span.as_ref().filter(|s| s.to.is_some()) {
+        ui.horizontal(|ui| {
+            dot(ui, MUTED);
+            ui.label(format!("Recording stopped, {}", span.timeframe()));
+        });
+        let text = format!("Files in {}", span.dir.display());
+        ui.add(egui::Label::new(muted(text).small()).wrap());
     } else {
         ui.label(muted("Recording off"));
-        // where the last one is, and when it ran
-        if let Some(span) = st.recording_span.as_ref().filter(|s| s.to.is_some()) {
-            let text = format!(
-                "Last recording {}, files in {}",
-                span.timeframe(),
-                span.dir.display()
-            );
-            ui.add(egui::Label::new(muted(text).small()).wrap());
-        }
     }
     if let Some(e) = &st.csv_error {
         ui.add(egui::Label::new(RichText::new(format!("CSV error: {e}")).color(BAD)).wrap());
+    }
+}
+
+/// The fold button of the file list: **−** while the list is shown, **+** while it is folded.
+fn files_toggle(ui: &mut Ui, open: &mut bool) {
+    let (text, tip) = if *open {
+        ("\u{2212}", "Fold the list of files")
+    } else {
+        ("+", "Show the list of files")
+    };
+    if ui.button(text).on_hover_text(tip).clicked() {
+        *open = !*open;
     }
 }
 
@@ -1848,6 +1869,157 @@ mod tests {
         let mut texts = Vec::new();
         shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
         texts
+    }
+
+    /// One frame of `add` on a 700 pt wide screen, with `events` as its input.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        add: &mut dyn FnMut(&mut Ui),
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| add(ui));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    /// Every text drawn, with the centre of where it was drawn.
+    fn drawn(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// A click on `at`: the pointer arrives, then presses and releases (three frames, as the
+    /// widgets are found from the frame before).
+    fn click(ctx: &egui::Context, at: egui::Pos2, add: &mut dyn FnMut(&mut Ui)) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, vec![egui::Event::PointerMoved(at)], add);
+        frame(ctx, vec![button(true)], add);
+        frame(ctx, vec![button(false)], add);
+    }
+
+    fn recording_state(to: Option<TimestampMs>) -> UiState {
+        let dir = std::path::PathBuf::from("/logs/20261210_115204");
+        UiState {
+            recording_span: Some(RecordingSpan {
+                from: 1_000_000,
+                to,
+                dir: dir.clone(),
+            }),
+            csv_files: vec![dir.join("a_link.csv"), dir.join("a_events.csv")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_file_list_of_a_recording_is_shown_at_first_and_folds_with_the_button_on_the_right() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let st = recording_state(None);
+        let mut open = true;
+        let run = |events: Vec<egui::Event>, open: &mut bool| {
+            let mut last = Vec::new();
+            for _ in 0..2 {
+                last = frame(&ctx, events.clone(), &mut |ui| {
+                    recording_info(ui, &st, true, open)
+                });
+            }
+            drawn(&last)
+        };
+        let t = run(vec![], &mut open);
+        let has = |t: &[(String, egui::Pos2)], w: &str| t.iter().any(|(s, _)| s.contains(w));
+        assert!(has(&t, "a_link.csv") && has(&t, "a_events.csv"), "{t:?}");
+        let (_, minus) = t
+            .iter()
+            .find(|(s, _)| s == "\u{2212}")
+            .unwrap_or_else(|| panic!("no fold button: {t:?}"));
+        assert!(minus.x > 600.0, "the button is on the right: {minus:?}");
+        assert!(!has(&t, "+"), "{t:?}");
+
+        // fold
+        let at = *minus;
+        click(&ctx, at, &mut |ui| recording_info(ui, &st, true, &mut open));
+        assert!(!open);
+        let t = run(vec![], &mut open);
+        assert!(!has(&t, "a_link.csv") && !has(&t, "a_events.csv"), "{t:?}");
+        assert!(has(&t, "Recording since"), "the header stays: {t:?}");
+        let (_, plus) = t
+            .iter()
+            .find(|(s, _)| s == "+")
+            .unwrap_or_else(|| panic!("no unfold button: {t:?}"));
+        assert!(plus.x > 600.0, "{plus:?}");
+
+        // unfold
+        let at = *plus;
+        click(&ctx, at, &mut |ui| recording_info(ui, &st, true, &mut open));
+        assert!(open);
+        let t = run(vec![], &mut open);
+        assert!(has(&t, "a_link.csv"), "{t:?}");
+    }
+
+    #[test]
+    fn after_the_stop_the_info_says_so_and_names_the_folder() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let st = recording_state(Some(1_060_000));
+        // the fold state does not matter any more: no list, no button
+        for mut open in [true, false] {
+            let mut last = Vec::new();
+            for _ in 0..2 {
+                last = frame(&ctx, vec![], &mut |ui| {
+                    recording_info(ui, &st, false, &mut open)
+                });
+            }
+            let t: Vec<String> = drawn(&last).into_iter().map(|(s, _)| s).collect();
+            assert!(
+                t.iter().any(|s| s.starts_with("Recording stopped, from ")),
+                "{t:?}"
+            );
+            assert!(
+                t.contains(&"Files in /logs/20261210_115204".to_string()),
+                "{t:?}"
+            );
+            assert!(!t.iter().any(|s| s.contains("a_link.csv")), "{t:?}");
+            assert!(!t.contains(&"+".to_string()), "{t:?}");
+            assert!(!t.contains(&"\u{2212}".to_string()), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_recording_the_info_says_off() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut open = true;
+        let mut last = Vec::new();
+        for _ in 0..2 {
+            last = frame(&ctx, vec![], &mut |ui| {
+                recording_info(ui, &UiState::default(), false, &mut open)
+            });
+        }
+        let t: Vec<String> = drawn(&last).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(t, vec!["Recording off".to_string()]);
     }
 
     #[test]

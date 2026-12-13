@@ -181,6 +181,8 @@ pub struct WabbitApp {
     jump: Option<Section>,
     /// The log is open (closed at every start).
     log_open: bool,
+    /// The list of the CSV files in the log pane is shown (starts shown; the button there folds it).
+    csv_list_open: bool,
     /// Time of the newest log line seen while the log was open (see [`unseen`]).
     log_seen: TimestampMs,
     /// "Save as" for the recording, where the platform has a file dialog.
@@ -209,6 +211,7 @@ impl WabbitApp {
             domain_edit,
             jump: None,
             log_open: false,
+            csv_list_open: true,
             log_seen: 0,
             save: None,
         }
@@ -396,7 +399,7 @@ impl WabbitApp {
                 }
             });
         });
-        panels::recording_info(ui, st, rec);
+        panels::recording_info(ui, st, rec, &mut self.csv_list_open);
         ui.separator();
         panels::log(ui, st, f32::INFINITY);
     }

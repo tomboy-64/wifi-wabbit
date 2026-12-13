@@ -47,6 +47,12 @@ Newest version first. Usage: [README.md](README.md) · Requirements and architec
 
 - The pre-push check reads a pre-release label after the version in a commit subject: `v0.9.0-pre1 …` names the version 0.9.0, like `v0.9.0 …`.
 
+### Log pane: foldable file list
+
+- While recording, the recording panel above the log has a **−** button on the right of its first line; it folds the list of the CSV files being written, **+** shows it again. The list starts shown.
+- After **Stop** the same place says `Recording stopped, from … to …` and `Files in <folder>` (before: `Last recording …, files in …` under `Recording off`).
+- Tests: the list and the button on the right, a simulated click that folds and unfolds, the stopped note without list or button, and `Recording off` without a recording.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.
