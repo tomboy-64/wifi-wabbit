@@ -79,6 +79,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
 - Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
 
+### `rust-cache` pinned to a commit
+
+- `Swatinem/rust-cache` – the only action from outside GitHub, and used in the Android job that holds the signing secrets – is referenced by its full commit (`d1527c8`, release v2.9.3) instead of the movable tag `v2`. The first-party actions stay on their major versions.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.
