@@ -79,6 +79,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
 - Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
 
+### CI: known vulnerabilities in the dependencies
+
+- The `sanity` job runs `scripts/cargo-audit.sh`: `Cargo.lock` against the RustSec advisory database. A known vulnerability turns the job red, before anything is built; notices such as "unmaintained" or "yanked" are printed and do not fail.
+- It uses the prebuilt `cargo-audit` of the RustSec project, a fixed version (0.23.0) whose archive is compared with a SHA-256 in the script before it is unpacked: no compilation (seconds instead of minutes), no further third-party action, and a changed download is not run. `scripts/cargo-audit.sh` also runs by hand on Linux x86_64.
+- The database is fetched at every run, so a new advisory can turn a tag run red without a change of ours; the way out is in the comment of the script and in `docs/ARCHITECTURE.md` (6.2).
+- Checked: the current `Cargo.lock` passes (0 vulnerabilities); a lock file with a vulnerable crate (`time` 0.1.43) fails with exit 1; a wrong checksum stops the script with exit 2 before anything runs.
+
 ### `rust-cache` pinned to a commit
 
 - `Swatinem/rust-cache` – the only action from outside GitHub, and used in the Android job that holds the signing secrets – is referenced by its full commit (`d1527c8`, release v2.9.3) instead of the movable tag `v2`. The first-party actions stay on their major versions.

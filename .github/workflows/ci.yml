@@ -67,6 +67,9 @@ jobs:
       - name: Cargo.lock is up to date
         run: cargo update --workspace --locked
 
+      - name: Known vulnerabilities in the dependencies (cargo audit)
+        run: bash scripts/cargo-audit.sh
+
       - name: Formatting (rustfmt)
         run: cargo fmt --all --check
 
