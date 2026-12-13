@@ -13,7 +13,7 @@ It is a Rust re-implementation of the idea of [NetHawk](https://service-doku.de/
 | **Linux** | `.deb` (Ubuntu 22.04 / Debian 12 or newer), Arch package, or the `.tar.gz`: unpack and run `./wifi-wabbit`. Needs X11 or Wayland with OpenGL. |
 | **Windows** | the installer (`…-setup.exe`, for all users or the current user) or the portable `.zip`. TCP round-trip times and retransmits need administrator rights: the button "Enable TCP statistics …" below the counters starts a small helper for that after an explanation and Windows' own prompt; the program itself stays a normal one, and everything else needs no rights. |
 | **Android** | the `.apk` (arm64). It asks for the location permission – Android hides the network name, access point address and scan list without it. |
-| **From source** | `cargo run -p wifi-wabbit` (needs the Rust toolchain). `--sim` starts a simulation without any Wi-Fi, `--android-profile` simulates the gaps of Android, `--size 400x800` sets the window size. |
+| **From source** | `cargo run -p wifi-wabbit` (needs the Rust toolchain); on Arch `cd packaging/arch && makepkg -si` builds and installs the package, and its version carries the commit it was built from (`pacman -Q wifi-wabbit` → `0.9.0+a1b2c3d-1`). `--sim` starts a simulation without any Wi-Fi, `--android-profile` simulates the gaps of Android, `--size 400x800` sets the window size. |
 
 ## Using it
 
@@ -30,7 +30,7 @@ It is a Rust re-implementation of the idea of [NetHawk](https://service-doku.de/
 
 ## Recording
 
-Press **Record**, reproduce the problem (walk to the spot, wait for the roam), press **Stop**. The log at the bottom says where the files went and when the recording ran:
+Press **Record**, reproduce the problem (walk to the spot, wait for the roam), press **Stop**. The log (button **Log**) begins with the build – `wifi-wabbit 0.9.0+a1b2c3d`, the version and the short commit it was made from – and says where the files went and when the recording ran:
 
 ```
 Recording started, files in /home/me/.local/share/wifi-wabbit/logs

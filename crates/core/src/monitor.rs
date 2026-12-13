@@ -1179,6 +1179,8 @@ impl Worker {
     }
 
     fn run(mut self) {
+        // the first line of the log names the build: version and, where known, the short commit
+        self.log(LogLevel::Info, format!("wifi-wabbit {}", crate::VERSION_ID));
         match self.src.adapters.list() {
             Ok(list) => {
                 self.log(LogLevel::Info, format!("{} adapter(s) found", list.len()));

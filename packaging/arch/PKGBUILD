@@ -1,6 +1,7 @@
 # PKGBUILD for wifi-wabbit. Two ways to use it:
 #
-#   from source, on an Arch system (builds the program with cargo, installs the package):
+#   from source, on an Arch system (builds the program with cargo, installs the package; the version gets the short
+#   commit appended, see below):
 #       cd packaging/arch && makepkg -si
 #
 #   from a finished release binary (what CI does, see scripts/build-arch.sh):
@@ -10,8 +11,20 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 
 pkgname=wifi-wabbit
-pkgver=0.9.0-pre1
+pkgver=0.9.0
 pkgrel=1
+# A build from source (no WABBIT_PREBUILT: not CI's finished binary) names the commit it was built from in the registered
+# version – `pacman -Q wifi-wabbit` says 0.9.0+a1b2c3d-1, the id the program shows as the first line of its log. A second
+# assignment, not a pkgver() function: makepkg would rewrite the pkgver= line above in the tracked file, and sanity.sh
+# reads that line. Without WABBIT_COMMIT and without a git checkout nothing is appended.
+if [[ -z ${WABBIT_PREBUILT:-} ]]; then
+  _commit=${WABBIT_COMMIT:-$(git -C "$startdir/../.." rev-parse HEAD 2> /dev/null)} || _commit=
+  if [[ $_commit =~ ^[0-9a-fA-F]{7,}$ ]]; then
+    _short=${_commit::7}
+    pkgver+="+${_short,,}"
+  fi
+  unset _commit _short
+fi
 pkgdesc='Wi-Fi roaming and connection diagnostics'
 arch=('x86_64')
 license=('MIT OR Apache-2.0')

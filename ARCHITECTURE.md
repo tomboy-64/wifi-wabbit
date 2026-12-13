@@ -818,7 +818,7 @@ Both are produced by CI from the finished Linux binary, **each by its own script
 |---|---|---|
 | Debian, Ubuntu, Mint, … | `wifi-wabbit_<version>-1_amd64.deb` | `sudo apt install ./wifi-wabbit_<version>-1_amd64.deb` (apt fetches the dependencies; `dpkg -i` does not) |
 | Arch, Manjaro, … | `wifi-wabbit-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U wifi-wabbit-<version>-1-x86_64.pkg.tar.zst` |
-| Arch from source | `packaging/arch/PKGBUILD` | `cd packaging/arch && makepkg -si` (builds with cargo; needs the repository checkout) |
+| Arch from source | `packaging/arch/PKGBUILD` | `cd packaging/arch && makepkg -si` (builds with cargo; needs the repository checkout). The registered version gets the short commit: `0.9.0+a1b2c3d` (`WABBIT_COMMIT` or `git rev-parse HEAD` of the checkout, as in `crates/core/build.rs`); the package that CI builds from its finished binary (`WABBIT_PREBUILT`) keeps the plain version. It is a second assignment after `pkgver=`, not a `pkgver()` function, because makepkg would rewrite the tracked `pkgver=` line, which `sanity.sh` and `sync-version.sh` read. |
 
 **Locally** (after `cargo build --release -p wifi-wabbit`): `scripts/build-deb.sh` (needs `dpkg-dev`) or, on Arch or in an `archlinux:base-devel` container, `scripts/build-arch.sh`; the result lands in `dist/`. `--verify` also installs and removes the package again (root, network).
 

@@ -159,6 +159,31 @@ fn the_run_is_empty_in_roaming_when_no_check_was_ticked() {
 }
 
 #[test]
+fn the_log_begins_with_the_name_of_the_build() {
+    let (mon, dir) = spawn("log_first");
+    let first = wait_for(Duration::from_secs(5), || {
+        mon.state
+            .lock()
+            .unwrap()
+            .log
+            .front()
+            .map(|l| l.text.clone())
+    })
+    .expect("no log line");
+    assert_eq!(
+        first,
+        format!("wifi-wabbit {}", wifi_wabbit_core::VERSION_ID)
+    );
+    // the adapters follow it
+    let second = wait_for(Duration::from_secs(5), || {
+        mon.state.lock().unwrap().log.get(1).map(|l| l.text.clone())
+    })
+    .expect("no second log line");
+    assert!(second.contains("adapter(s) found"), "{second}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_start_and_the_stop_of_a_recording_say_where_the_files_are_and_from_when_to_when() {
     let (mon, dir) = spawn("span");
     mon.settings.lock().unwrap().recording = true;
