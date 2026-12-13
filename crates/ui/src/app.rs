@@ -31,7 +31,7 @@ use wifi_wabbit_core::monitor::{LogLevel, LogLine, Monitor, Settings, UiState};
 use wifi_wabbit_core::traits::{Sources, Waker};
 
 use crate::panels::{self, SharedSettings};
-use crate::recording_save::{SaveAs, SaveDialog};
+use crate::recording_save::{SaveAs, SaveDialog, ZipExport};
 use crate::theme::{self, ACTIVE, BAD, PASSIVE, WARN};
 
 /// Minimum width of one column in points (before the page margins).
@@ -215,9 +215,17 @@ impl WabbitApp {
     }
 
     /// Adds the button "Save as …" next to Record: the platform's file dialog asks where the zip
-    /// of the recording goes. Without it (Android) there is no such button.
+    /// of the recording goes. Without a dialog and without [`Self::with_zip_export`] there is no
+    /// such button.
     pub fn with_save_dialog(mut self, dialog: Arc<dyn SaveDialog>) -> Self {
         self.save = Some(SaveAs::new(dialog));
+        self
+    }
+
+    /// For a platform without a file dialog (Android): a button per way the platform takes the
+    /// zip of the recording – saving it in a public folder, sharing it – next to Record.
+    pub fn with_zip_export(mut self, export: Arc<dyn ZipExport>) -> Self {
+        self.save = Some(SaveAs::with_export(export));
         self
     }
 

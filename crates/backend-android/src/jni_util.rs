@@ -156,6 +156,74 @@ pub fn call_long(
     Ok(call(env, obj, name, sig, args)?.j()?)
 }
 
+/// `new class(args)`.
+pub fn new_object<'l>(
+    env: &mut JNIEnv<'l>,
+    class: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<JObject<'l>> {
+    let r = env.new_object(class, sig, args);
+    fix(env, r)
+}
+
+/// `class.name(args)` for a static method that returns an object.
+pub fn call_static_obj<'l>(
+    env: &mut JNIEnv<'l>,
+    class: &str,
+    name: &str,
+    sig: &str,
+    args: &[JValue],
+) -> JResult<JObject<'l>> {
+    let r = env.call_static_method(class, name, sig, args);
+    Ok(fix(env, r)?.l()?)
+}
+
+/// The static object field `class.name` of type `sig` (`Landroid/net/Uri;`).
+pub fn static_obj_field<'l>(
+    env: &mut JNIEnv<'l>,
+    class: &str,
+    name: &str,
+    sig: &str,
+) -> JResult<JObject<'l>> {
+    let r = env.get_static_field(class, name, sig);
+    Ok(fix(env, r)?.l()?)
+}
+
+/// Writes everything `src` yields into the `java.io.OutputStream` `stream`, in chunks through one
+/// reused Java array (a long recording must not fill the local reference table).
+pub fn copy_to_stream(
+    env: &mut JNIEnv,
+    stream: &JObject,
+    src: &mut impl std::io::Read,
+) -> JResult<u64> {
+    const CHUNK: usize = 64 * 1024;
+    let arr = env.new_byte_array(CHUNK as i32)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(JErr::Java(format!("reading the zip: {e}"))),
+        };
+        // SAFETY: `u8` and `i8` have the same size and layout; `n` bytes of `buf` are initialised.
+        let signed = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), n) };
+        let r = env.set_byte_array_region(&arr, 0, signed);
+        fix(env, r)?;
+        call(
+            env,
+            stream,
+            "write",
+            "([BII)V",
+            &[JValue::Object(&arr), JValue::Int(0), JValue::Int(n as i32)],
+        )?;
+        total += n as u64;
+    }
+    Ok(total)
+}
+
 pub fn call_static_long(env: &mut JNIEnv, class: &str, name: &str) -> JResult<i64> {
     let r = env.call_static_method(class, name, "()J", &[]);
     Ok(fix(env, r)?.j()?)

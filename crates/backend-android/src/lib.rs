@@ -26,6 +26,8 @@ mod backend;
 #[cfg(target_os = "android")]
 mod conn_api;
 #[cfg(target_os = "android")]
+pub mod export;
+#[cfg(target_os = "android")]
 mod jni_util;
 #[cfg(target_os = "android")]
 mod perm;

@@ -1,9 +1,12 @@
 //! "Save as" for recordings: the current recording – the last one when none is running – as one
 //! zip file, wherever the user wants it.
 //!
-//! The file dialog belongs to the platform ([`SaveDialog`]); the desktop app brings the native one,
-//! other platforms bring none and the button is not drawn. The dialog and the zip run on a thread
-//! of their own: the window stays alive, and the monitor never waits for either.
+//! The file dialog belongs to the platform ([`SaveDialog`]); the desktop app brings the native one.
+//! Android has no such dialog for a program without Java code: it brings [`ZipExport`] instead –
+//! the zip is written to a scratch file and handed to the system (Downloads folder, share sheet),
+//! one button per way. Where a platform brings neither, no button is drawn. The dialog or the
+//! hand-over and the zip run on a thread of their own: the window stays alive, and the monitor
+//! never waits for either.
 //!
 //! A recording that is still running can be saved, with a warning first: the zip then ends where
 //! the recording is now (see `core::recording`).
@@ -23,6 +26,27 @@ pub trait SaveDialog: Send + Sync {
     /// Asks where to put the zip, `suggested_name` pre-filled; waits until the dialog is closed.
     /// `None`: cancelled.
     fn ask_zip_path(&self, suggested_name: &str) -> Option<PathBuf>;
+}
+
+/// One way a platform takes the zip without a file dialog (a button each).
+pub struct ExportAction {
+    /// The button.
+    pub label: &'static str,
+    /// What the result next to the button says once it worked ("Saved", "Shared").
+    pub done: &'static str,
+    /// The button's tooltip.
+    pub tip: &'static str,
+}
+
+/// What a platform without a file dialog does with the finished zip.
+pub trait ZipExport: Send + Sync {
+    /// The ways to hand the zip over, in button order.
+    fn actions(&self) -> &'static [ExportAction];
+    /// A folder the program may write the zip to for the moment of the hand-over.
+    fn scratch_dir(&self) -> PathBuf;
+    /// Hands `zip` (named `name`) over. Returns where it went, for the tooltip of the result, or
+    /// why it did not work. The scratch file is deleted afterwards.
+    fn export(&self, action: usize, zip: &Path, name: &str) -> Result<String, String>;
 }
 
 pub const BUTTON: &str = "Save as …";
@@ -54,6 +78,12 @@ pub enum Outcome {
         path: PathBuf,
         summary: ZipSummary,
     },
+    /// Handed over by a [`ZipExport`]: `place` says where it went.
+    Exported {
+        done: &'static str,
+        place: String,
+        summary: ZipSummary,
+    },
     Failed(String),
 }
 
@@ -78,6 +108,40 @@ pub fn run_job(dialog: &dyn SaveDialog, source: &Path) -> Outcome {
     }
 }
 
+/// The whole job of a platform without a file dialog: pack the recording into the scratch folder,
+/// hand it over, remove the scratch file. Blocking.
+pub fn run_export(export: &dyn ZipExport, action: usize, source: &Path) -> Outcome {
+    let Some(act) = export.actions().get(action) else {
+        return Outcome::Failed("No such action.".into());
+    };
+    if !recording::has_files(source) {
+        return Outcome::Failed("The recording has no files yet.".into());
+    }
+    let name = recording::suggested_zip_name(source);
+    let scratch = export.scratch_dir();
+    if let Err(e) = std::fs::create_dir_all(&scratch) {
+        return Outcome::Failed(format!("Could not prepare {}: {e}", scratch.display()));
+    }
+    let zip = scratch.join(&name);
+    let summary = match recording::zip_recording(source, &zip) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&zip);
+            return Outcome::Failed(format!("Could not pack the recording: {e}"));
+        }
+    };
+    let handed = export.export(action, &zip, &name);
+    let _ = std::fs::remove_file(&zip);
+    match handed {
+        Ok(place) => Outcome::Exported {
+            done: act.done,
+            place,
+            summary,
+        },
+        Err(why) => Outcome::Failed(why),
+    }
+}
+
 /// The folder to save: this run's recording (running, or the last one), else the newest one in
 /// the log directory – from an earlier start of the program.
 pub fn source_of(st: &UiState) -> Option<PathBuf> {
@@ -94,22 +158,41 @@ enum Phase {
     Done(Outcome, Instant),
 }
 
-/// The state of the button, the warning and the running job.
+/// What the platform brings.
+#[derive(Clone)]
+enum Target {
+    Dialog(Arc<dyn SaveDialog>),
+    Export(Arc<dyn ZipExport>),
+}
+
+/// The state of the buttons, the warning and the running job.
 pub struct SaveAs {
-    dialog: Arc<dyn SaveDialog>,
+    target: Target,
     phase: Arc<Mutex<Phase>>,
     /// The warning is open.
     warn: bool,
+    /// The button the warning was opened by (the action that follows a "Save anyway").
+    action: usize,
     /// The last recording found in the folder, and when we looked.
     found: Option<(Instant, Option<PathBuf>)>,
 }
 
 impl SaveAs {
     pub fn new(dialog: Arc<dyn SaveDialog>) -> Self {
+        Self::with_target(Target::Dialog(dialog))
+    }
+
+    /// For a platform without a file dialog: a button per [`ZipExport::actions`].
+    pub fn with_export(export: Arc<dyn ZipExport>) -> Self {
+        Self::with_target(Target::Export(export))
+    }
+
+    fn with_target(target: Target) -> Self {
         Self {
-            dialog,
+            target,
             phase: Arc::new(Mutex::new(Phase::Idle)),
             warn: false,
+            action: 0,
             found: None,
         }
     }
@@ -137,14 +220,17 @@ impl SaveAs {
         self.found.as_ref().and_then(|f| f.1.clone())
     }
 
-    /// Opens the dialog and packs the recording, on a thread.
-    fn start(&mut self, ctx: &egui::Context, source: PathBuf) {
+    /// Opens the dialog (or hands the zip over: `action`) and packs the recording, on a thread.
+    fn start(&mut self, ctx: &egui::Context, source: PathBuf, action: usize) {
         *self.phase() = Phase::Working;
-        let (dialog, phase, ctx) = (self.dialog.clone(), self.phase.clone(), ctx.clone());
+        let (target, phase, ctx) = (self.target.clone(), self.phase.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("wabbit-save-zip".into())
             .spawn(move || {
-                let outcome = run_job(dialog.as_ref(), &source);
+                let outcome = match &target {
+                    Target::Dialog(d) => run_job(d.as_ref(), &source),
+                    Target::Export(e) => run_export(e.as_ref(), action, &source),
+                };
                 *phase.lock().unwrap_or_else(|e| e.into_inner()) = match outcome {
                     Outcome::Cancelled => Phase::Idle,
                     o => Phase::Done(o, Instant::now()),
@@ -160,24 +246,31 @@ impl SaveAs {
             .ok();
     }
 
-    /// The button and, for a while after a save, what came of it. `recording`: one is running.
+    /// The buttons and, for a while after a save, what came of it. `recording`: one is running.
     pub fn controls(&mut self, ui: &mut Ui, st: &UiState, recording: bool) {
         let source = self.source(st);
         let busy = self.busy();
-        let label = if busy { BUTTON_BUSY } else { BUTTON };
-        let r = ui.add_enabled(source.is_some() && !busy, egui::Button::new(label));
-        let r = r.on_hover_text(if source.is_some() {
-            BUTTON_TIP
-        } else {
-            BUTTON_TIP_NONE
-        });
-        if r.clicked()
-            && let Some(source) = source
-        {
-            if recording {
-                self.warn = true;
+        let buttons: Vec<(&str, &str)> = match &self.target {
+            Target::Dialog(_) => vec![(BUTTON, BUTTON_TIP)],
+            Target::Export(e) => e.actions().iter().map(|a| (a.label, a.tip)).collect(),
+        };
+        for (i, (label, tip)) in buttons.into_iter().enumerate() {
+            let label = if busy { BUTTON_BUSY } else { label };
+            let r = ui.add_enabled(source.is_some() && !busy, egui::Button::new(label));
+            let r = r.on_hover_text(if source.is_some() {
+                tip
             } else {
-                self.start(ui.ctx(), source);
+                BUTTON_TIP_NONE
+            });
+            if r.clicked()
+                && let Some(source) = source.clone()
+            {
+                if recording {
+                    self.warn = true;
+                    self.action = i;
+                } else {
+                    self.start(ui.ctx(), source, i);
+                }
             }
         }
         let shown = match &*self.phase() {
@@ -228,7 +321,7 @@ impl SaveAs {
         if let Some(yes) = answer {
             self.warn = false;
             if yes && let Some(source) = self.source(st) {
-                self.start(ctx, source);
+                self.start(ctx, source, self.action);
             }
         }
     }
@@ -243,6 +336,19 @@ fn result_text(o: &Outcome) -> (String, egui::Color32, String) {
             format!(
                 "{}\n{} file{} in the zip",
                 path.display(),
+                summary.files,
+                if summary.files == 1 { "" } else { "s" }
+            ),
+        ),
+        Outcome::Exported {
+            done,
+            place,
+            summary,
+        } => (
+            (*done).into(),
+            OK,
+            format!(
+                "{place}\n{} file{} in the zip",
                 summary.files,
                 if summary.files == 1 { "" } else { "s" }
             ),
@@ -355,6 +461,138 @@ mod tests {
             "{o:?}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    static ACTIONS: [ExportAction; 2] = [
+        ExportAction {
+            label: "Save",
+            done: "Saved",
+            tip: "tip one",
+        },
+        ExportAction {
+            label: "Share …",
+            done: "Shared",
+            tip: "tip two",
+        },
+    ];
+
+    /// Takes the zip the way Android does: remembers what it saw (action, name, file there), can refuse.
+    struct FakeExport {
+        scratch: PathBuf,
+        refuse: bool,
+        seen: Mutex<Vec<(usize, String, bool)>>,
+    }
+
+    impl ZipExport for FakeExport {
+        fn actions(&self) -> &'static [ExportAction] {
+            &ACTIONS
+        }
+        fn scratch_dir(&self) -> PathBuf {
+            self.scratch.clone()
+        }
+        fn export(&self, action: usize, zip: &Path, name: &str) -> Result<String, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((action, name.to_string(), zip.is_file()));
+            if self.refuse {
+                Err("no space left".into())
+            } else {
+                Ok(format!("Download/wifi-wabbit/{name}"))
+            }
+        }
+    }
+
+    fn fake_export(base: &Path, refuse: bool) -> FakeExport {
+        FakeExport {
+            scratch: base.join("scratch"),
+            refuse,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn the_export_job_packs_hands_over_and_leaves_no_scratch_file() {
+        let (base, dir) = log_dir_with_recording("export", "20261212_003012");
+        let fake = fake_export(&base, false);
+        let o = run_export(&fake, 1, &dir);
+        match &o {
+            Outcome::Exported {
+                done,
+                place,
+                summary,
+            } => {
+                assert_eq!(*done, "Shared");
+                assert_eq!(
+                    place,
+                    "Download/wifi-wabbit/wifi-wabbit-20261212_003012.zip"
+                );
+                assert_eq!(summary.files, 1);
+            }
+            o => panic!("{o:?}"),
+        }
+        // the zip existed while it was handed over, and is gone afterwards
+        assert_eq!(
+            *fake.seen.lock().unwrap(),
+            vec![(1, "wifi-wabbit-20261212_003012.zip".to_string(), true)]
+        );
+        assert_eq!(std::fs::read_dir(&fake.scratch).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_refused_hand_over_or_an_empty_recording_is_said_and_leaves_nothing_behind() {
+        let (base, dir) = log_dir_with_recording("export_fail", "20261212_003012");
+        let fake = fake_export(&base, true);
+        let o = run_export(&fake, 0, &dir);
+        assert_eq!(o, Outcome::Failed("no space left".into()));
+        assert_eq!(std::fs::read_dir(&fake.scratch).unwrap().count(), 0);
+        // no such action: nothing is packed
+        let o = run_export(&fake, 7, &dir);
+        assert!(matches!(&o, Outcome::Failed(_)), "{o:?}");
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
+        // a folder without files is not handed over
+        let empty = base.join("20261212_010101");
+        std::fs::create_dir_all(&empty).unwrap();
+        let o = run_export(&fake, 0, &empty);
+        assert!(
+            matches!(&o, Outcome::Failed(m) if m.contains("no files yet")),
+            "{o:?}"
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_export_platform_gets_one_button_per_action_and_no_save_as() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let base = tmp("export_buttons");
+        let mut s = SaveAs::with_export(Arc::new(fake_export(&base, false)));
+        let st = UiState::default();
+        let shapes = frame(&ctx, |ui| s.controls(ui, &st, false));
+        let t = texts(&shapes);
+        assert!(
+            t.contains(&"Save".to_string()) && t.contains(&"Share …".to_string()),
+            "{t:?}"
+        );
+        assert!(!t.contains(&BUTTON.to_string()), "{t:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_result_of_a_hand_over_names_where_it_went() {
+        let o = Outcome::Exported {
+            done: "Saved",
+            place: "Download/wifi-wabbit/a.zip".into(),
+            summary: ZipSummary { files: 1, bytes: 5 },
+        };
+        let (text, color, tip) = result_text(&o);
+        assert_eq!((text.as_str(), color), ("Saved", OK));
+        assert!(
+            tip.contains("Download/wifi-wabbit/a.zip") && tip.contains("1 file in"),
+            "{tip}"
+        );
     }
 
     #[test]
@@ -502,7 +740,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (base, dir) = log_dir_with_recording("thread", "20261212_003012");
         let mut s = SaveAs::new(Arc::new(Fake::new(Some(base.join("t.zip")))));
-        s.start(&ctx, dir);
+        s.start(&ctx, dir, 0);
         let t0 = Instant::now();
         while s.busy() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
@@ -516,7 +754,7 @@ mod tests {
         // a cancelled dialog leaves the button as it was
         let (base, dir) = log_dir_with_recording("thread2", "20261212_003012");
         let mut s = SaveAs::new(Arc::new(Fake::new(None)));
-        s.start(&ctx, dir);
+        s.start(&ctx, dir, 0);
         let t0 = Instant::now();
         while s.busy() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));

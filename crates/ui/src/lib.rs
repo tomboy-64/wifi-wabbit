@@ -11,4 +11,4 @@ mod tcp_helper_ui;
 mod theme;
 
 pub use app::WabbitApp;
-pub use recording_save::SaveDialog;
+pub use recording_save::{ExportAction, SaveDialog, ZipExport};

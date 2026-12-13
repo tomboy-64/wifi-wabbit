@@ -24,7 +24,7 @@ generated traffic.
   each recording has a **folder of its own** named after its start (`20261210_115204/`); the files in
   it begin with the local time (`20261210_115204_001_link.csv`) and `001`… counts the files of that
   recording. A folder is one recording – several recordings are several folders, do not mix them. The
-  button **Save as …** next to *Record* packs the current recording (the last one when none is
+  button **Save as …** next to *Record* (on Android **Save** and **Share …**) packs the current recording (the last one when none is
   running) into one zip file: a folder of that name with its files inside. The code in this document
   reads `*_<table>.csv` of the **current directory**: run it inside the recording's folder (an unpacked
   zip is one); for all recordings of a log folder use `*/*_<table>.csv`.
@@ -159,7 +159,7 @@ A run without an `ok` row never got the expected answer (the series ended after 
 
 | | |
 |---|---|
-| **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android the app's private folder. **Every recording gets a subfolder of it** named `<YYYYMMDD_HHMMSS>` after its start (`_2`, `_3` … if two start within a second), and its files – only those – are in it. The log at the bottom says which folder a recording writes to when it starts and, when it stops, where the files are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
+| **Folder** | `WIFI_WABBIT_LOG_DIR` if set; otherwise `wifi-wabbit-logs/` next to the program, or – for an installed program – `~/.local/share/wifi-wabbit/logs` (Linux) / `%LOCALAPPDATA%\wifi-wabbit\logs` (Windows); on Android `Android/data/wifiwabbit.app/files/wifi-wabbit-logs` on the shared storage (a computer reaches it over USB; **Save** and **Share …** put a zip of a recording into `Download/wifi-wabbit`). **Every recording gets a subfolder of it** named `<YYYYMMDD_HHMMSS>` after its start (`_2`, `_3` … if two start within a second), and its files – only those – are in it. The log at the bottom says which folder a recording writes to when it starts and, when it stops, where the files are and **from when to when** it ran; the recording panel shows the open files while recording and the last recording's folder and time frame afterwards |
 | **Name** | `<YYYYMMDD_HHMMSS>_<seq>_<table>.csv`, e.g. `20261210_115204_001_link.csv` – the time first, so a folder sorts by time, and the table at the end. The time is the **local** time at which the file was created; `<seq>` (3 digits) counts all new files of one recording, over all tables, beginning with 001 |
 | **Encoding** | UTF-8, **no BOM**, lines end with LF |
 | **Header** | the first line of **every** file; always read columns by **name**, never by position |
