@@ -11,7 +11,7 @@
 # Where the version lives (single source: [workspace.package] in Cargo.toml):
 #   - every crate inherits it                      checked here
 #   - Cargo.lock (own crates)                      CI step "cargo update --workspace --locked"
-#   - ARCHITECTURE.md heading + CHANGELOG.md row    checked here
+#   - ARCHITECTURE.md + CHANGELOG.md headings      checked here
 #   - Android versionName/versionCode              derived by cargo-apk2 (checked on the APK itself in CI)
 #   - Windows installer                            receives it from the build (/DVERSION), no second copy
 #   - .deb                                         receives it from the build, no second copy
@@ -35,10 +35,10 @@ for f in crates/*/Cargo.toml apps/*/Cargo.toml; do
   grep -q '^version\.workspace[[:space:]]*=[[:space:]]*true' "$f" || err "$f: needs 'version.workspace = true'"
 done
 
-# the docs name the current version: status heading in ARCHITECTURE.md, row in CHANGELOG.md
+# the docs name the current version: status heading in ARCHITECTURE.md, heading in CHANGELOG.md
 starts_with() { awk -v p="$2" 'index($0, p) == 1 { f = 1 } END { exit !f }' "$1"; }
 starts_with ARCHITECTURE.md "## 0. Status (version $version)" || err "ARCHITECTURE.md: heading '## 0. Status (version $version)' is missing"
-starts_with CHANGELOG.md    "| $version |"                     || err "CHANGELOG.md: no changelog row for $version"
+grep -qxF "## $version" CHANGELOG.md                              || err "CHANGELOG.md: heading '## $version' is missing"
 
 # tag build: v<version>, v<version>-preN or v<version>-rcN
 release=$version prerelease=false

@@ -9,7 +9,7 @@
 #   2. the subject of HEAD may start with a new version, "vX.Y.Z ..." (the commit style of this repository)
 #      - lower than Cargo.toml: abort (typo?)
 #      - higher: becomes the version of everything below
-#   3. ARCHITECTURE.md must have the status heading and CHANGELOG.md the changelog row for that version.
+#   3. ARCHITECTURE.md must have the status heading and CHANGELOG.md the heading for that version.
 #      Written by hand, so a miss aborts the push - before anything is touched.
 #   4. scripts/sync-version.sh: Cargo.toml, Cargo.lock, packaging/arch/PKGBUILD (pkgver, pkgrel, depends)
 #   5. scripts/sanity.sh (what CI runs first; for a pushed tag vX.Y.Z at HEAD it also demands tag == version),
@@ -77,7 +77,7 @@ ver=${msgver:-$cur}
 missing=()
 esc=${ver//./\\.}
 grep -q "^## 0\. Status (version $esc)" ARCHITECTURE.md || missing+=("ARCHITECTURE.md: heading '## 0. Status (version $ver)'")
-grep -q "^| $esc |" CHANGELOG.md                        || missing+=("CHANGELOG.md: changelog row '| $ver | ...' (newest row first)")
+grep -q "^## $esc\$" CHANGELOG.md                       || missing+=("CHANGELOG.md: heading '## $ver' (newest version first)")
 if (( ${#missing[@]} )); then
   list=$(printf '  - %s\n' "${missing[@]}")
   die "the docs lack the entry for version $ver (the CI check \"sanity\" would fail):"$'\n'"$list"

@@ -1,7 +1,5 @@
 # CSV reference
 
-Version 0.8.15
-
 wifi-wabbit records seven tables while **Recording** is on. Each table has its own files; nothing is
 written while recording is off. This page says what every column means, in which unit, when a cell
 is empty, and how the tables are joined.
@@ -20,8 +18,8 @@ generated traffic.
 
 **Ground rules**
 
-* A recording is the set of files that were created between **Record** and **Stop**. Since 0.8.15
-  each recording has a **folder of its own** named after its start (`20261210_115204/`); the files in
+* A recording is the set of files that were created between **Record** and **Stop**. Each
+  recording has a **folder of its own** named after its start (`20261210_115204/`); the files in
   it begin with the local time (`20261210_115204_001_link.csv`) and `001`… counts the files of that
   recording. A folder is one recording – several recordings are several folders, do not mix them. The
   button **Save as …** next to *Record* (on Android **Save** and **Share …**) packs the current recording (the last one when none is
@@ -31,7 +29,7 @@ generated traffic.
 * **A table without a file had no rows.** No `roaming` file means no roam was seen (and an empty
   `anomaly` column in it means nothing was flagged), no `active_*` file means no check ended in the recording.
 * **Read `sessions` first.** It has one row per recording start: the program `version` (with the short
-  commit it was built from, `0.8.15+a1b2c3d`), the `source` (the platform backend – or *Simulation*,
+  commit it was built from, `0.9.0+a1b2c3d`), the `source` (the platform backend – or *Simulation*,
   which is made-up data) and the settings. Several columns mean something different, or exist only,
   per platform (`signal_pct`, `retries`, `link_width_mhz`, `duration_ms`, `akm` …); `source` tells which.
 * `ts_ms` is **UTC** (milliseconds since 1970). File names and the log are **local time**. Ask the
@@ -167,22 +165,21 @@ A run without an `ok` row never got the expected answer (the series ended after 
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
 | **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together – in all recording folders – exceed 2 GiB; files that are open are never deleted, and a recording folder the limits emptied is removed. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
-| **Size** | about 33 MB per day at the default 500 ms (`link` makes up almost all of it; 0.8.14 and earlier wrote 35–40 MB in the two tables it replaces). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 60–65 days of uninterrupted recording |
+| **Size** | about 33 MB per day at the default 500 ms (`link` makes up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 60–65 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
 **Empty cell = not measurable** (the platform does not provide the value, or there was none). It never
 stands for `0`. A `0` is a measured zero.
 
-**Files of different versions.** The log folder can hold files of several versions side by side, and
-a column list changes between versions (section 7). Files written by an older version simply lack the
-newer columns; reading by column name – e.g. `pandas.concat` over the files – leaves them empty.
-**0.8.15 replaced three tables** (`connection` and `link_stats` by `link`, `anomalies` by columns of
-`roaming`, section 7): a folder with older recordings has files of those tables next to the new
-ones. Join `connection` and `link_stats` of an old recording on `session` and `ts_ms` to get what
-`link` has in one row.
-Files named `<table>_<time>_<seq>.csv` (table first) come from builds before the current naming; a
-pattern like `*_link.csv` does not match them. Files of 0.8.14 and earlier lie loose in the log
-folder, not in a recording folder.
+**Files of older builds.** The log folder can hold recordings of several program versions side by
+side, and the column lists differ between them (section 7). Files of an older build simply lack the
+newer columns; reading by column name – e.g. `pandas.concat` over the files – leaves them empty. Older
+recordings also have tables that the current build does not write (`connection` and `link_stats`
+instead of `link`, `anomalies` instead of columns of `roaming`, section 7): join `connection` and
+`link_stats` of such a recording on `session` and `ts_ms` to get what `link` has in one row.
+Files named `<table>_<time>_<seq>.csv` (table first) come from older builds; a pattern like
+`*_link.csv` does not match them. The oldest files lie loose in the log folder, not in a recording
+folder.
 
 ## 2 · Conventions
 
@@ -388,7 +385,7 @@ First columns: `ts_ms, session, assoc, ssid` (the association the roam created),
 | `rssi_before` | int | last RSSI sample before the roam (dBm) |
 | `rssi_baseline_dbm` | int | the median RSSI of the last five minutes (rounded); empty without samples |
 | `inferred_ft` | bool | **inference, not a measurement:** `true` if `duration_ms` < 100 (probably Fast Transition), `false` if ≥ 200 (probably a full handshake), empty in between or without duration. The proven answer, where the platform shows the exchange, is `associations.ft` |
-| `anomaly` | text | what the correlator flagged about this roam, joined by `+`; empty = nothing. `roam_duration_ms`: the roam took more than 3 × `duration_baseline_ms` and at least 300 ms; `rssi_dbm`: `rssi_before` was at least 15 dB below `rssi_baseline_dbm`. (0.8.14 and earlier wrote these as rows of the table `anomalies`.) |
+| `anomaly` | text | what the correlator flagged about this roam, joined by `+`; empty = nothing. `roam_duration_ms`: the roam took more than 3 × `duration_baseline_ms` and at least 300 ms; `rssi_dbm`: `rssi_before` was at least 15 dB below `rssi_baseline_dbm`. (Older recordings have them as rows of the table `anomalies`, section 7.) |
 | `run`, `probe_id` | int | the checks the roam started (section 3); empty if no check was ticked |
 | `finding` | text | one sentence the correlator derived from the columns above |
 
@@ -552,12 +549,34 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 * **The series ends at a limit**, not when the network is fixed: after 10 ticks without a change or at
   60 ticks. A failure in the last row means "not ready by then", not "never".
 
-## 7 · Schema history
+## 7 · Recordings of older builds
 
-| version | change |
-|---|---|
-| **0.8.15** | **Seven tables instead of eight.** **New `sessions`** (section 4): one row per recording start – `version` with the short commit, `source`, adapter, `poll_ms`, check settings. **New `associations`** (section 4): one row per association – how it started, what the AP's beacon offers (`ap_akm`, `ap_pmf`, `mdid`, `ap_k`, `ap_v`, `ap_r`, `ap_width_mhz`) and what the association negotiated (`akm`, `cipher`, `pmf`, `ft`, the last four empty where the platform does not say). **`link` replaces `connection` and `link_stats`**: all their columns in one row per tick, plus `rx_packets` and `tx_packets` (after the byte counters), `link_width_mhz` (Linux), `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`; while disconnected the radio columns are empty and the counters go on. **`anomalies` is gone**: `roaming` has `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead (the `value` of an anomaly is `duration_ms` or `rssi_before`). **`events`** gained `reason_domain` and `reason_value`. **Folders:** every recording has a folder of its own named after its start (`20261210_115204/`); the files in it keep their names (no column changes), and *Save as …* writes that folder as a zip. |
-| 0.8.13 | **File names: time first, table last** (`20261210_115204_001_connection.csv`). Event rows after a link loss or right after a roam name the association they belong to; a roam keeps the SSID of the AP it left; `roaming.retries_before` / `beacon_loss_before` are filled when the last sample before the roam had no counters, and count beacon-loss events. **Every table starts with `ts_ms, session, assoc, ssid, bssid`** (`roaming`: `from_bssid`, `to_bssid`). Before, `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`, `anomalies` had only `ts_ms`; the active tables had the check id first. `active_probes`: new `run`, `trigger`, `duration_ms`, `status`. `active_dns`: new `run`; `note` also carries the reason of an `error`. `roaming`: new `run` (before `probe_id`). A failed write to an active table is reported like one to a passive table. **Checks after a connect are a series of tries on a 1 s clock (section 5): one row per try (and per DNS server), new column `tick` after `probe_id` / `check_id` in both active tables; `probe_id` / `check_id` now belong to the whole series.** `active_probes.outcome`: new value `response` (any HTTP answer other than the expected code – before, `http_error`; `http_error` remains for an unreadable answer and an invalid URL); `detail` shows the status code (`204 · 24 ms`, not `OK · 24 ms`). `active_dns`: a series asks only the uncached name (`cached_*` empty), later ticks only servers that have not answered; a check with no server to ask now writes one row with empty `server` and the reason in `note` (before: no row). Rows of checks still running when recording is stopped are written for up to 10 s. Retention is applied whenever a new file is opened, not only when recording starts. |
-| 0.8.14 | none (the headers equal those of 0.8.13) |
-| 0.8.12 | none (the headers equal those of 0.8.11) |
-| 0.8.11 and earlier | the columns above without the 0.8.13 changes. Older steps: 0.8.11 `active_probes.dns_ms`, 0.8.10 the file `active_dns`, 0.8.9 the formula guard (the full version history is in `CHANGELOG.md`) |
+The `version` in the `sessions` table of a recording names the program that wrote it. Recordings of
+older builds differ from the rest of this document as follows; the full history of the format, with the
+versions, is in `CHANGELOG.md`.
+
+* **Tables.** Two tables, `connection` and `link_stats`, held what `link` holds in one row per tick;
+  join them on `session` and `ts_ms`. `link` also has `rx_packets` and `tx_packets`, `link_width_mhz`,
+  `ipv4`, `tcp_rtt_ms`, `tcp_retrans_pct` and `tcp_connections`, which the two older tables lack, and
+  its radio columns are empty while disconnected. The anomalies of a roam were rows of a table
+  `anomalies` (the `value` of an anomaly is `duration_ms` or `rssi_before`); `roaming` carries
+  `duration_baseline_ms`, `rssi_baseline_dbm` and `anomaly` instead. There was no `sessions` table (the
+  program version, backend, adapter, poll interval and check settings of such a recording are not in
+  the data) and no `associations` table (how an association started, what the AP's beacon offers, what
+  was negotiated: key suite, cipher, PMF, proven Fast Transition). `events` lacks `reason_domain` and
+  `reason_value`.
+* **Files.** A recording has a folder of its own, named after its start (`20261210_115204/`), and
+  *Save as …* writes that folder as a zip; the oldest files lie loose in the log folder. Older files
+  have the table first in the name (`connection_20261210_115204_001.csv`), current ones the time first
+  and the table last, so `*_link.csv` does not match the older names.
+* **Key columns.** Not every older table starts with `ts_ms, session, assoc, ssid, bssid` (`roaming`:
+  `from_bssid`, `to_bssid`): `connection` had `ssid` and `bssid` after `ts_ms`; `link_stats`, `events`
+  and `anomalies` had only `ts_ms`; the active tables had the check id first. Event rows after a link
+  loss or right after a roam did not always name the association they belong to. Read by column name.
+* **Online checks.** Older recordings have one row per check, not a series of tries (section 5):
+  `active_probes` lacks `run`, `trigger`, `duration_ms`, `status` and `tick`, `active_dns` lacks `run`
+  and `tick`, `roaming` lacks `run`, and `probe_id` / `check_id` name a single try. In `active_probes`
+  `outcome` was `http_error` for any HTTP answer other than the expected code (now `response`;
+  `http_error` is left for an unreadable answer and an invalid URL) and `detail` read `OK · 24 ms`
+  instead of the status code; a DNS check with no server to ask wrote no row (now one row with an
+  empty `server` and the reason in `note`).
