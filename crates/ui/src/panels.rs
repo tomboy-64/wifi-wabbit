@@ -1851,21 +1851,22 @@ mod tests {
     }
 
     #[test]
-    fn the_signal_row_is_the_level_and_its_rating_without_percentage_or_bar() {
-        assert_eq!(signal_text(-47), "-47 dBm · good");
-        assert_eq!(signal_text(-65), "-65 dBm · fair");
-        assert_eq!(signal_text(-82), "-82 dBm · poor");
+    fn the_signal_is_shown_once_in_its_graph_section_without_percentage() {
         let settings: SharedSettings = Arc::new(Mutex::new(Settings::default()));
         let mut c = conn(1, Band::Ghz5, 5180);
         c.rssi_dbm = -47;
         c.signal_pct = 94;
-        let st = UiState {
+        let mut st = UiState {
             connection: Some(c),
             ..Default::default()
         };
+        st.rssi_history.push_back((1_000, -47));
         let t = card_texts(&st, &settings);
-        assert!(t.contains(&"Signal".to_string()), "{t:?}");
-        assert!(t.contains(&"-47 dBm · good".to_string()), "{t:?}");
+        // no row of its own: the level and its rating stand behind the heading of the graph
+        assert!(!t.contains(&"Signal".to_string()), "{t:?}");
+        assert!(t.contains(&"Signal (RSSI)".to_string()), "{t:?}");
+        let level = t.iter().filter(|s| s.as_str() == "-47 dBm · good").count();
+        assert_eq!(level, 1, "{t:?}");
         // the platform's percentage is not shown anywhere on the card
         assert!(
             !t.iter().any(|s| s.contains('%') && s.contains("94")),
