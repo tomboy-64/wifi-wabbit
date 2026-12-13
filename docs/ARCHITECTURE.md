@@ -703,6 +703,10 @@ The order of the roadmap is not arbitrary. Three entry points were particularly 
 # Tests: core (IE parser, correlator, sink, HTTP probe), backend-linux, backend-windows and backend-android (pure layers)
 cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux -p wifi-wabbit-backend-windows -p wifi-wabbit-backend-android
 
+# Parsers of other parties' bytes (`crates/core/tests/parser_input.rs`, `crates/backend-linux/tests/parser_input.rs`):
+# generated input, fixed seed, no panic; the default is 20 000 inputs per parser, a longer run with another sequence:
+WABBIT_FUZZ_N=2000000 WABBIT_FUZZ_SEED=7 cargo test -p wifi-wabbit-core -p wifi-wabbit-backend-linux --test parser_input
+
 # Start the desktop app: Linux = nl80211 backend, Windows = Native Wifi backend, otherwise simulation
 cargo run -p wifi-wabbit
 cargo run -p wifi-wabbit -- --sim                # simulation (desktop profile)

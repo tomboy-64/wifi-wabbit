@@ -59,6 +59,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - Loose files from builds without recording folders are no longer cleaned up; delete them by hand.
 - Tests: foreign files and folders survive both limits, links to a recording folder and to a file are not followed, foreign files do not count towards the cap, the two name checks.
 
+### Tests for the parsers
+
+- `crates/core/tests/parser_input.rs` and `crates/backend-linux/tests/parser_input.rs` feed the parsers of other parties' bytes and text – information elements, DNS replies, HTTP status lines, URLs, the helper protocol, netlink, nl80211, sock_diag, rtnetlink, `/proc` files, DHCP lease files, proxy settings – with generated input and demand: no panic.
+- The input comes from a fixed seed, so every run is the same; no new dependency. The tests are part of `cargo test` and run in the CI test jobs (a build with overflow checks, stricter than the release).
+- `WABBIT_FUZZ_N=<inputs>` and `WABBIT_FUZZ_SEED=<number>` make a longer run or another sequence; a failure names the input.
+- Checked by putting three of the fixed defects back: the tests fail on each.
+
 ### Two text parsers made robust
 
 - `/proc/net/if_inet6`: a line whose address field has non-ASCII characters is skipped (before: a field of 32 bytes with a multi-byte character could cut a character in two and stop the program).
