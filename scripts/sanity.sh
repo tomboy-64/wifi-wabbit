@@ -16,6 +16,10 @@
 #   - Windows installer                            receives it from the build (/DVERSION), no second copy
 #   - .deb                                         receives it from the build, no second copy
 #   - Arch PKGBUILD (pkgver)                       checked here (Arch wants a literal value)
+#
+# Where the licence lives: LICENSE (the text and the holder), `license` in [workspace.package] of Cargo.toml (the
+# SPDX name, which every crate inherits), `license=` in the PKGBUILD and `License:` in packaging/debian/copyright
+# must all name the same one (checked here).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -87,6 +91,18 @@ if table_msg=$(scripts/runtime-libs.sh check-table 2>&1); then
 else
   err "${table_msg#ERROR: }"
 fi
+# the licence: one name in Cargo.toml, the PKGBUILD and the Debian copyright file, and the text itself in LICENSE
+license=$(awk '
+  /^\[workspace\.package\]/ { p = 1; next }
+  /^\[/                     { p = 0 }
+  p && /^license[[:space:]]*=/ { gsub(/.*=[[:space:]]*"|".*/, ""); print; exit }' Cargo.toml)
+[[ -n $license ]] || err "Cargo.toml: no license in [workspace.package]"
+pkg_license=$(bash -c 'source packaging/arch/PKGBUILD; printf "%s" "${license[*]}"')
+[[ $pkg_license == "$license" ]] || err "packaging/arch/PKGBUILD: license is '$pkg_license', Cargo.toml says '$license'"
+deb_license=$(sed -n '1,/^$/!{/^License: /{s/^License: //p;q}}' packaging/debian/copyright)
+[[ ${deb_license,,} == "${license,,}" ]] || err "packaging/debian/copyright: License is '$deb_license', Cargo.toml says '$license' (Debian writes BSD-2-clause, Cargo BSD-2-Clause: case is ignored)"
+[[ -s LICENSE ]] || err "LICENSE is missing or empty"
+grep -q 'Copyright (c) .* [A-Za-z]' LICENSE 2> /dev/null || err "LICENSE: no copyright line with a holder"
 icon=$(sed -n 's/^Icon=//p' packaging/linux/wifi-wabbit.desktop)
 [[ -f assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg ]] \
   || err "packaging/linux/wifi-wabbit.desktop: Icon=$icon, but assets/icon/generated/linux/hicolor/scalable/apps/$icon.svg does not exist"

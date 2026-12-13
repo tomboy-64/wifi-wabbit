@@ -70,6 +70,10 @@ The files are plain CSV, and [`docs/CSV.md`](docs/CSV.md) explains every table a
 
 Treat the answer like any other analysis: ask for the rows behind a claim and look at them.
 
+## License
+
+wifi-wabbit is free software under the [BSD 2-Clause License](LICENSE) – copyright (c) 2026 Markus Bossert. You may use, change and pass it on, in source or as a program, as long as the licence text and the copyright notice go with it.
+
 ## More
 
 - [`docs/CSV.md`](docs/CSV.md) – the CSV reference.

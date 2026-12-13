@@ -79,6 +79,16 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
 - Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
 
+### License: BSD 2-Clause
+
+- The program is under the BSD 2-Clause License, copyright (c) 2026 Markus Bossert: `LICENSE` in the repository root, `license = "BSD-2-Clause"` in `Cargo.toml` and the PKGBUILD, a real `packaging/debian/copyright` (holder and licence text, in place of the placeholder), a *License* section in the README.
+- `scripts/sanity.sh` checks that `Cargo.toml`, the PKGBUILD and the Debian file name the same licence and that `LICENSE` exists with a copyright line.
+
+### Dependabot
+
+- `.github/dependabot.yml`: every Monday Dependabot looks for newer crates (`Cargo.lock`) and for newer actions in the workflows and in `.github/actions/setup-rust` (including the pinned `rust-cache`: it moves the commit and the version comment together). All minor and patch updates of an ecosystem come as one pull request, a new major version as its own; a release is taken only a week after it was published.
+- CI runs on tags only, so these pull requests are not built by themselves; check the branch out and run the tests first.
+
 ### CI: known vulnerabilities in the dependencies
 
 - The `sanity` job runs `scripts/cargo-audit.sh`: `Cargo.lock` against the RustSec advisory database. A known vulnerability turns the job red, before anything is built; notices such as "unmaintained" or "yanked" are printed and do not fail.

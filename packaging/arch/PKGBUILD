@@ -30,7 +30,7 @@ if [[ -z ${WABBIT_PREBUILT:-} ]]; then
 fi
 pkgdesc='Wi-Fi roaming and connection diagnostics'
 arch=('x86_64')
-license=('MIT OR Apache-2.0')
+license=('BSD-2-Clause')
 if [[ -n ${WABBIT_URL:-} ]]; then url=$WABBIT_URL; fi
 
 # glibc and gcc-libs are linked; the rest is loaded by the program itself (windowing, OpenGL)
