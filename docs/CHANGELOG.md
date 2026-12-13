@@ -87,17 +87,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 ### Third-party licenses
 
 - `docs/THIRD-PARTY-LICENSES.md`: every Rust crate that is compiled into the program (for Linux x86_64, Windows x86_64 and Android arm64, build helpers included) with its version, licence and source, and the licence texts – identical texts once, with the crates that carry them; the Apache-2.0 text is given once and the crates' own copyright lines under it. The few crates that ship no licence file (egui and its siblings, jni, ndk, ...) are listed with the authors of their manifest and get the standard text; the bundled fonts of egui bring their own licences (OFL, Ubuntu Font Licence, MIT).
-- `scripts/third-party-licenses.py` writes it from `Cargo.lock` (`cargo metadata`, standard library only), `--check` compares; the CI job *sanity* runs `--check`, so a changed `Cargo.lock` needs the file renewed (Dependabot pull requests included). The script stops when a crate is only available under a copyleft licence (none is). README: the file is linked from the *License* section.
+- `scripts/third-party-licenses.py` writes it from `Cargo.lock` (`cargo metadata`, standard library only), `--check` compares; the CI job *sanity* runs `--check`, so a changed `Cargo.lock` needs the file renewed. The script stops when a crate is only available under a copyleft licence (none is). README: the file is linked from the *License* section.
 
 ### License: BSD 2-Clause
 
 - The program is under the BSD 2-Clause License, copyright (c) 2026 Markus Bossert: `LICENSE` in the repository root, `license = "BSD-2-Clause"` in `Cargo.toml` and the PKGBUILD, a real `packaging/debian/copyright` (holder and licence text, in place of the placeholder), a *License* section in the README.
 - `scripts/sanity.sh` checks that `Cargo.toml`, the PKGBUILD and the Debian file name the same licence and that `LICENSE` exists with a copyright line.
-
-### Dependabot
-
-- `.github/dependabot.yml`: every Monday Dependabot looks for newer crates (`Cargo.lock`) and for newer actions in the workflows and in `.github/actions/setup-rust` (including the pinned `rust-cache`: it moves the commit and the version comment together). All minor and patch updates of an ecosystem come as one pull request, a new major version as its own; a release is taken only a week after it was published.
-- CI runs on tags only, so these pull requests are not built by themselves; check the branch out and run the tests first.
 
 ### CI: known vulnerabilities in the dependencies
 
