@@ -20,6 +20,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::localtime::stamp_now;
 use crate::models::TimestampMs;
 
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -97,9 +98,9 @@ pub struct CsvSink {
 
 /// The name of the folder of a recording that starts now: `20261210_115204`.
 fn recording_dir_name(n: u32) -> String {
-    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let stamp = stamp_now();
     if n <= 1 {
-        stamp.to_string()
+        stamp
     } else {
         format!("{stamp}_{n}")
     }
@@ -251,7 +252,7 @@ impl CsvSink {
 
     fn open_new(&mut self, table: &'static str, header: &str) -> io::Result<OpenTable> {
         self.seq += 1;
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let stamp = stamp_now();
         let path = self
             .dir
             .join(format!("{stamp}_{:03}_{table}.csv", self.seq));

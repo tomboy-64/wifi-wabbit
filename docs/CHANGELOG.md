@@ -72,6 +72,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - DHCP lease files (dhclient, NetworkManager, dhcpcd): a lease time outside 0 … 4294967295 s and a date outside 1970 … 2200 or with a negative field is dropped as damage instead of being calculated with (a release build would have shown a wrong time, a debug build stopped).
 - Tests for both, with the limits of the ranges.
 
+### Local time from jiff instead of chrono
+
+- The time zone handling moves from `chrono` (0.4.45, reported as unmaintained: RUSTSEC-2026-0543) to `jiff`. All of it sits in one small module, `core::localtime`; the displayed times, the file and folder names (`YYYYMMDD_HHMMSS`) and the times in the zip look exactly as before.
+- The zone is the system's: `TZ` and `/etc/localtime` on Linux, the system setting on Windows (with a bundled zone database), the system property on Android (with the Android zone database); it is looked up again every few minutes, so a change of zone or of summer time shows without a restart.
+- `Cargo.lock`: `chrono`, `iana-time-zone` and a handful of `windows-*` helper crates leave; `jiff` and its zone-database crates come in. A release binary is about 170 KB larger (measured with a small program on Linux).
+- Tests: the local text of a moment and the reverse, padding, the same-day check, times no calendar has; the time-dependent tests of the monitor and the zip no longer depend on the zone of the machine (run under five zones).
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

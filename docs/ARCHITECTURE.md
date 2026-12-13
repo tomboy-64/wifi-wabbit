@@ -96,7 +96,7 @@ wifi-wabbit/
 ├── docs/CSV.md                 # reference of the CSV files: every column, unit, key (G1)
 ├── assets/icon/                # app icon: master SVG, generator, generated files for all platforms (6.6)
 ├── crates/
-│   ├── core/                   # platform-neutral, no UI/OS deps (only chrono)
+│   ├── core/                   # platform-neutral, no UI/OS deps (only jiff for the local time, flate2 for the zip)
 │   │   └── src/ lib.rs models.rs traits.rs events.rs
 │   │            ie_parser.rs correlator.rs sink.rs monitor.rs
 │   │            monitor/series.rs   # the series of tries after a connect (D1/D3)

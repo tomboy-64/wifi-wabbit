@@ -10,5 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 flate2 = "1.1.11"

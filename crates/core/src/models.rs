@@ -6,32 +6,31 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::localtime::LocalTime;
 
 /// Unix time in milliseconds (UTC).
 pub type TimestampMs = i64;
 
 pub fn now_ms() -> TimestampMs {
-    chrono::Utc::now().timestamp_millis()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Local time `HH:MM:SS` for display and log.
 pub fn fmt_time(ts: TimestampMs) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ts)
-        .single()
-        .map(|t| t.format("%H:%M:%S").to_string())
+    LocalTime::from_millis(ts)
+        .map(|t| t.time())
         .unwrap_or_else(|| "--:--:--".into())
 }
 
 /// Like [`fmt_time`], plus the date when it is not today (a lease can be days old).
 pub fn fmt_datetime(ts: TimestampMs) -> String {
-    use chrono::TimeZone;
-    match chrono::Local.timestamp_millis_opt(ts).single() {
-        Some(t) if t.date_naive() == chrono::Local::now().date_naive() => {
-            t.format("%H:%M:%S").to_string()
-        }
-        Some(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
+    match LocalTime::from_millis(ts) {
+        Some(t) if LocalTime::now().is_some_and(|now| now.same_day(&t)) => t.time(),
+        Some(t) => t.date_time(),
         None => "--:--:--".into(),
     }
 }

@@ -13,9 +13,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{Datelike, Timelike};
 use flate2::{Compression, Crc, write::DeflateEncoder};
 
+use crate::localtime::LocalTime;
 use crate::sink::is_recording_dir_name;
 
 /// The newest recording folder of the log directory `base` (the running recording while there is
@@ -133,10 +133,18 @@ fn u32_of(n: u64) -> io::Result<u32> {
 
 /// MS-DOS date and time of a file (local time, two-second steps, not before 1980).
 fn dos_time(t: SystemTime) -> (u16, u16) {
-    let t: chrono::DateTime<chrono::Local> = t.into();
-    let year = (t.year().clamp(1980, 2107) - 1980) as u16;
-    let date = (year << 9) | ((t.month() as u16) << 5) | t.day() as u16;
-    let time = ((t.hour() as u16) << 11) | ((t.minute() as u16) << 5) | (t.second() as u16 / 2);
+    // a time no calendar has: the first day a DOS date can name
+    let t = LocalTime::from_system_time(t).unwrap_or(LocalTime {
+        year: 1980,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    });
+    let year = (t.year.clamp(1980, 2107) - 1980) as u16;
+    let date = (year << 9) | (u16::from(t.month) << 5) | u16::from(t.day);
+    let time = (u16::from(t.hour) << 11) | (u16::from(t.minute) << 5) | (u16::from(t.second) / 2);
     (time, date)
 }
 
@@ -412,11 +420,8 @@ mod tests {
 
     #[test]
     fn dos_time_packs_local_time_in_two_second_steps() {
-        use chrono::TimeZone;
-        let t: SystemTime = chrono::Local
-            .with_ymd_and_hms(2026, 12, 12, 0, 30, 13)
-            .unwrap()
-            .into();
+        let ms = crate::localtime::millis_of(2026, 12, 12, 0, 30, 13);
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64);
         let (time, date) = dos_time(t);
         assert_eq!(date, ((2026 - 1980) << 9) | (12 << 5) | 12);
         assert_eq!(time, (30 << 5) | 6);

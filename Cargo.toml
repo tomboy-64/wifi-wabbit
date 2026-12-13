@@ -35,7 +35,9 @@ publish = false
 unsafe_code = "deny"
 
 [workspace.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Local time (`core::localtime`). Without the defaults: no `tz-fat`/`perf-inline` (size). The time zone database
+# comes from the system (zoneinfo on Linux, the concatenated one on Android) and is bundled where there is none (Windows).
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 wifi-wabbit-core = { path = "crates/core" }
 wifi-wabbit-backend-sim = { path = "crates/backend-sim" }
 wifi-wabbit-backend-linux = { path = "crates/backend-linux" }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::correlator::{Anomaly, Correlator, CorrelatorConfig, RoamingEvent};
 use crate::dns_probe::{self, DnsCheck, DnsOptions, ServerCheck};
 use crate::events::DiagEvent;
+use crate::localtime::LocalTime;
 use crate::models::*;
 use crate::sink::*;
 use crate::tcp_helper::TcpHelperStatus;
@@ -363,11 +364,10 @@ impl RecordingSpan {
     /// Local time: `since 2026-12-10 11:52:04` while it runs, `from 2026-12-10 11:52:04 to
     /// 11:55:36` when it ended (the end carries its date only if it is another day).
     pub fn timeframe(&self) -> String {
-        use chrono::TimeZone;
-        let local = |ms: TimestampMs| chrono::Local.timestamp_millis_opt(ms).single();
+        let local = LocalTime::from_millis;
         let full = |ms: TimestampMs| {
             local(ms)
-                .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+                .map(|t| t.date_time())
                 .unwrap_or_else(|| "--:--:--".into())
         };
         match self.to {
@@ -375,7 +375,7 @@ impl RecordingSpan {
             Some(to) => {
                 let same_day = matches!(
                     (local(self.from), local(to)),
-                    (Some(a), Some(b)) if a.date_naive() == b.date_naive()
+                    (Some(a), Some(b)) if a.same_day(&b)
                 );
                 let end = if same_day { fmt_time(to) } else { full(to) };
                 format!("from {} to {end}", full(self.from))
@@ -2361,13 +2361,7 @@ mod tests {
 
     #[test]
     fn a_recording_says_from_when_to_when() {
-        use chrono::TimeZone;
-        let at = |d: u32, h: u32, m: u32, s: u32| {
-            chrono::Local
-                .with_ymd_and_hms(2026, 12, d, h, m, s)
-                .unwrap()
-                .timestamp_millis()
-        };
+        let at = |d: i8, h: i8, m: i8, s: i8| crate::localtime::millis_of(2026, 12, d, h, m, s);
         let mut r = RecordingSpan {
             from: at(10, 11, 52, 4),
             to: None,
