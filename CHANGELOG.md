@@ -19,7 +19,7 @@ Newest version first. Usage: [README.md](README.md) · Requirements and architec
 
 ### Build id
 
-- The log of the monitor begins with `wifi-wabbit 0.9.0+a1b2c3d` – version and short commit, the same id as `sessions.version` in the CSV.
+- The log of the monitor begins with `wifi-wabbit 0.9.0+a1b2c3d` – version and short commit, the same name as `sessions.version` in the CSV (see *Build names*).
 - `makepkg` from source registers that id as the package version (`0.9.0+a1b2c3d-1`).
 - The PKGBUILD adds the commit only when it builds from source; the package CI makes from its finished binary keeps `0.9.0`.
 
@@ -27,9 +27,9 @@ Newest version first. Usage: [README.md](README.md) · Requirements and architec
 
 - A tag `vX.Y.Z-preN` or `vX.Y.Z-rcN` starts the same workflow; the release is created with `--prerelease`.
 - `scripts/release-tag.sh` holds the tag rules (`sanity.sh` uses it):
-  - The tag belongs to the version of `Cargo.toml`;
-  - The order is `pre1 < pre2 < … < rc1 < rc2 < …`;
-  - There is no pre-release of a version that is already released.
+  - the tag belongs to the version of `Cargo.toml`;
+  - the order is `pre1 < pre2 < … < rc1 < rc2 < …`;
+  - there is no pre-release of a version that is already released.
 - `Cargo.toml`, the status heading and the changelog heading are those of the version the pre-release leads up to.
 - Files carry the release name (`0.9.0-rc1`); the installer shows `0.9.0-rc1`.
 - `.deb` is `0.9.0~rc1-1` and Arch `0.9.0rc1-1` (both sort below the release).
@@ -37,10 +37,15 @@ Newest version first. Usage: [README.md](README.md) · Requirements and architec
 
 ### Build names
 
-- `WABBIT_RELEASE` (set by CI) adds the label to the build id – `0.9.0-rc1+a1b2c3d` in the log and in `sessions.version`.
-- **The title bar of the desktop window** shows that id, except for a final release, which shows the bare version (`wifi-wabbit 0.9.0`).
-- The small version label in the header stays plain on every platform.
-- New: `core::build_id` (tested), `VERSION_TITLE`.
+- `WABBIT_RELEASE` (set by CI) gives the build its pre-release label: `0.9.0-rc1+a1b2c3d`.
+- The build has **one name everywhere**: the title bar of the desktop window (`wifi-wabbit 0.9.0-rc1+a1b2c3d`), the small version label in the header, the first line of the log and `sessions.version` in the CSV.
+- A final release (CI builds it with `WABBIT_RELEASE=0.9.0`) is the bare version, `0.9.0`, without the commit; a build from source always names its commit.
+- Exception: on a phone the header label stays the plain version (`v0.9.0`) – the screen is narrow and the app has no title bar; the full name is the first line of the log.
+- New: `core::build_id` (tested).
+
+### Commit subjects
+
+- The pre-push check reads a pre-release label after the version in a commit subject: `v0.9.0-pre1 …` names the version 0.9.0, like `v0.9.0 …`.
 
 ### Documentation
 

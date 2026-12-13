@@ -163,7 +163,7 @@ jobs:
         with:
           cache-key: build-linux
           save-cache: "true"
-      # WABBIT_RELEASE: the program names its release (pre-release label, bare version in the title of a final release)
+      # WABBIT_RELEASE: the program names its release (the pre-release label; a final release is its bare version, no commit)
       - name: Build
         env:
           WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}

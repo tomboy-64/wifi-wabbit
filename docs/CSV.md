@@ -28,8 +28,8 @@ generated traffic.
   zip is one); for all recordings of a log folder use `*/*_<table>.csv`.
 * **A table without a file had no rows.** No `roaming` file means no roam was seen (and an empty
   `anomaly` column in it means nothing was flagged), no `active_*` file means no check ended in the recording.
-* **Read `sessions` first.** It has one row per recording start: the program `version` (with the short
-  commit it was built from, `0.9.0+a1b2c3d`), the `source` (the platform backend – or *Simulation*,
+* **Read `sessions` first.** It has one row per recording start: the program `version` (`0.9.0+a1b2c3d`: with the short
+  commit it was built from, except for a release), the `source` (the platform backend – or *Simulation*,
   which is made-up data) and the settings. Several columns mean something different, or exist only,
   per platform (`signal_pct`, `retries`, `link_width_mhz`, `duration_ms`, `akm` …); `source` tells which.
 * `ts_ms` is **UTC** (milliseconds since 1970). File names and the log are **local time**. Ask the
@@ -277,7 +277,7 @@ time, with the same `session`). It has no link: only `ts_ms` and `session` come 
 |---|---|---|
 | `ts_ms` | int | when the recording started |
 | `session` | int | the program start (section 2); the key to every other table |
-| `version` | text | the program version with the **short commit** (seven hex digits) it was built from, e.g. `0.9.0+a1b2c3d`; a pre-release carries its label before the commit, `0.9.0-rc1+a1b2c3d` (`-preN` or `-rcN`); the bare version (`0.9.0`) where the build did not know a commit, e.g. one made from a source archive |
+| `version` | text | the name of the program build – the same as in the title bar and in the first line of the log: the version with the **short commit** (seven hex digits) it was built from, e.g. `0.9.0+a1b2c3d`; a pre-release carries its label before the commit, `0.9.0-rc1+a1b2c3d` (`-preN` or `-rcN`); a final release is the bare version, `0.9.0`, and so is a build that did not know a commit, e.g. one made from a source archive |
 | `source` | text | the backend that produced the data: `Linux (nl80211)`, `Windows (Native Wifi)`, `Android (WifiManager)`; **`Simulation …` = made-up data, not a real network** |
 | `adapter` | text | name of the adapter as the OS gives it |
 | `adapter_id` | text | its id: the interface name (Linux), the interface GUID (Windows), `wlan0` (Android) |

@@ -1,8 +1,7 @@
-//! Puts the build's identity into the program (see `src/build_id.rs` for the names):
-//! `WABBIT_VERSION_ID` – the version with the pre-release label and the short commit it was built
-//! from, `0.9.0-rc1+a1b2c3d` (`wifi_wabbit_core::VERSION_ID`) – and `WABBIT_VERSION_TITLE`, what
-//! the window title shows (`VERSION_TITLE`). The release comes from `WABBIT_RELEASE` (CI: the tag
-//! without its `v`). The commit comes from `WABBIT_COMMIT` (a build outside a checkout, e.g. from
+//! Puts the build's name into the program (see `src/build_id.rs`): `WABBIT_VERSION_ID` – the
+//! version with the pre-release label and the short commit it was built from, `0.9.0-rc1+a1b2c3d`;
+//! a final release is its bare version (`wifi_wabbit_core::VERSION_ID`). The release comes from
+//! `WABBIT_RELEASE` (CI: the tag without its `v`). The commit comes from `WABBIT_COMMIT` (a build outside a checkout, e.g. from
 //! a source archive), else `GITHUB_SHA` (CI), else `git rev-parse HEAD`. Seven hex digits; without
 //! any of them the version stands alone. Nothing here can fail a build.
 
@@ -26,9 +25,8 @@ fn main() {
     {
         println!("cargo:warning=WABBIT_RELEASE={r} does not belong to version {version}: ignored");
     }
-    let names = build_id::names(&version, release.as_deref(), commit.as_deref());
-    println!("cargo:rustc-env=WABBIT_VERSION_ID={}", names.id);
-    println!("cargo:rustc-env=WABBIT_VERSION_TITLE={}", names.title);
+    let name = build_id::name(&version, release.as_deref(), commit.as_deref());
+    println!("cargo:rustc-env=WABBIT_VERSION_ID={name}");
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=WABBIT_COMMIT");

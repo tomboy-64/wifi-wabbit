@@ -6,7 +6,8 @@
 #
 # Order:
 #   1. no uncommitted changes to tracked files (the check looks at HEAD, repairs would sweep them in)
-#   2. the subject of HEAD may start with a new version, "vX.Y.Z ..." (the commit style of this repository)
+#   2. the subject of HEAD may start with a new version, "vX.Y.Z ..." (the commit style of this repository);
+#      a pre-release label after it ("vX.Y.Z-pre1 ...", "vX.Y.Z-rc2 ...") names the same version
 #      - lower than Cargo.toml: abort (typo?)
 #      - higher: becomes the version of everything below
 #   3. ARCHITECTURE.md must have the status heading and CHANGELOG.md the heading for that version.
@@ -63,7 +64,7 @@ dirty=$(git status --porcelain --untracked-files=no)
 subject=$(git log -1 --format=%s)
 cur=$(scripts/version.sh) || die "cannot read the version from Cargo.toml"
 msgver=""
-if [[ $subject =~ ^v([0-9]+\.[0-9]+\.[0-9]+)([[:space:]:]|$) ]]; then
+if [[ $subject =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(pre|rc)[0-9]+)?([[:space:]:]|$) ]]; then
   msgver=${BASH_REMATCH[1]}
   if [[ $msgver != "$cur" && $(printf '%s\n' "$msgver" "$cur" | sort -V | head -n 1) == "$cur" ]]; then
     say "new version $msgver (Cargo.toml: $cur)"
