@@ -13,6 +13,9 @@
 pkgname=wifi-wabbit
 pkgver=0.9.0
 pkgrel=1
+# CI's pre-release (WABBIT_RELEASE=0.9.0-rc1) is the version 0.9.0rc1: Arch allows no hyphen in pkgver, and pacman sorts
+# 0.9.0pre1 < 0.9.0rc1 < 0.9.0.
+if [[ ${WABBIT_RELEASE:-} =~ ^${pkgver//./\\.}-((pre|rc)[0-9]+)$ ]]; then pkgver+=${BASH_REMATCH[1]}; fi
 # A build from source (no WABBIT_PREBUILT: not CI's finished binary) names the commit it was built from in the registered
 # version – `pacman -Q wifi-wabbit` says 0.9.0+a1b2c3d-1, the id the program shows as the first line of its log. A second
 # assignment, not a pkgver() function: makepkg would rewrite the pkgver= line above in the tracked file, and sanity.sh

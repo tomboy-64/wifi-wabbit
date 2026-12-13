@@ -1,9 +1,11 @@
 name: CI
 
-# Title of every run in the Actions list (the workflow is started by a tag only, so the tag is the version).
+# Title of every run in the Actions list (the workflow is started by a tag only, so the tag is the release).
 run-name: Release ${{ github.ref_name }}
 
-# Runs only when a release tag vA.B.C is pushed (v0.8.8 - not a branch, a pull request, a manual start or v0.8.8-rc1).
+# Runs only when a release tag is pushed – vA.B.C (v0.9.0), or vA.B.C-preN / vA.B.C-rcN (v0.9.0-pre1, v0.9.0-rc1) for a
+# pre-release of A.B.C – not for a branch, a pull request or a manual start. The pre-release is built, packaged and
+# published like the release, and marked as a pre-release on GitHub (scripts/release-tag.sh has the rules).
 # All stages one after the other; the release is made only when every job before it is green.
 #
 #  1            2 (parallel)        3 (parallel, after ALL of 2)      4 (parallel, after ALL of 3)       5
@@ -17,7 +19,10 @@ run-name: Release ${{ github.ref_name }}
 
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-pre[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+"
 
 permissions:
   contents: read
@@ -39,7 +44,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      # version: the one of Cargo.toml (0.9.0); release: the tag without its v (0.9.0, 0.9.0-rc1) – the name of every
+      # file; prerelease: true for -preN and -rcN
       version: ${{ steps.sanity.outputs.version }}
+      release: ${{ steps.sanity.outputs.release }}
+      prerelease: ${{ steps.sanity.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v6.1.0
         with:
@@ -154,7 +163,10 @@ jobs:
         with:
           cache-key: build-linux
           save-cache: "true"
+      # WABBIT_RELEASE: the program names its release (pre-release label, bare version in the title of a final release)
       - name: Build
+        env:
+          WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}
         run: cargo build --release --locked -p wifi-wabbit
       # The program loads X11/Wayland/OpenGL itself; the package dependencies are listed in
       # packaging/runtime-libs.tsv. This fails if the program starts to need something else.
@@ -162,9 +174,9 @@ jobs:
         run: bash scripts/runtime-libs.sh check target/release/wifi-wabbit
       - name: Package
         env:
-          VERSION: ${{ needs.sanity.outputs.version }}
+          RELEASE: ${{ needs.sanity.outputs.release }}
         run: |
-          name="wifi-wabbit-${VERSION}-linux-x86_64"
+          name="wifi-wabbit-${RELEASE}-linux-x86_64"
           mkdir -p "dist/$name"
           cp target/release/wifi-wabbit README.md CHANGELOG.md docs/CSV.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
@@ -193,6 +205,8 @@ jobs:
           cache-key: build-windows
           save-cache: "true"
       - name: Build
+        env:
+          WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}
         run: |
           cargo build --release --locked -p wifi-wabbit 2>&1 | tee build.log
           # apps/desktop/build.rs puts the icon into the exe; without a resource compiler it only warns
@@ -202,9 +216,9 @@ jobs:
       - name: Package
         shell: pwsh
         env:
-          VERSION: ${{ needs.sanity.outputs.version }}
+          RELEASE: ${{ needs.sanity.outputs.release }}
         run: |
-          $name = "wifi-wabbit-$env:VERSION-windows-x86_64"
+          $name = "wifi-wabbit-$env:RELEASE-windows-x86_64"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
           Copy-Item target/release/wifi-wabbit.exe, README.md, docs/CSV.md "dist/$name"
           # The zip is the portable variant: this marker keeps the logs next to the program
@@ -228,6 +242,8 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_APK2_VERSION: "1.5.0"
+      # a pre-release is built as the app "wifiwabbit.app.pre" (scripts/build-apk.sh): it installs next to the release
+      WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: ./.github/actions/setup-rust
@@ -291,6 +307,8 @@ jobs:
       - name: Check and name the APK
         env:
           VERSION: ${{ needs.sanity.outputs.version }}
+          RELEASE: ${{ needs.sanity.outputs.release }}
+          PRERELEASE: ${{ needs.sanity.outputs.prerelease }}
         run: |
           # cargo-apk2 leaves two files: <name>-unaligned.apk (intermediate) and <name>.apk (aligned and signed)
           mapfile -t apks < <(find target -path '*/apk/*.apk' ! -name '*-unaligned.apk')
@@ -301,9 +319,12 @@ jobs:
           badge=$("$ANDROID_HOME/build-tools/$build_tools/aapt2" dump badging "${apks[0]}" | grep -m1 '^package:')
           echo "$badge"
           [[ $badge == *"versionName='$VERSION'"* ]] || { echo "the APK does not carry version $VERSION"; exit 1; }
+          # the app id: a pre-release is its own app (next to the release), the release is the one that gets updated
+          want_id="wifiwabbit.app"; [[ $PRERELEASE != true ]] || want_id="wifiwabbit.app.pre"
+          [[ $badge == *"name='$want_id'"* ]] || { echo "the APK is not the app $want_id"; exit 1; }
           suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
           mkdir -p dist
-          cp "${apks[0]}" "dist/wifi-wabbit-${VERSION}-android-arm64${suffix}.apk"
+          cp "${apks[0]}" "dist/wifi-wabbit-${RELEASE}-android-arm64${suffix}.apk"
           ls -l dist
 
       - uses: actions/upload-artifact@v6
@@ -323,7 +344,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      VERSION: ${{ needs.sanity.outputs.version }}
+      VERSION: ${{ needs.sanity.outputs.version }}   # numbers only: the file version of the installer
+      RELEASE: ${{ needs.sanity.outputs.release }}   # what it shows and how the files are named
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/download-artifact@v7
@@ -336,11 +358,11 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends nsis p7zip-full
           unzip -q zip/*.zip -d stage
           mkdir -p dist
-          makensis -V2 -WX -DVERSION="$VERSION" -DSTAGE="$PWD/stage/wifi-wabbit-${VERSION}-windows-x86_64" \
-            -DOUTFILE="$PWD/dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" installer/wifi-wabbit.nsi
+          makensis -V2 -WX -DVERSION="$VERSION" -DRELEASE="$RELEASE" -DSTAGE="$PWD/stage/wifi-wabbit-${RELEASE}-windows-x86_64" \
+            -DOUTFILE="$PWD/dist/wifi-wabbit-${RELEASE}-windows-x86_64-setup.exe" installer/wifi-wabbit.nsi
       - name: Look inside
         run: |
-          7z l "dist/wifi-wabbit-${VERSION}-windows-x86_64-setup.exe" | tee listing.txt
+          7z l "dist/wifi-wabbit-${RELEASE}-windows-x86_64-setup.exe" | tee listing.txt
           for f in wifi-wabbit.exe wifi-wabbit.ico README.md CSV.md; do
             grep -q " $f\$" listing.txt || { echo "missing in the installer: $f"; exit 1; }
           done
@@ -365,7 +387,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     env:
-      PACKAGE_VERSION: ${{ needs.sanity.outputs.version }}
+      PACKAGE_VERSION: ${{ needs.sanity.outputs.release }}   # 0.9.0-rc1 becomes the Debian version 0.9.0~rc1 (sorts below 0.9.0)
       HOMEPAGE: ${{ github.server_url }}/${{ github.repository }}
       # Optional repository variable "PACKAGE_MAINTAINER", e.g.: Jane Doe <jane@example.org>
       DEB_MAINTAINER: ${{ vars.PACKAGE_MAINTAINER }}
@@ -420,6 +442,7 @@ jobs:
     timeout-minutes: 20
     env:
       WABBIT_URL: ${{ github.server_url }}/${{ github.repository }}
+      WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}   # 0.9.0-rc1 becomes the Arch version 0.9.0rc1 (sorts below 0.9.0)
       # Optional repository variable "PACKAGE_MAINTAINER", e.g.: Jane Doe <jane@example.org>
       PACKAGER: ${{ vars.PACKAGE_MAINTAINER }}
     steps:
@@ -439,7 +462,7 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
-          docker run --rm -e SOURCE_DATE_EPOCH -e WABBIT_URL -e PACKAGER \
+          docker run --rm -e SOURCE_DATE_EPOCH -e WABBIT_URL -e WABBIT_RELEASE -e PACKAGER \
             -v "$PWD:/repo" -w /repo archlinux:base-devel \
             bash scripts/build-arch.sh --verify -o dist bin/wifi-wabbit
       - name: Look inside
@@ -472,7 +495,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.sanity.outputs.version }}
+      RELEASE: ${{ needs.sanity.outputs.release }}
+      PRERELEASE: ${{ needs.sanity.outputs.prerelease }}
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -486,11 +510,16 @@ jobs:
             echo "::warning title=Android signing::The APK in this release is signed with a temporary key (secrets missing)."
           fi
           sha256sum -- * | tee SHA256SUMS
+      # -preN and -rcN tags are published as pre-releases (marked so on GitHub, never the "latest" release)
       - name: Create or update the release
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            # a re-run keeps the kind of release the tag says
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease="$PRERELEASE"
           else
+            kind=()
+            [[ $PRERELEASE != true ]] || kind=(--prerelease)
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --title "wifi-wabbit $VERSION" --generate-notes
+              --verify-tag --title "wifi-wabbit $RELEASE" --generate-notes "${kind[@]}"
           fi

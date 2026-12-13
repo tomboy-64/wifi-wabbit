@@ -280,7 +280,7 @@ time, with the same `session`). It has no link: only `ts_ms` and `session` come 
 |---|---|---|
 | `ts_ms` | int | when the recording started |
 | `session` | int | the program start (section 2); the key to every other table |
-| `version` | text | the program version with the **short commit** (seven hex digits) it was built from, e.g. `0.8.15+a1b2c3d`; the bare version (`0.8.15`) where the build did not know a commit, e.g. one made from a source archive |
+| `version` | text | the program version with the **short commit** (seven hex digits) it was built from, e.g. `0.9.0+a1b2c3d`; a pre-release carries its label before the commit, `0.9.0-rc1+a1b2c3d` (`-preN` or `-rcN`); the bare version (`0.9.0`) where the build did not know a commit, e.g. one made from a source archive |
 | `source` | text | the backend that produced the data: `Linux (nl80211)`, `Windows (Native Wifi)`, `Android (WifiManager)`; **`Simulation …` = made-up data, not a real network** |
 | `adapter` | text | name of the adapter as the OS gives it |
 | `adapter_id` | text | its id: the interface name (Linux), the interface GUID (Windows), `wlan0` (Android) |

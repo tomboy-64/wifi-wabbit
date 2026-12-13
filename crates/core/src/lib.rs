@@ -18,7 +18,14 @@ pub mod traits;
 
 pub use models::*;
 
-/// The version of this build with the short commit it was built from (`0.8.15+a1b2c3d`), or the
-/// bare version where the commit is not known (`build.rs`). It is the `version` of the CSV
-/// `sessions` table.
+/// The version of this build with its pre-release label and the short commit it was built from
+/// (`0.9.0+a1b2c3d`, `0.9.0-rc1+a1b2c3d`), or the bare version where the commit is not known
+/// (`build.rs`). It is the first line of the log and the `version` of the CSV `sessions` table.
 pub const VERSION_ID: &str = env!("WABBIT_VERSION_ID");
+
+/// What the window title shows: [`VERSION_ID`], except for a final release (the build CI makes
+/// for a tag `vX.Y.Z`), which shows its bare version.
+pub const VERSION_TITLE: &str = env!("WABBIT_VERSION_TITLE");
+
+#[cfg(test)]
+mod build_id;

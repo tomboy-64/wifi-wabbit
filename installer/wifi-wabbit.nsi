@@ -23,11 +23,16 @@ Unicode true
 !ifndef VERSION
   !error "Pass the version: makensis -DVERSION=x.y.z -DSTAGE=<folder> installer/wifi-wabbit.nsi"
 !endif
+; VERSION is numbers only (the file version of setup.exe); RELEASE is what the setup shows and how it is named:
+; the same, or with the label of a pre-release (-DRELEASE=0.9.0-rc1)
+!ifndef RELEASE
+  !define RELEASE "${VERSION}"
+!endif
 !ifndef STAGE
   !error "Pass the folder with the files: -DSTAGE=<folder with wifi-wabbit.exe, README.md, CSV.md>"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "wifi-wabbit-${VERSION}-windows-x86_64-setup.exe"
+  !define OUTFILE "wifi-wabbit-${RELEASE}-windows-x86_64-setup.exe"
 !endif
 !ifndef ICON
   !define ICON "../assets/icon/generated/windows/wifi-wabbit.ico"
@@ -36,7 +41,7 @@ Unicode true
 !define APP "wifi-wabbit"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
-Name "${APP} ${VERSION}"
+Name "${APP} ${RELEASE}"
 OutFile "${OUTFILE}"
 SetCompressor /SOLID lzma
 ManifestDPIAware true
@@ -47,8 +52,8 @@ ManifestDPIAware true
 VIProductVersion "${V_MAJOR}.${V_MINOR}.${V_PATCH}.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} setup"
-VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${RELEASE}"
+VIAddVersionKey "ProductVersion" "${RELEASE}"
 
 !include MUI2.nsh
 !include LogicLib.nsh
@@ -117,9 +122,9 @@ Section "$(TXT_MAIN)" SecMain
 
   ; $SHCTX = HKLM for all users, HKCU for the current user (set by MultiUser)
   WriteRegStr SHCTX "Software\${APP}" "InstallDir" "$INSTDIR"
-  WriteRegStr SHCTX "Software\${APP}" "Version" "${VERSION}"
+  WriteRegStr SHCTX "Software\${APP}" "Version" "${RELEASE}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "${APP}"
-  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${RELEASE}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\wifi-wabbit.ico"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe" /$MultiUser.InstallMode'

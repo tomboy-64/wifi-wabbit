@@ -196,7 +196,8 @@ fn main() -> eframe::Result {
 
     let size = window_size().unwrap_or([1280.0, 820.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(concat!("wifi-wabbit ", env!("CARGO_PKG_VERSION")))
+        // the build, in full: a pre-release says so and every build but a final release names its commit
+        .with_title(format!("wifi-wabbit {}", wifi_wabbit_core::VERSION_TITLE))
         .with_inner_size(size)
         .with_min_inner_size([300.0, 300.0]);
     if let Some(icon) = window_icon() {

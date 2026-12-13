@@ -96,9 +96,26 @@ setup() {
   "$sdkm" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-$API" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
 }
 
+MANIFEST=apps/android/Cargo.toml
+restore_manifest() { mv -f "$MANIFEST.release" "$MANIFEST"; }
+
 build() { # debug|release|run
   doctor || die "Prerequisites missing (see above)."
   local args=(-p "$PKG")
+  # A pre-release (WABBIT_RELEASE=0.9.0-rc1, set by CI) is built as the app "wifiwabbit.app.pre", labelled
+  # "wifi-wabbit (rc1)": it installs next to the release instead of replacing it, and keeps its recordings in a
+  # folder of its own. Only the manifest changes, and the original is put back when the script ends.
+  if [[ ${WABBIT_RELEASE:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+-((pre|rc)[0-9]+)$ ]]; then
+    local label=${BASH_REMATCH[1]}
+    cp "$MANIFEST" "$MANIFEST.release"
+    trap restore_manifest EXIT
+    sed -i -e 's/^package = "wifiwabbit\.app"$/package = "wifiwabbit.app.pre"/' \
+      -e "s/^label = \"wifi-wabbit\"\$/label = \"wifi-wabbit ($label)\"/" "$MANIFEST"
+    if ! { grep -q '^package = "wifiwabbit\.app\.pre"$' "$MANIFEST" && grep -q "^label = \"wifi-wabbit ($label)\"\$" "$MANIFEST"; }; then
+      die "$MANIFEST: could not rename the app for the pre-release $WABBIT_RELEASE"
+    fi
+    echo "pre-release $WABBIT_RELEASE: building the app wifiwabbit.app.pre (wifi-wabbit ($label))"
+  fi
   case $1 in
     release)
       args+=(--release)

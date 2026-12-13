@@ -252,6 +252,10 @@ impl WabbitApp {
                     .size(theme::HEADING)
                     .color(PASSIVE),
             );
+            // The plain version only. On a phone this label is the one place that shows it – the
+            // app has no title bar – and the pre-release label and the commit would not fit its
+            // narrow screen. The full build is in the title bar of the desktop window
+            // (`VERSION_TITLE`, set in apps/desktop) and in the first line of the log on every platform.
             ui.label(theme::muted(concat!("v", env!("CARGO_PKG_VERSION"))).small());
 
             // 2 · Adapter selection and isolation

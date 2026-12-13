@@ -394,11 +394,15 @@ fn a_recording_starts_with_a_row_about_the_program_that_writes_it() {
     let r = row.expect("no sessions row");
 
     assert_eq!(read_table(&dir, "sessions").0.join(","), H_SESSIONS);
-    // the version, with the short commit where the build knows it: 0.8.15 or 0.8.15+a1b2c3d
+    // the version, with the label of a pre-release and the short commit where the build knows
+    // them: 0.9.0, 0.9.0+a1b2c3d or 0.9.0-rc1+a1b2c3d
     let (v, commit) = r["version"]
         .split_once('+')
         .map_or((r["version"].as_str(), None), |(v, c)| (v, Some(c)));
-    assert_eq!(v, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        v.split('-').next().unwrap_or_default(),
+        env!("CARGO_PKG_VERSION")
+    );
     assert_eq!(r["version"], wifi_wabbit_core::VERSION_ID);
     if let Some(c) = commit {
         assert!(

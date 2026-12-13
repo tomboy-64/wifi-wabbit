@@ -3,8 +3,10 @@
 #   scripts/sanity.sh          version consistency, release-tag order, script hygiene, stray key files,
 #                              consistency of the Linux packaging files, format of the Android metadata, icon files,
 #                              the `unsafe` fence (only listed files may contain unsafe code)
-#   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version
-# On GitHub it also writes "version=<x.y.z>" to $GITHUB_OUTPUT for the later jobs.
+#   scripts/sanity.sh v0.7.0   the same for a tag build: the tag must also equal the workspace version; a pre-release
+#                              tag, v0.7.0-pre1 or v0.7.0-rc1, belongs to that version (rules: scripts/release-tag.sh)
+# On GitHub it also writes "version=<x.y.z>", "release=<x.y.z[-rcN]>" (the tag without its v) and
+# "prerelease=<true|false>" to $GITHUB_OUTPUT for the later jobs.
 #
 # Where the version lives (single source: [workspace.package] in Cargo.toml):
 #   - every crate inherits it                      checked here
@@ -38,9 +40,17 @@ starts_with() { awk -v p="$2" 'index($0, p) == 1 { f = 1 } END { exit !f }' "$1"
 starts_with ARCHITECTURE.md "## 0. Status (version $version)" || err "ARCHITECTURE.md: heading '## 0. Status (version $version)' is missing"
 starts_with CHANGELOG.md    "| $version |"                     || err "CHANGELOG.md: no changelog row for $version"
 
-# tag build: v<version> must match
-if [[ -n $tag && $tag != "v$version" ]]; then
-  err "tag '$tag' does not match the workspace version $version (expected v$version)"
+# tag build: v<version>, v<version>-preN or v<version>-rcN
+release=$version prerelease=false
+if [[ -n $tag ]]; then
+  if info=$(scripts/release-tag.sh "$tag" 2>&1); then
+    release=$(sed -n 's/^release=//p' <<< "$info") prerelease=$(sed -n 's/^prerelease=//p' <<< "$info")
+    existing=""
+    if git rev-parse --git-dir >/dev/null 2>&1; then existing=$(git tag -l 'v*'); fi
+    msg=$(printf '%s\n' "$existing" | scripts/release-tag.sh --check "$tag" "$version" 2>&1) || err "${msg//ERROR: /}"
+  else
+    err "${info#ERROR: }"
+  fi
 fi
 
 # cargo-apk2 packs the version into the Android versionCode as major<<16 | minor<<8 | patch
@@ -96,6 +106,9 @@ if grep -q '^\[\[package\.metadata\.android\]\]' "$android"; then
 fi
 grep -q '^\[\[package\.metadata\.android\.application\.activity\]\]' "$android" \
   || err "$android: the activity must be an array table, [[package.metadata.android.application.activity]] (cargo-apk2 has no default activity)"
+if ! { grep -q '^package = "wifiwabbit\.app"$' "$android" && grep -q '^label = "wifi-wabbit"$' "$android"; }; then
+  err "$android: needs the lines  package = \"wifiwabbit.app\"  and  label = \"wifi-wabbit\"  (scripts/build-apk.sh renames them for a pre-release)"
+fi
 grep -q 'android\.intent\.category\.LAUNCHER' "$android" \
   || err "$android: no LAUNCHER intent filter - the app would have nothing to start"
 
@@ -176,4 +189,8 @@ fi
 
 (( fail == 0 )) || exit 1
 printf 'sanity: version %s%s, docs, crates and scripts consistent\n' "$version" "${tag:+ (tag $tag)}"
-printf 'version=%s\n' "$version" >> "${GITHUB_OUTPUT:-/dev/null}"
+{
+  printf 'version=%s\n' "$version"
+  printf 'release=%s\n' "$release"
+  printf 'prerelease=%s\n' "$prerelease"
+} >> "${GITHUB_OUTPUT:-/dev/null}"

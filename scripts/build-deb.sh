@@ -32,6 +32,11 @@ mkdir -p "$out"
 out=$(realpath "$out")
 
 version=${PACKAGE_VERSION:-$(scripts/version.sh)}
+# A pre-release, 0.9.0-rc1, is the Debian version 0.9.0~rc1: the tilde sorts before the release
+# (0.9.0~pre1 < 0.9.0~rc1 < 0.9.0); a hyphen would start the Debian revision.
+version=$(printf '%s' "$version" | sed 's/-/~/')
+# the file name keeps to letters, digits and .-_ (a release asset name with a tilde may be rewritten)
+file_version=$(printf '%s' "$version" | tr '~' '-')
 revision=${DEB_REVISION:-1}
 maintainer=${DEB_MAINTAINER:-wifi-wabbit maintainers <noreply@wifi-wabbit.invalid>}
 arch=$(dpkg --print-architecture)
@@ -97,7 +102,7 @@ size_kb=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
 chmod 644 "$root/DEBIAN/control"
 touch -h -d "@$epoch" "$root/DEBIAN" "$root/DEBIAN/"*
 
-deb="$out/wifi-wabbit_${version}-${revision}_${arch}.deb"
+deb="$out/wifi-wabbit_${file_version}-${revision}_${arch}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" > /dev/null
 echo "== $deb"
 dpkg-deb --info "$deb"

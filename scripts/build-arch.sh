@@ -11,7 +11,8 @@
 # copy of the needed files: the repository stays clean.
 # --verify (root, network) installs the package with pacman, which also proves that every dependency name exists
 # in the Arch repositories, and checks that all libraries can be found.
-# Environment: SOURCE_DATE_EPOCH (default: time of the last commit, else now), WABBIT_URL (homepage), PACKAGER.
+# Environment: SOURCE_DATE_EPOCH (default: time of the last commit, else now), WABBIT_URL (homepage), PACKAGER,
+# WABBIT_RELEASE (a pre-release such as 0.9.0-rc1 becomes the package version 0.9.0rc1, which pacman sorts below 0.9.0).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
@@ -63,7 +64,7 @@ fi
 (
   cd "$work/packaging/arch"
   "${as_builder[@]}" env WABBIT_PREBUILT="$work/wifi-wabbit.bin" PKGDEST="$work/pkgs" \
-    SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" PACKAGER="$PACKAGER" \
+    SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" PACKAGER="$PACKAGER" WABBIT_RELEASE="${WABBIT_RELEASE:-}" \
     makepkg --force --nodeps --noconfirm --nocolor
 )
 

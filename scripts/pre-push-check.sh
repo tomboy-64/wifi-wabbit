@@ -48,7 +48,7 @@ if (( ! manual )); then
     peeled=$(git rev-parse --verify --quiet "$lsha^{commit}" || true)
     if [[ $peeled == "$head_sha" ]]; then
       head_pushed=1
-      [[ $lref =~ ^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] && tags+=("${BASH_REMATCH[1]}")
+      [[ $lref =~ ^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-(pre|rc)[0-9]+)?)$ ]] && tags+=("${BASH_REMATCH[1]}")
     fi
   done
   (( pushed )) || exit 0
