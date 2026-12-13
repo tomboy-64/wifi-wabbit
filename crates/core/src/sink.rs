@@ -81,7 +81,7 @@ struct OpenTable {
 }
 
 pub struct CsvSink {
-    /// The log directory: the folders of all recordings (and loose files of old versions).
+    /// The log directory: the folders of all recordings.
     base: PathBuf,
     /// The folder of this recording.
     dir: PathBuf,
@@ -136,24 +136,49 @@ fn create_recording_dir(base: &Path) -> io::Result<PathBuf> {
     ))
 }
 
-/// Every `*.csv` of the log directory: the files of the recording folders and – from versions
-/// before the folders – loose ones.
+/// Is this the name of a file the program writes into a recording folder – time, running number,
+/// table: `20261210_115204_001_link.csv`?
+pub fn is_recording_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".csv") else {
+        return false;
+    };
+    let mut parts = stem.splitn(4, '_');
+    // `n..=m` digits
+    let digits = |p: Option<&str>, n: usize, m: usize| {
+        p.is_some_and(|p| (n..=m).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    digits(parts.next(), 8, 8)
+        && digits(parts.next(), 6, 6)
+        && digits(parts.next(), 3, usize::MAX) // `{:03}`: three digits or more
+        && parts.next().is_some_and(|t| {
+            !t.is_empty() && t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+}
+
+/// The files the limits may delete: what the program wrote into the recording folders of the log
+/// directory ([`is_recording_dir_name`], [`is_recording_file_name`]). Nothing else is ever looked
+/// at – not other files, other folders, loose files of earlier builds or links (a link is neither
+/// a folder nor a file here, whatever it points to): the log directory may be a folder somebody
+/// else keeps files in.
 fn csv_files(base: &Path) -> io::Result<Vec<PathBuf>> {
-    let is_csv = |p: &Path| p.extension().is_some_and(|x| x == "csv");
+    let named = |e: &fs::DirEntry, ok: fn(&str) -> bool| e.file_name().to_str().is_some_and(ok);
     let mut v = Vec::new();
-    for p in fs::read_dir(base)?.filter_map(|e| e.ok()).map(|e| e.path()) {
-        if p.is_dir() {
-            if let Ok(inner) = fs::read_dir(&p) {
-                v.extend(
-                    inner
-                        .filter_map(|e| e.ok())
-                        .map(|e| e.path())
-                        .filter(|q| is_csv(q)),
-                );
-            }
-        } else if is_csv(&p) {
-            v.push(p);
+    for dir in fs::read_dir(base)?.filter_map(|e| e.ok()) {
+        // `DirEntry::file_type` does not follow links
+        if !(dir.file_type().is_ok_and(|t| t.is_dir()) && named(&dir, is_recording_dir_name)) {
+            continue;
         }
+        let Ok(inner) = fs::read_dir(dir.path()) else {
+            continue;
+        };
+        v.extend(
+            inner
+                .filter_map(|e| e.ok())
+                .filter(|f| {
+                    f.file_type().is_ok_and(|t| t.is_file()) && named(f, is_recording_file_name)
+                })
+                .map(|f| f.path()),
+        );
     }
     Ok(v)
 }
@@ -279,9 +304,9 @@ impl CsvSink {
         v
     }
 
-    /// Deletes `*.csv` in the log directory (loose, and in the recording folders) that are older
-    /// than `max_age`. A file this sink has
-    /// open stays, however long nothing was written to it (a rarely used table).
+    /// Deletes the program's own files in the recording folders (see `csv_files`) that are older
+    /// than `max_age`. A file this sink has open stays, however long nothing was written to it
+    /// (a rarely used table).
     pub fn prune(&self, max_age: Duration) -> io::Result<usize> {
         let now = SystemTime::now();
         let open = self.current_files();
@@ -300,8 +325,8 @@ impl CsvSink {
         Ok(removed)
     }
 
-    /// Deletes the oldest `*.csv` until the total is below `max_total`.
-    /// Currently open files are left untouched.
+    /// Deletes the oldest of the program's own files in the recording folders (see `csv_files`)
+    /// until their total is below `max_total`. Currently open files are left untouched.
     pub fn enforce_total_cap(&self, max_total: u64) -> io::Result<usize> {
         let open: Vec<PathBuf> = self.current_files();
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
@@ -386,6 +411,15 @@ mod tests {
     fn tmp(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("wabbit_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    /// A file of an earlier recording: `<base>/<folder>/<folder>_001_link.csv` of `len` bytes.
+    fn earlier_file(base: &Path, folder: &str, len: usize) -> PathBuf {
+        let dir = base.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{folder}_001_link.csv"));
+        fs::write(&p, vec![b'x'; len]).unwrap();
         p
     }
 
@@ -511,23 +545,24 @@ mod tests {
     #[test]
     fn gesamtgrenze_loescht_aelteste_zuerst() {
         let dir = tmp("cap");
-        fs::create_dir_all(&dir).unwrap();
-        for i in 0..4 {
-            fs::write(dir.join(format!("old_{i}.csv")), vec![b'x'; 100]).unwrap();
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        let old: Vec<PathBuf> = (0..4)
+            .map(|i| {
+                let p = earlier_file(&dir, &format!("2025010{i}_000000"), 100);
+                std::thread::sleep(Duration::from_millis(15));
+                p
+            })
+            .collect();
         let s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
         assert_eq!(s.enforce_total_cap(250).unwrap(), 2); // 400 B -> 200 B
-        assert!(!dir.join("old_0.csv").exists() && !dir.join("old_1.csv").exists());
-        assert!(dir.join("old_3.csv").exists());
+        assert!(!old[0].exists() && !old[1].exists());
+        assert!(old[3].exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_loescht_alte_dateien_aber_nie_eine_offene() {
         let dir = tmp("ret");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("old.csv"), b"x").unwrap();
+        let old = earlier_file(&dir, "20250101_000000", 1);
         let mut s = CsvSink::new(&dir, DEFAULT_MAX_BYTES).unwrap();
         s.append("events", H_EVENTS, &["1".into(), "a".into(), "b".into()])
             .unwrap();
@@ -536,7 +571,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         // the old file goes, the one being written stays although it is just as "old"
         assert_eq!(s.prune(Duration::from_millis(1)).unwrap(), 1);
-        assert!(!dir.join("old.csv").exists());
+        assert!(!old.exists());
         assert_eq!(s.current_files().len(), 1);
         assert!(s.current_files()[0].exists());
         let _ = fs::remove_dir_all(&dir);
@@ -545,12 +580,11 @@ mod tests {
     #[test]
     fn the_limits_are_kept_while_recording_every_new_file_checks_them() {
         let dir = tmp("rotlimit");
-        fs::create_dir_all(&dir).unwrap();
         for i in 0..4 {
-            fs::write(dir.join(format!("old_{i}.csv")), vec![b'x'; 100]).unwrap();
+            earlier_file(&dir, &format!("2025010{i}_000000"), 100);
             std::thread::sleep(Duration::from_millis(15));
         }
-        // 400 B of foreign files, cap 250 B; the sink rotates at 60 B. A short header: the
+        // 400 B of earlier recordings, cap 250 B; the sink rotates at 60 B. A short header: the
         // numbers below are about the sizes of the files, not about a table
         const H: &str = "a,b,c";
         let mut s = CsvSink::new(&dir, 60)
@@ -637,8 +671,8 @@ mod tests {
         let base = tmp("folders_limits");
         let old = base.join("20250101_000000");
         fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("a.csv"), vec![b'x'; 100]).unwrap();
-        fs::write(old.join("b.csv"), vec![b'x'; 100]).unwrap();
+        fs::write(old.join("20250101_000000_001_link.csv"), vec![b'x'; 100]).unwrap();
+        fs::write(old.join("20250101_000001_002_events.csv"), vec![b'x'; 100]).unwrap();
         let other = base.join("my-notes");
         fs::create_dir_all(&other).unwrap(); // somebody else's folder: left alone
         std::thread::sleep(Duration::from_millis(30));
@@ -655,7 +689,7 @@ mod tests {
         let base2 = tmp("folders_cap");
         let old2 = base2.join("20250101_000000");
         fs::create_dir_all(&old2).unwrap();
-        fs::write(old2.join("a.csv"), vec![b'x'; 400]).unwrap();
+        fs::write(old2.join("20250101_000000_001_link.csv"), vec![b'x'; 400]).unwrap();
         let mut s2 = CsvSink::new(&base2, DEFAULT_MAX_BYTES)
             .unwrap()
             .with_limits(Duration::from_secs(3600), 100);
@@ -664,5 +698,121 @@ mod tests {
         assert!(s2.dir().exists());
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&base2);
+    }
+
+    #[test]
+    fn only_names_like_the_programs_files_are_recording_files() {
+        for ok in [
+            "20261210_115204_001_link.csv",
+            "20261210_115204_1000_events.csv",
+            "20261210_115204_012_active_probes.csv",
+        ] {
+            assert!(is_recording_file_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "notes.csv",
+            "link.csv",
+            "20261210_115204_001_link.txt",
+            "20261210_115204_001_link.csv.bak",
+            "20261210_115204_001_.csv",
+            "20261210_115204_01_link.csv",
+            "20261210_1152_001_link.csv",
+            "2026121_115204_001_link.csv",
+            "20261210_115204_001_Link.csv",
+            "20261210_115204_001_li-nk.csv",
+            // the build before the folders: table first
+            "link_20261210_115204_001.csv",
+        ] {
+            assert!(!is_recording_file_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_limits_delete_nothing_that_is_not_the_programs_own() {
+        // a log directory somebody else keeps files in
+        let base = tmp("foreign");
+        fs::create_dir_all(base.join("taxes")).unwrap();
+        let foreign: Vec<PathBuf> = [
+            "notes.csv",                                    // loose, any name
+            "link_20250101_000000_001.csv",                 // the old naming, loose
+            "20250101_000000_001_link.csv",                 // our name, but loose
+            "taxes/2024.csv",                               // another folder
+            "taxes/20250101_000000_001_link.csv",           // our file name in another folder
+            "20250101_000000/notes.csv",                    // a recording folder, another name
+            "20250101_000000/20250101_000000_001_link.txt", // ... another extension
+        ]
+        .iter()
+        .map(|f| base.join(f))
+        .collect();
+        fs::create_dir_all(base.join("20250101_000000")).unwrap();
+        for p in &foreign {
+            fs::write(p, vec![b'x'; 1000]).unwrap();
+        }
+        let ours = earlier_file(&base, "20250101_000000", 100);
+        std::thread::sleep(Duration::from_millis(30));
+        // retention 1 ms and a cap far below the foreign bytes: both limits would take everything
+        let mut s = CsvSink::new(&base, DEFAULT_MAX_BYTES)
+            .unwrap()
+            .with_limits(Duration::from_millis(1), 10);
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        assert!(!ours.exists(), "the program's own old file goes");
+        assert_eq!(s.take_removed(), 1);
+        for p in &foreign {
+            assert!(p.exists(), "{} was deleted", p.display());
+        }
+        assert!(
+            base.join("20250101_000000").exists(),
+            "a folder with other files stays"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_limits_do_not_follow_links() {
+        use std::os::unix::fs::symlink;
+        let base = tmp("links");
+        let elsewhere = tmp("links_elsewhere");
+        // a folder somewhere else that looks like ours inside
+        let outside = earlier_file(&elsewhere, "20250101_000000", 100);
+        fs::create_dir_all(&base).unwrap();
+        // a link named like a recording folder, pointing at it
+        symlink(
+            elsewhere.join("20250101_000000"),
+            base.join("20250101_000000"),
+        )
+        .unwrap();
+        // a recording folder of ours with a link named like our files, pointing at a foreign file
+        let mine = base.join("20250202_000000");
+        fs::create_dir_all(&mine).unwrap();
+        let precious = elsewhere.join("precious.csv");
+        fs::write(&precious, b"x").unwrap();
+        symlink(&precious, mine.join("20250202_000000_001_link.csv")).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let mut s = CsvSink::new(&base, DEFAULT_MAX_BYTES)
+            .unwrap()
+            .with_limits(Duration::from_millis(1), 10);
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        assert_eq!(s.take_removed(), 0);
+        assert!(outside.exists() && precious.exists());
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn foreign_files_do_not_count_towards_the_total_cap() {
+        let base = tmp("foreign_cap");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("big.csv"), vec![b'x'; 5000]).unwrap();
+        let earlier = earlier_file(&base, "20250101_000000", 100);
+        // cap 1 000 B: the program's files (100 B + one header) fit, the 5 000 B of somebody else do not count
+        let mut s = CsvSink::new(&base, DEFAULT_MAX_BYTES)
+            .unwrap()
+            .with_limits(Duration::from_secs(3600), 1000);
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        assert!(earlier.exists());
+        assert_eq!(s.take_removed(), 0);
+        let _ = fs::remove_dir_all(&base);
     }
 }

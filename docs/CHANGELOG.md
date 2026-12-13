@@ -53,6 +53,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - After **Stop** the same place says `Recording stopped, from … to …` and `Files in <folder>` (before: `Last recording …, files in …` under `Recording off`).
 - Tests: the list and the button on the right, a simulated click that folds and unfolds, the stopped note without list or button, and `Recording off` without a recording.
 
+### Retention touches only the program's own files
+
+- The 90-day and 2 GiB limits look only at the files the program wrote into its recording folders (`YYYYMMDD_HHMMSS[_n]/YYYYMMDD_HHMMSS_NNN_<table>.csv`). Other files and folders in the log folder, loose CSV files directly in it, and links (a link is not followed, whatever it points to) are never deleted and do not count towards the cap, so `WIFI_WABBIT_LOG_DIR` may point at a folder that holds other things.
+- Loose files from builds without recording folders are no longer cleaned up; delete them by hand.
+- Tests: foreign files and folders survive both limits, links to a recording folder and to a file are not followed, foreign files do not count towards the cap, the two name checks.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

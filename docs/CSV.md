@@ -164,7 +164,7 @@ A run without an `ok` row never got the expected answer (the series ended after 
 | **Quoting** | RFC 4180: a field containing `,` `"` CR or LF is put in double quotes, a `"` inside is doubled |
 | **Formulas** | text a spreadsheet would run (starts with `=`, `+`, `-`, `@`, tab or CR and is not a plain number) gets a leading `'`; numbers, also negative ones, are written as they are |
 | **Rotation** | a table gets a new file (with header) when its file reaches 10 MiB |
-| **Retention** | files older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together – in all recording folders – exceed 2 GiB; files that are open are never deleted, and a recording folder the limits emptied is removed. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
+| **Retention** | only the files the program wrote into its recording folders are considered (folder `YYYYMMDD_HHMMSS[_n]`, file `YYYYMMDD_HHMMSS_NNN_<table>.csv`); everything else in the log folder – other files and folders, loose files directly in it, links – is never touched. Of those files, the ones older than 90 days (by modification time) are deleted, and the oldest files go first while all CSV files together – in all recording folders – exceed 2 GiB; files that are open are never deleted, and a recording folder the limits emptied is removed. **Both are applied when recording starts and every time a new file is opened** (a table reaching 10 MiB), so a recording that runs for weeks keeps to the limits. The log says `Deleted N old CSV file(s)` |
 | **Size** | about 33 MB per day at the default 500 ms (`link` makes up almost all of it). With that, the 2 GiB limit – not the 90 days – decides how long files stay: roughly 60–65 days of uninterrupted recording |
 | **Privacy** | every row carries the SSID and BSSID, so **any single file** tells which network and access point it was recorded on; `active_dns.server` holds the addresses of your DNS servers. Together with the times that shows where the device was – check before sharing |
 
@@ -179,7 +179,7 @@ instead of `link`, `anomalies` instead of columns of `roaming`, section 7): join
 `link_stats` of such a recording on `session` and `ts_ms` to get what `link` has in one row.
 Files named `<table>_<time>_<seq>.csv` (table first) come from older builds; a pattern like
 `*_link.csv` does not match them. The oldest files lie loose in the log folder, not in a recording
-folder.
+folder; the retention does not touch them.
 
 ## 2 · Conventions
 
