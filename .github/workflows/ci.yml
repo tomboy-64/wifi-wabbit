@@ -178,7 +178,7 @@ jobs:
         run: |
           name="wifi-wabbit-${RELEASE}-linux-x86_64"
           mkdir -p "dist/$name"
-          cp target/release/wifi-wabbit README.md CHANGELOG.md docs/CSV.md "dist/$name/"
+          cp target/release/wifi-wabbit README.md docs/CHANGELOG.md docs/CSV.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/${name:?}"
           ls -l dist

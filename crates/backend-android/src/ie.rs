@@ -8,7 +8,7 @@ pub struct RawIe {
     pub id: i32,
     /// Only meaningful for id 255 (element ID extension).
     pub id_ext: i32,
-    /// `getBytes()`: the body. Assumed to **exclude** the extension id (see ARCHITECTURE.md, "First
+    /// `getBytes()`: the body. Assumed to **exclude** the extension id (see docs/ARCHITECTURE.md, "First
     /// Android check"): the framework removes it when it splits the frame.
     pub bytes: Vec<u8>,
 }

@@ -732,7 +732,7 @@ struct LinkCtx {
     bssid: Option<Bssid>,
 }
 
-/// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (ARCHITECTURE.md G1, `docs/CSV.md`).
+/// `ts_ms,session,assoc,ssid,bssid` – the first cells of every row (docs/ARCHITECTURE.md G1, `docs/CSV.md`).
 /// The `anomaly` cell of `roaming`: what the correlator flagged, joined by `+`; empty = nothing.
 fn anomaly_cell(a: &[Anomaly]) -> String {
     a.iter().map(|a| a.metric).collect::<Vec<_>>().join("+")

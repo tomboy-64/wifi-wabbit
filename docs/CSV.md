@@ -553,7 +553,7 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 
 The `version` in the `sessions` table of a recording names the program that wrote it. Recordings of
 older builds differ from the rest of this document as follows; the full history of the format, with the
-versions, is in `CHANGELOG.md`.
+versions, is in `docs/CHANGELOG.md`.
 
 * **Tables.** Two tables, `connection` and `link_stats`, held what `link` holds in one row per tick;
   join them on `session` and `ts_ms`. `link` also has `rx_packets` and `tx_packets`, `link_width_mhz`,
