@@ -59,6 +59,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - Loose files from builds without recording folders are no longer cleaned up; delete them by hand.
 - Tests: foreign files and folders survive both limits, links to a recording folder and to a file are not followed, foreign files do not count towards the cap, the two name checks.
 
+### Two text parsers made robust
+
+- `/proc/net/if_inet6`: a line whose address field has non-ASCII characters is skipped (before: a field of 32 bytes with a multi-byte character could cut a character in two and stop the program).
+- DHCP lease files (dhclient, NetworkManager, dhcpcd): a lease time outside 0 … 4294967295 s and a date outside 1970 … 2200 or with a negative field is dropped as damage instead of being calculated with (a release build would have shown a wrong time, a debug build stopped).
+- Tests for both, with the limits of the ranges.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

@@ -102,7 +102,8 @@ pub fn parse_if_inet6(text: &str, iface: &str) -> Vec<Ipv6Addr> {
     text.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            if f.len() < 6 || f[5] != iface || f[0].len() != 32 {
+            // 32 hex digits: bytes and characters are the same only for ASCII, and the slices below cut by bytes
+            if f.len() < 6 || f[5] != iface || f[0].len() != 32 || !f[0].is_ascii() {
                 return None;
             }
             let mut b = [0u8; 16];
@@ -246,6 +247,17 @@ mod tests {
         assert_eq!(v[0].to_string(), "fe80::211:22ff:fe33:4455");
         assert_eq!(v[1].to_string(), "2001:db8::42");
         assert_eq!(parse_if_inet6("too short 1 2 3 4 wlan0", "wlan0").len(), 0);
+    }
+
+    #[test]
+    fn a_non_ascii_address_field_is_skipped_not_cut_in_the_middle_of_a_character() {
+        // 32 bytes, but the second and third byte are one character: slicing by two would split it
+        let line = format!("a{}a 03 40 20 80 wlan0", "é".repeat(15));
+        assert_eq!(line.split_whitespace().next().unwrap().len(), 32);
+        assert!(parse_if_inet6(&line, "wlan0").is_empty());
+        // the lines around it still count
+        let t = format!("{line}\n20010db8000000000000000000000042 03 40 00 80 wlan0\n{line}\n");
+        assert_eq!(parse_if_inet6(&t, "wlan0").len(), 1);
     }
 
     #[test]

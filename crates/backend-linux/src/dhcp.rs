@@ -109,7 +109,7 @@ pub fn parse_nmcli(text: &str) -> Option<Lease> {
         }
     }
     let address: Ipv4Addr = opt.get("ip_address")?.parse().ok()?;
-    let lifetime: Option<i64> = opt.get("dhcp_lease_time").and_then(|v| v.parse().ok());
+    let lifetime = opt.get("dhcp_lease_time").and_then(|v| lease_secs(v));
     // `expiry` is an absolute Unix time (seconds). Anything implausible
     // (e.g. a relative value) is ignored instead of guessed.
     let expiry = opt
@@ -142,7 +142,7 @@ pub fn parse_dhcpcd(text: &str) -> Option<Lease> {
         }
     }
     let address: Ipv4Addr = m.get("ip_address")?.parse().ok()?;
-    let lifetime: Option<i64> = m.get("dhcp_lease_time").and_then(|v| v.parse().ok());
+    let lifetime = m.get("dhcp_lease_time").and_then(|v| lease_secs(v));
     // `leasedfrom` = Unix time the lease was obtained (absent in some versions).
     let from = m
         .get("leasedfrom")
@@ -205,7 +205,7 @@ pub fn parse_dhclient(text: &str, iface: Option<&str>) -> Option<Lease> {
             } else if let Some(v) = line.strip_prefix("option dhcp-server-identifier ") {
                 l.server = v.trim().parse().ok();
             } else if let Some(v) = line.strip_prefix("option dhcp-lease-time ") {
-                *lease_time = v.trim().parse().ok();
+                *lease_time = lease_secs(v);
             } else if let Some(v) = line.strip_prefix("expire ") {
                 // "4 2024/12/05 00:00:00" (weekday, date, time – UTC) or "never"
                 l.expires = parse_dhclient_time(v);
@@ -213,6 +213,15 @@ pub fn parse_dhclient(text: &str, iface: Option<&str>) -> Option<Lease> {
         }
     }
     best
+}
+
+/// A lease time in seconds as the DHCP option has it: 32 bits, `0xffffffff` = infinite. Any other
+/// number in a lease file is damage, not a lease time.
+fn lease_secs(v: &str) -> Option<i64> {
+    v.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|s| (0..=i64::from(u32::MAX)).contains(s))
 }
 
 /// `"4 2024/12/05 00:00:00"` → Unix time in ms (the weekday is ignored).
@@ -231,7 +240,15 @@ fn parse_dhclient_time(s: &str) -> Option<TimestampMs> {
         t.next()?.parse().ok()?,
         t.next()?.parse().ok()?,
     );
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 60 {
+    // a lease file with other numbers is damaged; the range also keeps the arithmetic below far
+    // from overflowing
+    if !(1970..=2200).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&mi)
+        || !(0..=60).contains(&sec)
+    {
         return None;
     }
     Some(((days_from_civil(y, m, day) * 24 + h) * 60 + mi) * 60_000 + sec * 1000)
@@ -610,6 +627,51 @@ lease {
             Some(1_709_251_199_000)
         );
         assert_eq!(parse_dhclient_time("x"), None);
+    }
+
+    #[test]
+    fn numbers_that_are_no_lease_times_or_dates_are_dropped_not_calculated_with() {
+        const HUGE: &str = "9223372036854775807";
+        // nmcli and dhcpcd: the lease time is dropped, the lease stays
+        let l = parse_nmcli(&format!(
+            "DHCP4.OPTION[1]:ip_address = 10.0.0.2\nDHCP4.OPTION[2]:expiry = 1733443200\nDHCP4.OPTION[3]:dhcp_lease_time = {HUGE}\n"
+        ))
+        .unwrap();
+        assert_eq!((l.expires, l.obtained), (Some(1_733_443_200_000), None));
+        let l = parse_dhcpcd(&format!(
+            "ip_address=10.0.0.2\nleasedfrom=1733443200\ndhcp_lease_time={HUGE}\n"
+        ))
+        .unwrap();
+        assert_eq!((l.obtained, l.expires), (Some(1_733_443_200_000), None));
+        let l = parse_dhcpcd("ip_address=10.0.0.2\nleasedfrom=1733443200\ndhcp_lease_time=-5\n")
+            .unwrap();
+        assert_eq!(l.expires, None);
+        // dhclient: same for the lease time; a date outside 1970..=2200 or with a negative field is no date
+        let l = parse_dhclient(
+            &format!("lease {{\n fixed-address 1.2.3.4;\n option dhcp-lease-time {HUGE};\n expire 4 2024/12/05 00:00:00;\n}}\n"),
+            None,
+        )
+        .unwrap();
+        assert_eq!((l.expires, l.obtained), (Some(1_733_356_800_000), None));
+        for bad in [
+            "4 9223372036854775807/12/05 00:00:00",
+            "4 -9223372036854775808/12/05 00:00:00",
+            "4 1969/12/31 23:59:59",
+            "4 2201/01/01 00:00:00",
+            "4 2024/12/05 -1:00:00",
+            "4 2024/12/05 00:-1:00",
+            "4 2024/12/05 00:00:-1",
+            "4 2024/0/05 00:00:00",
+            "4 2024/12/0 00:00:00",
+        ] {
+            assert_eq!(parse_dhclient_time(bad), None, "{bad}");
+        }
+        // the ends of the range work
+        assert!(parse_dhclient_time("0 1970/01/01 00:00:00").is_some());
+        assert!(parse_dhclient_time("0 2200/12/31 23:59:59").is_some());
+        // the largest real lease time (infinite) is still a lease time
+        assert_eq!(lease_secs("4294967295"), Some(4_294_967_295));
+        assert_eq!(lease_secs("4294967296"), None);
     }
 
     #[test]
