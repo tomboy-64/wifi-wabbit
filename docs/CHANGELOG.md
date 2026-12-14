@@ -226,6 +226,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `docs/CSV.md` (columns `url`, `outcome`, `duration_ms`, `status`, and the notes on reading a series), the README, ARCHITECTURE (D1, limits) and the tooltips of the online check say how HTTPS and `tls_error` read.
 - Tests: loopback servers with a test CA (`crates/core/testdata/tls`, made by `generate.sh`, valid until 2126): trusted certificate (name and IP address), another status over TLS, an unknown issuer, another name, a server that speaks plain HTTP, a server that closes at once, the time limit of a silent server.
 
+### Windows: adapter ids with hex digits only
+
+- `guid_from_str` accepts hex digits only in every field; before, a leading `+` (which `from_str_radix` takes) passed. The adapter ids come from the operating system, so no real id was affected.
+
 ## 0.8.15
 
 ### Security row

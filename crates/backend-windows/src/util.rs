@@ -47,6 +47,13 @@ pub fn guid_from_str(s: &str) -> Option<GUID> {
     if (a.len(), b.len(), c.len(), d.len(), e.len()) != (8, 4, 4, 4, 12) {
         return None;
     }
+    // `from_str_radix` also takes a leading `+`; a GUID has hex digits only
+    if ![a, b, c, d, e]
+        .iter()
+        .all(|part| part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
     let tail = format!("{d}{e}");
     let mut data4 = [0u8; 8];
     for (i, byte) in data4.iter_mut().enumerate() {
@@ -288,6 +295,11 @@ mod tests {
             "{3F2504E0-4F89-11D3-9A0C}",
             "{3F2504E0-4F89-11D3-9A0C-0305E82C33ZZ}",
             "{3F2504E0-4F89-11D3-9A0C-0305E82C330}",
+            // a sign is no hex digit (from_str_radix would take it), nor is a multibyte character
+            "{+F2504E0-4F89-11D3-9A0C-0305E82C3301}",
+            "{3F2504E0-+F89-11D3-9A0C-0305E82C3301}",
+            "{3F2504E0-4F89-11D3-9A0C-+305E82C3301}",
+            "{3F2504E0-4F89-11D3-9A0C-0305E82C33é}",
         ] {
             assert!(guid_from_str(bad).is_none(), "{bad:?}");
         }
