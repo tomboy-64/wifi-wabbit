@@ -93,10 +93,13 @@ driver; other drivers may differ):
   **manual** check only – asks the check's own `domain` (default `google.com`: a name that exists, with
   an address at its apex), so its normal answer is **`NOERROR`**. **`NXDOMAIN` for the domain itself is
   not a normal answer**: the resolver – or a filter, a split-horizon or captive resolver, a broken
-  forwarder – denies a name that exists. **The program does not flag it**: the reply is *usable*
-  (`cached_ms` is filled), the row has no `note`, and the readiness rule below looks only at
-  `uncached_result`, so "every server answered" means *they replied*, **not that they replied
-  correctly**. Judge `cached_result` yourself and never count `NXDOMAIN` there as a healthy answer.
+  forwarder – denies a name that exists (or the `domain` setting has a typo). **The row's `note`
+  says so** (`the check domain itself is not found (NXDOMAIN) …`; for `NOERROR` without an address
+  `the check domain has no address at this server …`); `cached_ms` is still filled, because the
+  reply was usable. The readiness rule below looks only at `uncached_result`, so "every server
+  answered" means *they replied*, **not that they replied correctly** – and the series after a
+  connect does not ask the cached name at all. Read `cached_result` of a manual check yourself and
+  never count `NXDOMAIN` there as a healthy answer.
   If `active_probes` of the same time is `ok` (for example `204` from `connectivitycheck.gstatic.com`),
   the Wi-Fi path itself works – then the DNS answer is the anomaly, a resolver or filtering problem and
   **not** a radio fault. Mind that the HTTP check resolves through the **system** resolver, while
@@ -482,7 +485,7 @@ servers on loopback and link-local IPv6 are not asked.
 | `server` | text | the DNS server asked (IP address); **empty in a row that says there was nobody to ask** (see below) |
 | `cached_ms`, `uncached_ms` | float | answer time in ms with two decimals; empty unless the answer was usable (`NOERROR` or `NXDOMAIN`). *Usable* means a reply with timing came back – **not** that it was the right one: an `NXDOMAIN` for the domain itself is usable and wrong. `cached_*` are **always empty in a series** (not asked) |
 | `cached_result`, `uncached_result` | text | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `rcode <n>`, `timeout`, or `error` (the query could not be sent – the reason is in `note`); empty if that query was not asked. **Normal: `uncached_result` = `NXDOMAIN`, `cached_result` = `NOERROR`.** An `NXDOMAIN` in `cached_result` (the domain exists) is an anomaly that **`note` does not mention** |
-| `note` | text | empty if nothing is doubtful. Otherwise: why the numbers cannot be trusted (`answers a name that cannot exist …` – NXDOMAIN rewriting or a wildcard; `the resolver refused or failed the lookup`) and/or the reason for `error` (`queries failed: …`, `cached query failed: …`, `uncached query failed: …`), separated by `; ` |
+| `note` | text | empty if nothing is doubtful. Otherwise: why the numbers cannot be trusted (`answers a name that cannot exist …` – NXDOMAIN rewriting or a wildcard; `the resolver refused or failed the lookup`; in a manual check also `the check domain itself is not found (NXDOMAIN) …` and `the check domain has no address at this server …` – the cached name is denied or empty). One of these at most; the uncached answer is judged first and/or the reason for `error` (`queries failed: …`, `cached query failed: …`, `uncached query failed: …`), separated by `; ` |
 
 **No server to ask** (none handed out, or only loopback/link-local ones): the try writes **one row
 with an empty `server`** and the reason in `note` (`no DNS server of this adapter can be asked

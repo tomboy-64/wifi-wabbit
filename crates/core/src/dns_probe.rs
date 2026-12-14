@@ -156,9 +156,10 @@ impl ServerCheck {
         self.uncached.rtt_ms().is_some()
     }
 
-    /// A reason not to trust the numbers, if there is one.
+    /// A reason not to trust the numbers, if there is one – the uncached answer is looked at
+    /// first, then the cached one (asked in a manual check only). One reason is given.
     pub fn note(&self) -> Option<&'static str> {
-        match &self.uncached {
+        let uncached = match &self.uncached {
             // The name cannot exist, yet the resolver found an address for it.
             DnsReply::Answer {
                 rcode: Rcode::NoError,
@@ -171,7 +172,26 @@ impl ServerCheck {
                 Some("the resolver refused or failed the lookup")
             }
             _ => None,
-        }
+        };
+        uncached.or(match &self.cached {
+            // The check domain exists and has an address; a resolver that denies or empties it –
+            // a typo in the domain, a filter, a split-horizon or captive resolver, a broken
+            // forwarder – makes the "cached" time no cache hit of an address.
+            DnsReply::Answer {
+                rcode: Rcode::NxDomain,
+                ..
+            } => Some(
+                "the check domain itself is not found (NXDOMAIN): a typo in the domain, a filter or a broken resolver; the cached time is no cache hit of an address",
+            ),
+            DnsReply::Answer {
+                rcode: Rcode::NoError,
+                answers: 0,
+                ..
+            } => Some(
+                "the check domain has no address at this server (empty answer): the cached time is no cache hit of an address",
+            ),
+            _ => None,
+        })
     }
 
     /// For the CSV column `note`: [`note`](Self::note) plus the reason of every query that could
@@ -719,6 +739,48 @@ mod tests {
         let srv = fake(|_, _, q| Some((MS(0), reply(q, 0, 1))));
         let c = check_server(&unbound, srv.addr, "example.test", full(MS(1500)));
         assert!(c.note().unwrap().contains("cannot exist"), "{:?}", c.note());
+    }
+
+    #[test]
+    fn a_check_domain_that_is_not_found_is_called_out() {
+        let ans = |rcode, answers| DnsReply::Answer {
+            rtt_ms: 2.0,
+            rcode,
+            answers,
+        };
+        let s = |cached, uncached| ServerCheck {
+            server: "10.0.0.1".parse().unwrap(),
+            cached,
+            uncached,
+        };
+        // the domain itself is denied: a note, so no success – but the server did answer
+        let denied = s(ans(Rcode::NxDomain, 0), ans(Rcode::NxDomain, 0));
+        assert!(
+            denied
+                .note()
+                .unwrap()
+                .contains("check domain itself is not found")
+        );
+        assert!(denied.csv_note().contains("NXDOMAIN"));
+        assert!(!denied.succeeded());
+        assert!(
+            denied.answered(),
+            "the readiness rule looks at the uncached answer only"
+        );
+        // an empty answer for the domain
+        let empty = s(ans(Rcode::NoError, 0), ans(Rcode::NxDomain, 0));
+        assert!(empty.note().unwrap().contains("no address"));
+        // the normal case, and the series (the cached name is not asked): nothing doubtful
+        assert_eq!(
+            s(ans(Rcode::NoError, 1), ans(Rcode::NxDomain, 0)).note(),
+            None
+        );
+        assert_eq!(s(DnsReply::NotAsked, ans(Rcode::NxDomain, 0)).note(), None);
+        // a cached query that failed or timed out has its own text in the CSV, no second note
+        assert_eq!(s(DnsReply::Timeout, ans(Rcode::NxDomain, 0)).note(), None);
+        // one reason: the uncached answer is judged first
+        let both = s(ans(Rcode::NxDomain, 0), ans(Rcode::NoError, 1));
+        assert!(both.note().unwrap().contains("cannot exist"));
     }
 
     #[test]

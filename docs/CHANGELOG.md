@@ -198,6 +198,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 - `crates/backend-sim/tests/csv_keys.rs` records with the simulation until every table of `docs/CSV.md` has a row and demands that each file passes `is_recording_file_name` and is in the zip of "Save as". A table whose name did not fit the rule would otherwise be left out of the zip and out of the retention without a sound.
 
+### DNS check: a check domain that is not found is flagged
+
+- A manual check asks the check domain itself as the "cached" name. When a server answers NXDOMAIN for it (a typo in the domain, a filter, a split-horizon or captive resolver, a broken forwarder) or NOERROR without an address, the row now has a `note`, the dot is orange and the log line is a warning; before, such an answer counted as a healthy cache hit. One reason per row: the uncached answer is judged first.
+- The series after a connect does not ask the cached name, so it is unchanged, and the readiness rule still looks at the uncached answer only.
+- Tests: NXDOMAIN and an empty answer for the domain, the normal case, the series without a cached query, a timed-out cached query, and the order of the two reasons.
+
 ### Documentation
 
 - The test counts in the status table of ARCHITECTURE.md are the ones of `cargo test` (core 160 and 7, backend-sim 36, ui 77, backend-linux 95 and 12, backend-windows 40, backend-android 46; the last two run on a Linux host, the Windows and Android parts that need the system are not covered).

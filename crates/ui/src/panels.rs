@@ -1366,7 +1366,7 @@ result needed that long to appear; a trailing … means the check still retries.
 \"–\" = the check was not ticked when this row ran.";
 
 const COL_DNS_TIP: &str = "One line per DNS server of the adapter, in the order the OS lists them (#1 first). \
-Dot: green = usable answer, orange = the answer looks doubtful, red = no usable answer.\n\
+Dot: green = usable answer, orange = the answer looks doubtful (also: the Check button found the domain itself missing), red = no usable answer.\n\
 Number: answer time in ms for a name that is not cached; \"+3 s\" = the server needed that long to answer. \
 Hover a line for the server's address and details. \"–\" = the check was not ticked when this row ran.";
 
