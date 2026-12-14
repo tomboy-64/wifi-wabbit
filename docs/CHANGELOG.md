@@ -111,6 +111,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - Before, every call, including those of the polling thread, used the activity reference. The activity is destroyed and recreated by a change of language, font size or display size (the manifest handles only orientation, keyboard, screen size, layout and UI mode), while the process and its threads go on; a call in that moment would have used a reference that android-activity was about to delete.
 - **Not run on a phone:** type-checked against the `jni` crate on a Linux host.
 
+### Fewer `unsafe` blocks in the JNI helpers
+
+- `conn_api.rs` has no `unsafe` any more (and leaves the list in `scripts/sanity.sh`): the array from `getAllNetworks()` is converted with `JObjectArray::from`, which takes over the reference instead of making a second wrapper for it.
+- `jni_util::string` makes its own local reference to the string (`new_local_ref`) instead of re-wrapping the caller's, and deletes it again right after the read.
+- `copy_to_stream` (the zip into the Downloads folder) checks the length that the reader returned against the buffer before the bytes go to Java; a reader that claims more than it was given is an error, not a read beyond the buffer.
+- **Not run on a phone:** type-checked and checked with clippy against the `jni` crate on a Linux host.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

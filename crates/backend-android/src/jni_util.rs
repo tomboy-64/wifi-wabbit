@@ -228,8 +228,15 @@ pub fn copy_to_stream(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(JErr::Java(format!("reading the zip: {e}"))),
         };
-        // SAFETY: `u8` and `i8` have the same size and layout; `n` bytes of `buf` are initialised.
-        let signed = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), n) };
+        // `read` promises `n <= buf.len()`; safe code does not rely on that in `unsafe`
+        let Some(chunk) = buf.get(..n) else {
+            return Err(JErr::Java(
+                "reading the zip: the reader returned more than it was given".into(),
+            ));
+        };
+        // SAFETY: `u8` and `i8` have the same size and layout; the `n` bytes of `chunk` are initialised.
+        let signed =
+            unsafe { std::slice::from_raw_parts(chunk.as_ptr().cast::<i8>(), chunk.len()) };
         let r = env.set_byte_array_region(&arr, 0, signed);
         fix(env, r)?;
         call(
@@ -275,9 +282,10 @@ pub fn string(env: &mut JNIEnv, obj: &JObject) -> JResult<Option<String>> {
     if obj.is_null() {
         return Ok(None);
     }
-    // SAFETY: the caller's object is a `java.lang.String`; the copy of the reference is not freed.
-    let s = JString::from(unsafe { JObject::from_raw(obj.as_raw()) });
+    // the caller's object is a `java.lang.String` (every caller names that type in its signature)
+    let s = JString::from(env.new_local_ref(obj)?);
     let r = env.get_string(&s).map(String::from);
+    let _ = env.delete_local_ref(s); // one reference per call must not pile up in a long frame
     Ok(Some(fix(env, r)?))
 }
 

@@ -156,7 +156,6 @@ grep -q '^icon = "@mipmap/ic_launcher"' apps/android/Cargo.toml \
 unsafe_allowed=(
   apps/android/src/lib.rs
   crates/backend-android/src/addrinfo.rs
-  crates/backend-android/src/conn_api.rs
   crates/backend-android/src/jni_util.rs
   crates/backend-android/src/probe.rs
   crates/backend-linux/src/netlink.rs

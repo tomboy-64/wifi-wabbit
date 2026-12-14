@@ -1,7 +1,5 @@
 //! Calls into `ConnectivityManager`: the Wi-Fi `Network` and its `LinkProperties`.
 
-#![allow(unsafe_code)] // JNI: re-wrapping a local reference
-
 use jni::JNIEnv;
 use jni::objects::{JObject, JObjectArray, JValue};
 
@@ -38,8 +36,8 @@ pub fn wifi_network(
     if arr.is_null() {
         return Ok(None);
     }
-    // SAFETY: the method's return type is `Network[]`.
-    let arr = JObjectArray::from(unsafe { JObject::from_raw(arr.as_raw()) });
+    // the method's return type is `Network[]`
+    let arr = JObjectArray::from(arr);
     each_in_array(env, &arr, |env, net| {
         let net_arg = [JValue::Object(net)];
         let caps = call_obj(
