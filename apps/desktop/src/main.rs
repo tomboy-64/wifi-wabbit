@@ -225,8 +225,10 @@ fn main() -> eframe::Result {
         .with_title(format!("wifi-wabbit {}", wifi_wabbit_core::VERSION_ID))
         .with_inner_size(size)
         .with_min_inner_size([300.0, 300.0]);
-    if let Some(icon) = window_icon() {
-        viewport = viewport.with_icon(icon);
+    // the same icon for the About window
+    let icon = window_icon().map(Arc::new);
+    if let Some(icon) = &icon {
+        viewport = viewport.with_icon(icon.clone());
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -238,9 +240,12 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let logs = log_dir();
             wifi_wabbit_core::sink::set_private(logs.per_user);
-            Ok(Box::new(
-                WabbitApp::new(cc, sources, logs.path).with_save_dialog(Arc::new(NativeSaveDialog)),
-            ))
+            let app =
+                WabbitApp::new(cc, sources, logs.path).with_save_dialog(Arc::new(NativeSaveDialog));
+            Ok(Box::new(match icon {
+                Some(icon) => app.with_window_icon(icon),
+                None => app,
+            }))
         }),
     );
     #[cfg(windows)]

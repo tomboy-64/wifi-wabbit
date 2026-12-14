@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod about;
 mod app;
 mod graphs;
 mod panels;

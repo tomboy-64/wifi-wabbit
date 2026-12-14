@@ -14,6 +14,9 @@
 //!   panel on the left (at least a third of the window; the page keeps the rest
 //!   and reflows into fewer columns); in a narrower window it is a pane of its
 //!   own that replaces the page. The button, Esc and Android's Back close it.
+//! * The **About** button is the top right corner of the title row. On the desktop it opens a
+//!   window of its own; on Android a screen that replaces the page (see `about.rs`). Esc / Back
+//!   close it.
 //! * Short windows (landscape phone): the header scrolls with the page, so the
 //!   content gets all the height.
 //! * Text size is never fixed: the `A−`/`A+` buttons (and Ctrl +/− on desktop)
@@ -30,6 +33,7 @@ use wifi_wabbit_core::models::TimestampMs;
 use wifi_wabbit_core::monitor::{LogLevel, LogLine, Monitor, Settings, UiState};
 use wifi_wabbit_core::traits::{Sources, Waker};
 
+use crate::about::{self, About};
 use crate::panels::{self, SharedSettings};
 use crate::recording_save::{SaveAs, SaveDialog, ZipExport};
 use crate::theme::{self, ACTIVE, BAD, PASSIVE, WARN};
@@ -167,9 +171,10 @@ fn log_badge(st: &UiState, seen: TimestampMs) -> (String, Option<Color32>) {
     }
 }
 
-/// Whether the keys pressed in this frame close the open log. Back always does. Esc belongs to
-/// a text field that has the focus, or to an open pop-up (the adapter list), first.
-fn closes_log(esc: bool, back: bool, typing: bool, popup: bool) -> bool {
+/// Whether the keys pressed in this frame close the open log (or the About screen). Back always
+/// does. Esc belongs to a text field that has the focus, or to an open pop-up (the adapter list),
+/// first.
+fn closes_pane(esc: bool, back: bool, typing: bool, popup: bool) -> bool {
     back || (esc && !typing && !popup)
 }
 
@@ -187,6 +192,8 @@ pub struct WabbitApp {
     log_seen: TimestampMs,
     /// "Save as" for the recording, where the platform has a file dialog.
     save: Option<SaveAs>,
+    /// The About page: a window on the desktop, a screen on Android.
+    about: About,
 }
 
 impl WabbitApp {
@@ -214,7 +221,14 @@ impl WabbitApp {
             csv_list_open: true,
             log_seen: 0,
             save: None,
+            about: About::new(cfg!(target_os = "android")),
         }
+    }
+
+    /// The icon of the About window (the desktop app passes the one of its main window).
+    pub fn with_window_icon(mut self, icon: Arc<egui::IconData>) -> Self {
+        self.about = self.about.with_icon(icon);
+        self
     }
 
     /// Adds the button "Save as …" next to Record: the platform's file dialog asks where the zip
@@ -247,85 +261,112 @@ impl WabbitApp {
     fn header(&mut self, ui: &mut egui::Ui, st: &UiState) {
         let cfg = self.with_settings(|s| s.clone());
         let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            self.log_button(ui, st, false);
-            ui.label(
-                RichText::new("wifi-wabbit")
-                    .strong()
-                    .size(theme::HEADING)
-                    .color(PASSIVE),
-            );
-            // The name of the build, as in the title bar of the window, the log and the CSV. On a
-            // phone it is the plain version: this label is the one place that shows it there – the
-            // app has no title bar – and the pre-release label and the commit would not fit its
-            // narrow screen. The full name is the first line of the log on every platform.
-            let version = if cfg!(target_os = "android") {
-                env!("CARGO_PKG_VERSION")
-            } else {
-                wifi_wabbit_core::VERSION_ID
-            };
-            ui.label(theme::muted(format!("v{version}")).small());
+        // The About button is the top right corner: it is laid out first, from the right edge, and
+        // the rest of the row wraps in what is left of it. That part is a wrapping row as
+        // `horizontal_wrapped` makes it (one row high to start with, so its items are centred in
+        // the row and not in the height of the whole panel).
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            self.about_button(ui);
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(
+                row,
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    self.log_button(ui, st, false);
+                    ui.label(
+                        RichText::new("wifi-wabbit")
+                            .strong()
+                            .size(theme::HEADING)
+                            .color(PASSIVE),
+                    );
+                    // The name of the build, as in the title bar of the window, the log and the CSV. On a
+                    // phone it is the plain version: this label is the one place that shows it there – the
+                    // app has no title bar – and the pre-release label and the commit would not fit its
+                    // narrow screen. The full name is the first line of the log on every platform.
+                    let version = if cfg!(target_os = "android") {
+                        env!("CARGO_PKG_VERSION")
+                    } else {
+                        wifi_wabbit_core::VERSION_ID
+                    };
+                    ui.label(theme::muted(format!("v{version}")).small());
 
-            // 2 · Adapter selection and isolation
-            let current = st
-                .adapters
-                .iter()
-                .find(|a| Some(&a.id) == cfg.adapter_id.as_ref())
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| "Select adapter".into());
-            let combo_w = (ui.available_width() - 16.0).clamp(150.0, 300.0);
-            egui::ComboBox::from_id_salt("adapter")
-                .selected_text(current)
-                .width(combo_w)
-                .show_ui(ui, |ui| {
-                    for a in &st.adapters {
-                        let mut sel = cfg.adapter_id.clone();
-                        if ui
-                            .selectable_value(
-                                &mut sel,
-                                Some(a.id.clone()),
-                                format!("{}  ({})", a.name, a.id),
-                            )
-                            .clicked()
-                        {
-                            self.with_settings(|s| s.adapter_id = sel.clone());
-                        }
+                    // 2 · Adapter selection and isolation
+                    let current = st
+                        .adapters
+                        .iter()
+                        .find(|a| Some(&a.id) == cfg.adapter_id.as_ref())
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "Select adapter".into());
+                    let combo_w = (ui.available_width() - 16.0).clamp(150.0, 300.0);
+                    egui::ComboBox::from_id_salt("adapter")
+                        .selected_text(current)
+                        .width(combo_w)
+                        .show_ui(ui, |ui| {
+                            for a in &st.adapters {
+                                let mut sel = cfg.adapter_id.clone();
+                                if ui
+                                    .selectable_value(
+                                        &mut sel,
+                                        Some(a.id.clone()),
+                                        format!("{}  ({})", a.name, a.id),
+                                    )
+                                    .clicked()
+                                {
+                                    self.with_settings(|s| s.adapter_id = sel.clone());
+                                }
+                            }
+                        });
+
+                    let rec_label = if cfg.recording {
+                        RichText::new("Stop").color(BAD)
+                    } else {
+                        RichText::new("Record")
+                    };
+                    if ui.button(rec_label).clicked() {
+                        self.with_settings(|s| s.recording = !s.recording);
                     }
-                });
+                    if let Some(save) = self.save.as_mut() {
+                        save.controls(ui, st, cfg.recording);
+                    }
 
-            let rec_label = if cfg.recording {
-                RichText::new("Stop").color(BAD)
-            } else {
-                RichText::new("Record")
-            };
-            if ui.button(rec_label).clicked() {
-                self.with_settings(|s| s.recording = !s.recording);
-            }
-            if let Some(save) = self.save.as_mut() {
-                save.controls(ui, st, cfg.recording);
-            }
+                    // Text size: the escape hatch for any screen. Desktop also has Ctrl +/− /0.
+                    if ui.button("A-").on_hover_text("Smaller text").clicked() {
+                        egui::gui_zoom::zoom_out(&ctx);
+                    }
+                    let zoom = format!("{:.0} %", ctx.zoom_factor() * 100.0);
+                    if ui
+                        .button(zoom)
+                        .on_hover_text("Text size – click to reset to 100 %")
+                        .clicked()
+                    {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                    if ui.button("A+").on_hover_text("Larger text").clicked() {
+                        egui::gui_zoom::zoom_in(&ctx);
+                    }
 
-            // Text size: the escape hatch for any screen. Desktop also has Ctrl +/− /0.
-            if ui.button("A-").on_hover_text("Smaller text").clicked() {
-                egui::gui_zoom::zoom_out(&ctx);
-            }
-            let zoom = format!("{:.0} %", ctx.zoom_factor() * 100.0);
-            if ui
-                .button(zoom)
-                .on_hover_text("Text size – click to reset to 100 %")
-                .clicked()
-            {
-                ctx.set_zoom_factor(1.0);
-            }
-            if ui.button("A+").on_hover_text("Larger text").clicked() {
-                egui::gui_zoom::zoom_in(&ctx);
-            }
-
-            if st.simulated {
-                let text = st.source_label.to_uppercase();
-                theme::badge(ui, &text, ACTIVE);
-            }
+                    if st.simulated {
+                        let text = st.source_label.to_uppercase();
+                        theme::badge(ui, &text, ACTIVE);
+                    }
+                },
+            );
         });
+    }
+
+    /// The About button: the top right corner of the title row.
+    fn about_button(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new("About").selected(self.about.view() == about::View::Screen);
+        if ui
+            .add(button)
+            .on_hover_text("About wifi-wabbit: version, license, credits")
+            .clicked()
+        {
+            self.about.click(ui.ctx());
+            if self.about.view() == about::View::Screen {
+                self.log_open = false;
+            }
+        }
     }
 
     /// The Log button: first item of the title row, and last of the jump bar. Shows what is new
@@ -353,12 +394,13 @@ impl WabbitApp {
         tip.push_str("\nEsc (Back on Android) closes it.");
         if ui.add(button).on_hover_text(tip).clicked() {
             self.log_open = !self.log_open;
+            self.about.leave_screen();
         }
     }
 
     /// Jump bar for the single-column layout. Natural-width buttons that wrap
     /// if the screen is extremely narrow (nothing gets cut off). A section button also closes a
-    /// log that has replaced the page.
+    /// log or an About screen that has replaced the page.
     fn jump_bar(&mut self, ui: &mut egui::Ui, st: &UiState, view: LogView) {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -375,6 +417,7 @@ impl WabbitApp {
                     if view == LogView::Full {
                         self.log_open = false;
                     }
+                    self.about.leave_screen();
                 }
             }
             self.log_button(ui, st, true);
@@ -404,21 +447,28 @@ impl WabbitApp {
         panels::log(ui, st, f32::INFINITY);
     }
 
-    /// Esc and Back close the open log (see [`closes_log`]). Nothing is consumed unless it does.
-    fn close_log_on_key(&mut self, ctx: &egui::Context) {
-        if !self.log_open {
+    /// Esc and Back close the open log, or the About screen (see [`closes_pane`]): one of them
+    /// at a time is open. Nothing is consumed unless they do. The About window is another
+    /// viewport and takes its Esc itself.
+    fn close_pane_on_key(&mut self, ctx: &egui::Context) {
+        let about_screen = self.about.view() == about::View::Screen;
+        if !self.log_open && !about_screen {
             return;
         }
         let (esc, back) =
             ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::BrowserBack)));
         let typing = ctx.egui_wants_keyboard_input();
         let popup = egui::Popup::is_any_open(ctx);
-        if closes_log(esc, back, typing, popup) {
+        if closes_pane(esc, back, typing, popup) {
             ctx.input_mut(|i| {
                 i.consume_key(Modifiers::NONE, Key::Escape);
                 i.consume_key(Modifiers::NONE, Key::BrowserBack);
             });
-            self.log_open = false;
+            if about_screen {
+                self.about.back();
+            } else {
+                self.log_open = false;
+            }
         }
     }
 
@@ -489,7 +539,7 @@ impl eframe::App for WabbitApp {
         let screen = ctx.content_rect();
         let compact = screen.height() < COMPACT_HEIGHT;
 
-        self.close_log_on_key(&ctx);
+        self.close_pane_on_key(&ctx);
         let view = log_view(self.log_open, screen.width());
         if view != LogView::Hidden
             && let Some(newest) = st.log.back()
@@ -522,7 +572,14 @@ impl eframe::App for WabbitApp {
         if cols == 1 {
             egui::Panel::bottom("jumpbar").show(ui, |ui| self.jump_bar(ui, &st, view));
         }
+        let info = about::Info {
+            source: &st.source_label,
+        };
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.about.view() == about::View::Screen {
+                self.about.page(ui, &info);
+                return;
+            }
             if view == LogView::Full {
                 self.log_pane(ui, &st);
                 return;
@@ -537,6 +594,8 @@ impl eframe::App for WabbitApp {
                     self.page(ui, &st, cols);
                 });
         });
+
+        self.about.show_window(&ctx, &info);
 
         let recording = self.with_settings(|s| s.recording);
         if let Some(save) = self.save.as_mut() {
@@ -639,12 +698,12 @@ mod tests {
 
     #[test]
     fn back_always_closes_the_log_and_esc_only_when_nothing_else_wants_it() {
-        assert!(closes_log(false, true, false, false));
-        assert!(closes_log(false, true, true, true));
-        assert!(closes_log(true, false, false, false));
-        assert!(!closes_log(true, false, true, false)); // typing in a text field
-        assert!(!closes_log(true, false, false, true)); // the adapter list is open
-        assert!(!closes_log(false, false, false, false));
+        assert!(closes_pane(false, true, false, false));
+        assert!(closes_pane(false, true, true, true));
+        assert!(closes_pane(true, false, false, false));
+        assert!(!closes_pane(true, false, true, false)); // typing in a text field
+        assert!(!closes_pane(true, false, false, true)); // the adapter list is open
+        assert!(!closes_pane(false, false, false, false));
     }
 
     #[test]

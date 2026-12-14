@@ -265,6 +265,15 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - *Tests – Android* failed in the Clippy step for `aarch64-linux-android`: the build script of `ring` (the crypto library of the HTTPS check) compiles C and assembler for the target, and the job had no C compiler for it (`failed to find tool "aarch64-linux-android-clang"`). The job now sets up the NDK like *Build – Android* (`scripts/build-apk.sh setup`) and exports `CC_aarch64_linux_android`, `CFLAGS_aarch64_linux_android` (`--target=aarch64-linux-android<min_sdk_version>`, read from `apps/android/Cargo.toml`) and `AR_aarch64_linux_android` – the variables `cargo-apk2` sets for the APK build itself, so *Build – Android* needed no change. It stops with a clear message if the compiler is not where it should be.
 - ARCHITECTURE (the type-check commands, the CI description) and the notes on `cargo check` / `clippy` for Android on a development machine say that a C compiler for the target is needed, and which variables point it at the NDK.
 
+### About page
+
+- New button **About** at the top right of the title row. On the desktop it opens a window of its own (a second window; the main window stays usable), on Android a screen that replaces the page. **Close**, Esc and Android's Back leave it; on Android so do the Log button and the section buttons.
+- The page shows the build in full (version, pre-release label, commit – the Android header shows only the plain version), the platform, what the measurements come from, the credit to NetHawk, and the license with its copyright line. A second page lists the licenses of the Rust crates: `LICENSE` and `docs/THIRD-PARTY-LICENSES.md` are compiled in, so the APK, which has no file beside it, carries the notices too.
+- No link is opened (this build has no `links` feature of eframe): the NetHawk address is text with a **Copy** button.
+- New: `ui::about`; `WabbitApp::with_window_icon` (the desktop app passes the icon of its main window). `closes_log` is now `closes_pane` (it serves the About screen as well).
+- Tests: 10 new (what is shown where, the button, Back leaving the list before the page, a screen going when the log comes but a window staying, the copyright line, the platform names, the page's content, the list drawing down to the bottom of the window and only the rows in view – mutation-checked: with the spacing set inside the rows the list stops short of the bottom of the window, and a screen-only `leave_screen` that closes a window as well fails its test).
+- Looked at on a virtual display: the desktop window (page, list, Esc, Close) and the screen variant with the switch forced on at phone sizes. **Not run on a phone.**
+
 ## 0.8.15
 
 ### Security row
