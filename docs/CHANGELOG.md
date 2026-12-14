@@ -176,6 +176,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The `Host` header of an IPv6 address has its brackets (`Host: [::1]:8080`); it was sent without them.
 - Tests: query and fragment right behind the host or behind a path, an empty host with a query, every kind of control character, the `Host` header for names, IPv4 and IPv6 with and without a port (the request is built by a function of its own, so no IPv6 loopback is needed).
 
+### CI: the job token is not left in the checkout
+
+- Every checkout step has `persist-credentials: false` (the `sign-android` job had it already). `actions/checkout` otherwise writes the job token into `.git/config`, where every later step of the job – build scripts, `cargo`, `npm`-style helpers – could read it. No job fetches or pushes after the checkout; the git commands in the scripts only read the local repository and `gh release` takes its token from `GH_TOKEN`.
+
 ### Output of the helper programs on Linux
 
 - `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.

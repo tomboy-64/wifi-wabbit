@@ -57,6 +57,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0          # the release tags are compared with the version (no downgrade, right order)
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -102,6 +103,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -128,6 +131,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -147,6 +152,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -169,6 +176,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-linux
@@ -210,6 +219,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: build-windows
@@ -257,6 +268,8 @@ jobs:
       WABBIT_RELEASE: ${{ needs.sanity.outputs.release }}
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-linux-android
@@ -349,6 +362,8 @@ jobs:
       RELEASE: ${{ needs.sanity.outputs.release }}   # what it shows and how the files are named
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: release-windows
@@ -394,6 +409,8 @@ jobs:
       DEB_MAINTAINER: ${{ vars.PACKAGE_MAINTAINER }}
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: release-linux
@@ -448,6 +465,8 @@ jobs:
       PACKAGER: ${{ vars.PACKAGE_MAINTAINER }}
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: release-linux
