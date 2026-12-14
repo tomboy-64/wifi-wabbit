@@ -135,6 +135,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - Windows always terminates this string, so no failure is known; the change makes the reads uniform.
 - Test: stops at the NUL, null, an invalid byte, and a 100 000-byte string without terminator is cut at the limit.
 
+### TCP statistics on Windows: the side effect is documented
+
+- The README (Windows row of the install table) and ARCHITECTURE.md (the TCP statistics requirement) say that the statistics are switched on for the connections of every program on the adapter, at most 256 per sample, and that the program does not switch them off again: the setting stays with each connection until it closes, also after wifi-wabbit has ended.
+- The dialog that asks before the helper starts says the same in plain words (every program's connections; the setting stays until the connection closes, also after the helper has ended; it only makes Windows count) instead of "nothing stays installed or changed".
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

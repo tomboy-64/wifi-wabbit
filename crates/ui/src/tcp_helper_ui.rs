@@ -21,15 +21,17 @@ pub const DIALOG_TEXT: [&str; 5] = [
     "Windows shows the round-trip time and retransmissions of TCP connections only to programs \
      with administrator rights. wifi-wabbit itself stays a normal program. It would start a small \
      helper (a second copy of itself) that has those rights and does only this one job.",
-    "What the helper does: it switches on Windows' TCP statistics for the connections of this \
-     Wi-Fi adapter and reads them once a second. It hands the numbers to wifi-wabbit on this \
-     computer only; it does not send anything over the network and does not read what is in your \
-     traffic.",
+    "What the helper does: it switches on Windows' TCP statistics for the established \
+     connections on this Wi-Fi adapter – those of every program, not only of wifi-wabbit – and \
+     reads them once a second. It hands the numbers to wifi-wabbit on this computer only; it \
+     does not send anything over the network and does not read what is in your traffic.",
     "What happens next: Windows opens its own prompt (\"Do you want to allow this app to make \
      changes to your device?\"). Answer Yes there to switch TCP statistics on, No to leave them \
      off. Windows words its prompt itself and may call the program \"unknown publisher\".",
-    "The helper ends when you click Stop or close wifi-wabbit. The next start asks again; \
-     nothing stays installed or changed.",
+    "The helper ends when you click Stop or close wifi-wabbit; the next start asks again. \
+     Nothing is installed. Windows keeps the statistics switched on for each connection that was \
+     measured until that connection closes, also after the helper has ended. They only make \
+     Windows count; they change no connection.",
     "Do you want to start the helper and answer Windows' prompt?",
 ];
 
@@ -280,6 +282,8 @@ mod tests {
             "Answer Yes there",
             "does not send anything over the network",
             "ends when you click Stop or close wifi-wabbit",
+            "those of every program",
+            "until that connection closes, also after the helper has ended",
         ] {
             assert!(all.contains(want), "{want}");
         }
