@@ -483,7 +483,7 @@ impl Monitor {
             last_scan: None,
             last_details: None,
             last_counts: None,
-            last_faults: None,
+            faults: FaultWindow::default(),
             known_map: HashMap::new(),
             own_ssid: None,
             was_connected: false,
@@ -640,7 +640,7 @@ impl Faults {
 }
 
 /// The rates between two readings, stamped `ts`; `None` without time between them or without any
-/// of the counters. A counter that went back (Linux: the station counters start again at every
+/// of the counters ([`FaultWindow`] chooses the two). A counter that went back (Linux: the station counters start again at every
 /// association; the interface was re-created) gives no value for that tick – it is not "0".
 fn fault_rates_between(before: &Faults, now: &Faults, ts: TimestampMs) -> Option<FaultRate> {
     let dt = now.at.checked_duration_since(before.at)?.as_secs_f64();
@@ -658,6 +658,64 @@ fn fault_rates_between(before: &Faults, now: &Faults, ts: TimestampMs) -> Option
         errors: per_s(now.errors, before.errors),
         drops: per_s(now.drops, before.drops),
     })
+}
+
+/// How much of the past one point of the Errors graph covers: "per second" is a whole second.
+/// Read over one 500 ms tick, a single event would stand for 2 per second, and a driver that
+/// updates its counters only every second would draw 0, 2n, 0, 2n.
+const FAULT_WINDOW: Duration = Duration::from_secs(1);
+/// More readings than a window can need (ticks are 500 ms).
+const FAULT_KEEP: usize = 16;
+
+/// The recent readings of the counters, for the rates over [`FAULT_WINDOW`].
+#[derive(Default)]
+struct FaultWindow {
+    readings: VecDeque<Faults>,
+}
+
+impl FaultWindow {
+    /// Forgets everything (another interface; the counters mean something else now).
+    fn clear(&mut self) {
+        self.readings.clear();
+    }
+
+    /// Adds the newest reading and returns the rates between it and the newest reading that is at
+    /// least one window older – in the first second of a run, the oldest there is. A counter that
+    /// went back anywhere inside that time gives no value, even if it has climbed above the old
+    /// reading again since.
+    fn push(&mut self, now: Faults, ts: TimestampMs) -> Option<FaultRate> {
+        self.readings.push_back(now);
+        // the front is the newest reading that is one window old (or the oldest there is)
+        while self.readings.len() > FAULT_KEEP
+            || (self.readings.len() > 1
+                && now
+                    .at
+                    .checked_duration_since(self.readings[1].at)
+                    .is_some_and(|age| age >= FAULT_WINDOW))
+        {
+            self.readings.pop_front();
+        }
+        let mut rates = fault_rates_between(self.readings.front()?, &now, ts)?;
+        let went_back = |get: fn(&Faults) -> Option<u64>| {
+            self.readings
+                .iter()
+                .zip(self.readings.iter().skip(1))
+                .any(|(a, b)| matches!((get(a), get(b)), (Some(x), Some(y)) if y < x))
+        };
+        if went_back(|f| f.retries) {
+            rates.retries = None;
+        }
+        if went_back(|f| f.beacon_loss) {
+            rates.beacon_loss = None;
+        }
+        if went_back(|f| f.errors) {
+            rates.errors = None;
+        }
+        if went_back(|f| f.drops) {
+            rates.drops = None;
+        }
+        Some(rates)
+    }
 }
 
 fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
@@ -1132,7 +1190,7 @@ struct Worker {
     last_scan: Option<Instant>,
     last_details: Option<Instant>,
     last_counts: Option<Counts>,
-    last_faults: Option<Faults>,
+    faults: FaultWindow,
     /// Memory of all APs, see [`merge_known_aps`].
     known_map: HashMap<[u8; 6], KnownAp>,
     /// The network we were connected to last (a short disconnect keeps it): its APs are kept longer.
@@ -1338,7 +1396,7 @@ impl Worker {
             self.last_scan = None;
             self.last_details = None;
             self.last_counts = None;
-            self.last_faults = None;
+            self.faults.clear();
             self.known_map.clear();
             self.own_ssid = None;
             self.was_connected = false;
@@ -1407,12 +1465,7 @@ impl Worker {
         };
         let throughput = rate.map(|r| (r.rx_bps, r.tx_bps));
         self.last_counts = counts;
-        let faults = Faults::of(&stats, Instant::now());
-        let fault_rate = match &self.last_faults {
-            Some(before) => fault_rates_between(before, &faults, now),
-            None => None,
-        };
-        self.last_faults = Some(faults);
+        let fault_rate = self.faults.push(Faults::of(&stats, Instant::now()), now);
 
         // The helper for TCP statistics: the UI's request, then what it is doing now.
         if let Some(on) = cfg.tcp_helper_request {
@@ -3088,6 +3141,110 @@ mod tests {
         assert_eq!(r.beacon_loss, Some(10.0)); // 15 − 10 = 5
         assert_eq!(r.errors, Some(6.0)); // 3 + 6 − (1 + 2) = 3 in 0.5 s
         assert_eq!(r.drops, Some(2.0)); // 1 in 0.5 s
+    }
+
+    /// The window of the Errors graph, fed with one reading per 500 ms tick.
+    fn fed(ticks: &[(u64, Option<u64>, u64)]) -> Vec<Option<FaultRate>> {
+        // (ms since start, retries, drops of receive; transmit stays 0)
+        let t0 = Instant::now();
+        let mut w = FaultWindow::default();
+        ticks
+            .iter()
+            .map(|&(ms, retries, drops)| {
+                let f = faults(t0 + Duration::from_millis(ms), retries, (0, 0), (drops, 0));
+                w.push(f, i64::try_from(ms).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_event_is_one_per_second_on_two_neighbouring_ticks_not_two_per_second_on_one() {
+        // a single dropped packet between 0.5 s and 1.0 s
+        let r = fed(&[
+            (0, Some(0), 0),
+            (500, Some(0), 0),
+            (1000, Some(0), 1),
+            (1500, Some(0), 1),
+            (2000, Some(0), 1),
+        ]);
+        let drops: Vec<Option<f64>> = r.iter().map(|r| r.as_ref().and_then(|r| r.drops)).collect();
+        // the first tick has nothing to compare with; the first half second is a shorter window
+        assert_eq!(
+            drops,
+            vec![None, Some(0.0), Some(1.0), Some(1.0), Some(0.0)]
+        );
+        // a driver that updates its counters only every second: 2 events per 2 ticks are a steady
+        // 2 per second, not 0, 4, 0, 4
+        let r = fed(&[
+            (0, Some(0), 0),
+            (500, Some(0), 0),
+            (1000, Some(0), 2),
+            (1500, Some(0), 2),
+            (2000, Some(0), 4),
+            (2500, Some(0), 4),
+            (3000, Some(0), 6),
+        ]);
+        let drops: Vec<f64> = r[2..]
+            .iter()
+            .map(|r| r.as_ref().unwrap().drops.unwrap())
+            .collect();
+        assert_eq!(drops, vec![2.0, 2.0, 2.0, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn the_first_second_and_slow_ticks_use_the_readings_there_are() {
+        // 0.5 s of history: the rate over those 0.5 s
+        let r = fed(&[(0, Some(0), 0), (500, Some(10), 0)]);
+        assert_eq!(r[1].as_ref().unwrap().retries, Some(20.0));
+        // ticks two seconds apart: each rate is over the two seconds between them
+        let r = fed(&[(0, Some(0), 0), (2000, Some(10), 0), (4000, Some(50), 0)]);
+        assert_eq!(r[1].as_ref().unwrap().retries, Some(5.0));
+        assert_eq!(r[2].as_ref().unwrap().retries, Some(20.0));
+    }
+
+    #[test]
+    fn a_counter_that_restarted_inside_the_window_gives_no_value_even_after_it_climbed_back() {
+        // Linux: the retries start again at the association; here they pass the old value within
+        // the second – a plain difference would say 1000 in a second
+        let r = fed(&[
+            (0, Some(5_000), 0),
+            (500, Some(12), 0),
+            (1000, Some(6_000), 0),
+            (1500, Some(6_100), 0),
+            (2000, Some(6_200), 0),
+        ]);
+        assert_eq!(
+            r[2].as_ref().unwrap().retries,
+            None,
+            "the restart is in the window"
+        );
+        // 0.5 s to 1.5 s starts after the restart: its increase is real
+        assert_eq!(r[3].as_ref().unwrap().retries, Some(6_088.0));
+        // 1.0 s to 2.0 s is clean again
+        assert_eq!(r[4].as_ref().unwrap().retries, Some(200.0));
+    }
+
+    #[test]
+    fn a_new_interface_starts_the_window_again() {
+        let t0 = Instant::now();
+        let mut w = FaultWindow::default();
+        assert!(w.push(faults(t0, Some(0), (0, 0), (0, 0)), 0).is_none());
+        assert!(
+            w.push(
+                faults(t0 + Duration::from_millis(500), Some(5), (0, 0), (0, 0)),
+                1
+            )
+            .is_some()
+        );
+        w.clear();
+        assert!(
+            w.push(
+                faults(t0 + Duration::from_millis(1000), Some(9), (0, 0), (0, 0)),
+                2
+            )
+            .is_none(),
+            "one reading alone has no rate"
+        );
     }
 
     #[test]

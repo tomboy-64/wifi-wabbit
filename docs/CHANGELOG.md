@@ -213,6 +213,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - CHANGELOG.md has one heading `## <version>` per version with bullets instead of one table row of running text; `sanity.sh` and the pre-push check look for that heading.
 - All documents but `README.md` are in `docs/`: `ARCHITECTURE.md`, `CHANGELOG.md`, `CSV.md`. `sanity.sh`, the pre-push check, the Linux archive, the `.deb` and the Arch package use these paths.
 
+### Errors graph: rates over one second
+
+- Every point of the Errors graph is taken over a window of at least one second instead of one 500 ms poll: one dropped packet is 1 per second on two points, not 2 per second on one, and a driver that updates its counters once a second no longer draws 0, 2n, 0, 2n. A counter that restarted inside the window leaves a gap, as before. The CSV is unchanged (raw counters).
+
 ## 0.8.15
 
 ### Security row
