@@ -41,15 +41,25 @@ pub struct Url {
     pub path: String,
 }
 
+/// Splits `http://host[:port][/path][?query][#fragment]`. The authority ends at the first of `/`,
+/// `?` and `#`; `path` is what the request line carries – the path and the query, `/` when both
+/// are missing (`http://host?x=1` asks for `/?x=1`); a fragment is never sent. A control
+/// character or a space in the host or the path is refused, so nothing of the URL can end a line
+/// of the request.
 pub fn parse_url(u: &str) -> Option<Url> {
     let (https, rest) = if let Some(r) = u.strip_prefix("http://") {
         (false, r)
     } else {
         (true, u.strip_prefix("https://")?)
     };
-    let (auth, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    let rest = rest
+        .split_once('#')
+        .map_or(rest, |(before, _fragment)| before);
+    let (auth, tail) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let path = if tail.starts_with('/') {
+        tail.to_string()
+    } else {
+        format!("/{tail}") // nothing, or a query right behind the host
     };
     let default = if https { 443 } else { 80 };
     let (host, port) = if let Some(v6) = auth.strip_prefix('[') {
@@ -66,7 +76,7 @@ pub fn parse_url(u: &str) -> Option<Url> {
     };
     if host.is_empty()
         || host.chars().any(|c| c.is_whitespace() || c.is_control())
-        || path.contains(['\r', '\n', ' '])
+        || path.chars().any(|c| c == ' ' || c.is_control())
     {
         return None; // prevents header injection via the URL
     }
@@ -74,8 +84,27 @@ pub fn parse_url(u: &str) -> Option<Url> {
         https,
         host: host.into(),
         port,
-        path: path.into(),
+        path,
     })
+}
+
+/// The request for `u`. `Host` is the authority as a client writes it: the port unless it is the
+/// default one, an IPv6 address in brackets (`[::1]:8080`, as in the URL).
+fn build_request(u: &Url) -> String {
+    let host = if u.host.contains(':') {
+        format!("[{}]", u.host)
+    } else {
+        u.host.clone()
+    };
+    let host_hdr = if u.port == 80 {
+        host
+    } else {
+        format!("{host}:{}", u.port)
+    };
+    format!(
+        "GET {} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: wifi-wabbit\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        u.path
+    )
 }
 
 fn ms(t: Instant) -> u32 {
@@ -196,15 +225,7 @@ fn run_inner(
     };
     let _ = s.set_read_timeout(Some(TIMEOUT));
     let _ = s.set_write_timeout(Some(TIMEOUT));
-    let host_hdr = if u.port == 80 {
-        u.host.clone()
-    } else {
-        format!("{}:{}", u.host, u.port)
-    };
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: wifi-wabbit\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        u.path
-    );
+    let req = build_request(&u);
     if s.write_all(req.as_bytes()).is_err() {
         return ProbeOutcome::HttpError {
             status: 0,
@@ -302,6 +323,82 @@ mod tests {
         ] {
             assert!(parse_url(bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_authority_ends_at_the_path_the_query_or_the_fragment() {
+        let p = |u: &str| {
+            let u = parse_url(u).unwrap();
+            (u.host, u.port, u.path)
+        };
+        let t = |h: &str, port, path: &str| (h.to_string(), port, path.to_string());
+        // a query or a fragment right behind the host is no part of the host
+        assert_eq!(p("http://example.com?x=1"), t("example.com", 80, "/?x=1"));
+        assert_eq!(
+            p("http://example.com:8080?x=1"),
+            t("example.com", 8080, "/?x=1")
+        );
+        assert_eq!(p("http://example.com#top"), t("example.com", 80, "/"));
+        assert_eq!(p("http://[::1]:81?x"), t("::1", 81, "/?x"));
+        // the path keeps its query; the fragment is never sent, with or without them
+        assert_eq!(p("http://h/a/b?x=1&y=2"), t("h", 80, "/a/b?x=1&y=2"));
+        assert_eq!(p("http://h/a?x=1#frag"), t("h", 80, "/a?x=1"));
+        assert_eq!(p("http://h/#frag?x=1/y"), t("h", 80, "/"));
+        assert_eq!(p("http://h?x=1#frag"), t("h", 80, "/?x=1"));
+        // a fragment is not looked at: its content cannot make a URL invalid
+        assert_eq!(p("http://h/a#b c\td"), t("h", 80, "/a"));
+        // an empty host stays an error, whatever follows
+        for bad in ["http://?x=1", "http://#x", "http:///a", "http://:80/"] {
+            assert!(parse_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn no_control_character_or_space_gets_into_the_request() {
+        for bad in [
+            "http://h/a\tb",
+            "http://h/a\0b",
+            "http://h/a\x7fb",
+            "http://h/a\x1bb",
+            "http://h/a\u{85}b",
+            "http://h?x=1\ty",
+            "http://h?x= 1",
+            "http://h/a\rb",
+            "http://h/a\nb",
+            "http://h\t/",
+            "http://h\0/",
+        ] {
+            assert!(parse_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_host_header_has_the_port_unless_it_is_80_and_brackets_around_an_ipv6_address() {
+        let host_line = |url: &str| {
+            let req = build_request(&parse_url(url).unwrap());
+            assert!(req.starts_with("GET "), "{req:?}");
+            assert!(req.ends_with("\r\n\r\n"), "{req:?}");
+            req.split("\r\n")
+                .find(|l| l.starts_with("Host: "))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(host_line("http://example.com/x"), "Host: example.com");
+        assert_eq!(host_line("http://example.com:80/x"), "Host: example.com");
+        assert_eq!(
+            host_line("http://example.com:8080/x"),
+            "Host: example.com:8080"
+        );
+        assert_eq!(host_line("http://10.0.0.1:8080"), "Host: 10.0.0.1:8080");
+        assert_eq!(host_line("http://[::1]/x"), "Host: [::1]");
+        assert_eq!(host_line("http://[::1]:8080/x"), "Host: [::1]:8080");
+        assert_eq!(host_line("http://[fe80::1]:81/x"), "Host: [fe80::1]:81");
+        // the request line carries the path with the query and without the fragment
+        let req = build_request(&parse_url("http://h?x=1#top").unwrap());
+        assert!(
+            req.starts_with("GET /?x=1 HTTP/1.1\r\nHost: h\r\n"),
+            "{req:?}"
+        );
     }
 
     #[test]

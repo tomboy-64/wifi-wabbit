@@ -169,6 +169,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The zip and the choice of the newest recording follow the rules of the retention: a folder or file counts only with the name the program gives it, and a link never counts, whatever it points to. Before, any `*.csv` was packed – also a link named `x.csv` to a file somewhere else (the zip is meant to be passed on) – and a link named like a newer start time could be taken for the newest recording. A CSV file copied into a recording folder by hand is no longer packed.
 - Tests: foreign `.csv` names are left out, a recording with only such files has nothing to pack, a link to a file and a link to a folder are ignored (Linux).
 
+### HTTP check: URL parsing
+
+- The host ends at the first `/`, `?` or `#`. Before, `http://host?x=1` took `host?x=1` for the host (name lookup failed) and a `#fragment` was sent to the server. Now `http://host?x=1` asks for `/?x=1` and the fragment is dropped.
+- A control character (tab, NUL, DEL …) in the host or the path makes the URL invalid; before, only CR, LF and the space did.
+- The `Host` header of an IPv6 address has its brackets (`Host: [::1]:8080`); it was sent without them.
+- Tests: query and fragment right behind the host or behind a path, an empty host with a query, every kind of control character, the `Host` header for names, IPv4 and IPv6 with and without a port (the request is built by a function of its own, so no IPv6 loopback is needed).
+
 ### Output of the helper programs on Linux
 
 - `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.
