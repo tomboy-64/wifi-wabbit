@@ -15,8 +15,8 @@ pub fn sdk_int(env: &mut JNIEnv) -> JResult<i32> {
     static_int_field(env, "android/os/Build$VERSION", "SDK_INT")
 }
 
-pub fn wifi_manager<'l>(env: &mut JNIEnv<'l>, activity: &JObject) -> JResult<JObject<'l>> {
-    let app = app_context(env, activity)?;
+pub fn wifi_manager<'l>(env: &mut JNIEnv<'l>, ctx: &JObject) -> JResult<JObject<'l>> {
+    let app = app_context(env, ctx)?;
     let wm = system_service(env, &app, "wifi")?;
     if wm.is_null() {
         return Err(JErr::Jni("this device has no WifiManager".into()));

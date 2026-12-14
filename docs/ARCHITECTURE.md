@@ -609,6 +609,8 @@ Corrections compared to the previous version: (1) **Bit 22 is not WNM-Sleep** (t
 
 **Runtime permission (implemented):** `ACCESS_FINE_LOCATION` is requested at start through `Activity.requestPermissions`; `NEARBY_WIFI_DEVICES` stays declared in the manifest but is not requested at runtime. Without the grant, SSID/BSSID/scan list are reported as "permission denied" with the reason (permission or location switch) and the way to fix it.
 
+**Which Java object the JNI calls use:** every call runs with the application `Context` (`ndk-context`; a global reference that lives as long as the process). Only the permission dialog and the share sheet need the `Activity`; it is registered at start and forgotten when the UI loop ends, after which those two calls fail with an error. The activity can be destroyed while the process lives on (a change of language or font size recreates it), and the polling threads keep running then; with the application context they never hold a reference that is about to be deleted.
+
 **Open:** Long-term/walk-around recording in the background requires a foreground service on Android (background limits); type and permissions to be checked.
 
 #### H4 · Portability and size *(new)*

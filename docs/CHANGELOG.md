@@ -105,6 +105,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 - `Swatinem/rust-cache` – the only action from outside GitHub, and used in the Android job that holds the signing secrets – is referenced by its full commit (`d1527c8`, release v2.9.3) instead of the movable tag `v2`. The first-party actions stay on their major versions.
 
+### Android: JNI calls no longer depend on the activity
+
+- All JNI calls run with the application `Context` (`ndk-context`, valid for the life of the process). Only the permission dialog and the share sheet use the `Activity`; it is forgotten when the UI loop ends, and those two calls then fail with an error.
+- Before, every call, including those of the polling thread, used the activity reference. The activity is destroyed and recreated by a change of language, font size or display size (the manifest handles only orientation, keyboard, screen size, layout and UI mode), while the process and its threads go on; a call in that moment would have used a reference that android-activity was about to delete.
+- **Not run on a phone:** type-checked against the `jni` crate on a Linux host.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

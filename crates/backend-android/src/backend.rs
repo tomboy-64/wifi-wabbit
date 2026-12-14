@@ -12,7 +12,7 @@ use wifi_wabbit_core::traits::*;
 
 use crate::conn_api::{WifiNet, wifi_network};
 use crate::events::Decoder;
-use crate::jni_util::{JErr, with_env};
+use crate::jni_util::{JErr, with_activity, with_env};
 use crate::net::{self, ipv4_list};
 use crate::wifi::{WifiState, interpret};
 use crate::{notes, perm, wifi_api};
@@ -85,20 +85,18 @@ impl Android {
             }
             *last = Some(Instant::now());
         }
-        let _ = with_env(|env, act| {
-            if !perm::granted(env, act)? {
-                self.requests.fetch_add(1, Ordering::Relaxed);
-                perm::request(env, act)?;
-            }
-            Ok(())
-        });
+        if let Ok(false) = with_env(perm::granted) {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            // the dialog needs the activity (an error: it is gone, the app is closing)
+            let _ = with_activity(perm::request);
+        }
     }
 
     /// `WifiInfo` as a state (plus the SDK level it was read at).
     fn state(&self) -> Result<WifiState, JErr> {
-        with_env(|env, act| {
+        with_env(|env, ctx| {
             let sdk = wifi_api::sdk_int(env)?;
-            let wifi = wifi_api::wifi_manager(env, act)?;
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
             Ok(interpret(&wifi_api::read_wifi(env, &wifi, sdk)?))
         })
     }
@@ -109,9 +107,9 @@ impl Android {
         {
             return Ok(n.clone());
         }
-        let n = with_env(|env, act| {
+        let n = with_env(|env, ctx| {
             let sdk = wifi_api::sdk_int(env)?;
-            wifi_network(env, act, sdk, true)
+            wifi_network(env, ctx, sdk, true)
         })?;
         self.cache().net = Some((Instant::now(), n.clone()));
         Ok(n)
@@ -131,9 +129,9 @@ impl Android {
                 })
                 .collect());
         }
-        let v = with_env(|env, act| {
+        let v = with_env(|env, ctx| {
             let sdk = wifi_api::sdk_int(env)?;
-            let wifi = wifi_api::wifi_manager(env, act)?;
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
             wifi_api::read_scan(env, &wifi, sdk)
         })?;
         self.cache().scan = Some((Instant::now(), v.clone()));
@@ -142,7 +140,7 @@ impl Android {
 
     fn hidden_reason(&self) -> String {
         let (granted, on) =
-            with_env(|env, act| Ok((perm::granted(env, act)?, perm::location_on(env, act)?)))
+            with_env(|env, ctx| Ok((perm::granted(env, ctx)?, perm::location_on(env, ctx)?)))
                 .unwrap_or((false, true));
         notes::hidden(granted, on)
     }
@@ -199,9 +197,9 @@ impl ConnectionMonitor for Android {
 
     /// The security type `WifiInfo` gives (API 31+), as the key management suite.
     fn association(&self, _iface: &str) -> BResult<AssocFacts> {
-        let raw = with_env(|env, act| {
+        let raw = with_env(|env, ctx| {
             let sdk = wifi_api::sdk_int(env)?;
-            let wifi = wifi_api::wifi_manager(env, act)?;
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
             wifi_api::read_wifi(env, &wifi, sdk)
         })
         .map_err(to_error)?;
@@ -210,16 +208,16 @@ impl ConnectionMonitor for Android {
 
     fn details(&self, _iface: &str) -> BResult<NetworkDetails> {
         let link = self.wifi_net().ok().flatten().map(|n| n.link);
-        let dhcp = with_env(|env, act| {
-            let wifi = wifi_api::wifi_manager(env, act)?;
+        let dhcp = with_env(|env, ctx| {
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
             wifi_api::read_dhcp(env, &wifi)
         })
         .ok()
         .flatten();
         let mut d = net::details(link.as_ref(), dhcp);
-        d.adapter_bands = with_env(|env, act| {
+        d.adapter_bands = with_env(|env, ctx| {
             let sdk = wifi_api::sdk_int(env)?;
-            let wifi = wifi_api::wifi_manager(env, act)?;
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
             Ok(wifi_api::read_bands(env, &wifi, sdk))
         })
         .unwrap_or_default();

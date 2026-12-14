@@ -19,7 +19,7 @@ use jni::objects::{JObject, JValue};
 
 use crate::jni_util::{
     JErr, JResult, call, call_int, call_obj, call_static_obj, call_string, copy_to_stream,
-    new_object, static_int_field, static_obj_field, with_env,
+    new_object, static_int_field, static_obj_field, with_activity, with_env,
 };
 
 /// The first Android version with `MediaStore.Downloads` (Android 10).
@@ -48,10 +48,10 @@ pub fn available() -> bool {
 pub fn save_to_downloads(zip: &Path, name: &str) -> JResult<Saved> {
     let mut file =
         File::open(zip).map_err(|e| JErr::Java(format!("cannot read {}: {e}", zip.display())))?;
-    with_env(|env, activity| {
+    with_env(|env, ctx| {
         let resolver = call_obj(
             env,
-            activity,
+            ctx,
             "getContentResolver",
             "()Landroid/content/ContentResolver;",
             &[],
@@ -122,7 +122,8 @@ pub fn save_to_downloads(zip: &Path, name: &str) -> JResult<Saved> {
 
 /// Opens the share sheet for the file at `uri` (see [`Saved::uri`]).
 pub fn share(uri: &str, title: &str) -> JResult<()> {
-    with_env(|env, activity| {
+    // `startActivity` is called on the Activity (the share sheet belongs to the screen the user sees)
+    with_activity(|env, activity| {
         let text = env.new_string(uri)?;
         let parsed = call_static_obj(
             env,

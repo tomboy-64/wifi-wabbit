@@ -39,10 +39,20 @@ mod wifi_api;
 #[cfg(target_os = "android")]
 pub use backend::Android;
 
+/// Forgets the activity registered by [`sources`]; call it when the app's main loop has ended.
+/// The polling threads keep running until the process ends, and from now on they use only the
+/// application `Context`; the calls that need the activity then fail with an error.
+#[cfg(target_os = "android")]
+pub fn forget_activity() {
+    jni_util::clear_activity();
+}
+
 /// Ready-wired sources for the `Monitor`. `activity` is `AndroidApp::activity_as_ptr()`: the
-/// backend needs the `Activity` to show the location permission dialog (the JVM itself comes
-/// from `ndk-context`, which `android-activity` fills before `android_main` runs). The pointer
-/// is borrowed – it must stay valid as long as the `AndroidApp` lives.
+/// backend needs the `Activity` to show the location permission dialog and the share sheet (the
+/// JVM and the application `Context` for everything else come from `ndk-context`, which
+/// `android-activity` fills before `android_main` runs). The pointer is borrowed – it must stay
+/// valid as long as the `AndroidApp` lives, and [`forget_activity`] must be called when the app
+/// ends.
 #[cfg(target_os = "android")]
 pub fn sources(activity: *mut std::ffi::c_void) -> wifi_wabbit_core::traits::Sources {
     use std::sync::Arc;

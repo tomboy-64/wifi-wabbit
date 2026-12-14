@@ -23,11 +23,11 @@ pub struct WifiNet {
 /// `None`: Wi-Fi is not connected. `with_link = false` skips reading the link properties.
 pub fn wifi_network(
     env: &mut JNIEnv,
-    activity: &JObject,
+    ctx: &JObject,
     sdk: i32,
     with_link: bool,
 ) -> JResult<Option<WifiNet>> {
-    let app = app_context(env, activity)?;
+    let app = app_context(env, ctx)?;
     let cm = system_service(env, &app, "connectivity")?;
     if cm.is_null() {
         return Err(JErr::Jni("this device has no ConnectivityManager".into()));

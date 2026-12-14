@@ -44,8 +44,10 @@ const FRAME: i32 = 256;
 /// Upper bound for lists that come from the system (scan results, addresses, routes …).
 pub const MAX_LIST: i32 = 600;
 
-/// The `Activity` (`AndroidApp::activity_as_ptr`), set once by [`crate::sources`]. `ndk-context`
-/// only holds the `Application`, which cannot show the permission dialog.
+/// The `Activity` (`AndroidApp::activity_as_ptr`), set by [`crate::sources`] and cleared by
+/// [`clear_activity`] when the app's main loop ends. Only [`with_activity`] reads it: the
+/// activity can be destroyed while the process (and the polling threads) live on, the
+/// application context cannot.
 static ACTIVITY: AtomicUsize = AtomicUsize::new(0);
 
 /// Registers the activity reference. It is *not* owned here and stays valid while the
@@ -54,24 +56,42 @@ pub fn set_activity(activity: *mut c_void) {
     ACTIVITY.store(activity as usize, Ordering::Release);
 }
 
-/// Runs `f` on the current thread attached to the JVM, with the activity (or, before one is
-/// registered, the application context). The thread is detached again afterwards if this call
-/// attached it.
-pub fn with_env<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> JResult<R>) -> JResult<R> {
+/// Forgets the activity: from now on [`with_activity`] fails with an error instead of using a
+/// reference that is about to be deleted. [`with_env`] is not affected.
+pub fn clear_activity() {
+    ACTIVITY.store(0, Ordering::Release);
+}
+
+/// Runs `f` on the current thread attached to the JVM, with the global reference `raw` as the
+/// context object. The thread is detached again afterwards if this call attached it.
+fn run<R>(raw: *mut c_void, f: impl FnOnce(&mut JNIEnv, &JObject) -> JResult<R>) -> JResult<R> {
     let ctx = ndk_context::android_context();
     // SAFETY: android-activity registers the process' `JavaVM` before `android_main` runs.
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }?;
     let mut guard = vm.attach_current_thread()?;
-    let registered = ACTIVITY.load(Ordering::Acquire);
-    let raw = if registered != 0 {
-        registered as *mut c_void
-    } else {
-        ctx.context()
-    };
-    // SAFETY: a global reference that android-activity owns (activity or application); it is
-    // only borrowed here and never deleted.
-    let activity = unsafe { JObject::from_raw(raw.cast()) };
-    guard.with_local_frame(FRAME, |env| f(env, &activity))
+    // SAFETY: `raw` is a global reference that android-activity owns (the `Application` it
+    // creates once and never deletes, or the registered activity); it is only borrowed here
+    // and never deleted.
+    let obj = unsafe { JObject::from_raw(raw.cast()) };
+    guard.with_local_frame(FRAME, |env| f(env, &obj))
+}
+
+/// Runs `f` with the application `Context` (from `ndk-context`: a global reference that lives
+/// as long as the process). It serves everything that only needs a `Context`: system services,
+/// permission checks, the content resolver.
+pub fn with_env<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> JResult<R>) -> JResult<R> {
+    run(ndk_context::android_context().context(), f)
+}
+
+/// Like [`with_env`], but with the `Activity`, for the few calls that need one (the permission
+/// dialog, the share sheet). Fails with an error when no activity is registered – before
+/// [`crate::sources`] was called and after the app has ended.
+pub fn with_activity<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> JResult<R>) -> JResult<R> {
+    let raw = ACTIVITY.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(JErr::Jni("no activity (the app is closing)".into()));
+    }
+    run(raw as *mut c_void, f)
 }
 
 /// Turns the exception pending on `env` (if any) into an error and clears it.

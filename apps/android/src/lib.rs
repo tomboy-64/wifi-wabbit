@@ -59,8 +59,10 @@ impl ZipExport for AndroidExport {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    // The backend reaches WifiManager, ConnectivityManager and TrafficStats through JNI. The
-    // activity pointer is borrowed from `app`, which stays alive inside eframe below.
+    // The backend reaches WifiManager, ConnectivityManager and TrafficStats through JNI (with the
+    // application context). The activity pointer is only for the permission dialog and the share
+    // sheet; it is borrowed from `app`, which stays alive inside eframe below, and forgotten
+    // again when eframe returns.
     let sources = wifi_wabbit_backend_android::sources(app.activity_as_ptr());
 
     // The recordings go to the app's folder on the shared storage (`Android/data/<app>/files`):
@@ -96,4 +98,6 @@ fn android_main(app: AndroidApp) {
             }))
         }),
     );
+    // the activity is about to be destroyed; the polling threads go on without it
+    wifi_wabbit_backend_android::forget_activity();
 }
