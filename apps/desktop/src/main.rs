@@ -56,7 +56,16 @@ impl SaveDialog for NativeSaveDialog {
             .add_filter("Zip archive", &["zip"])
             .save_file()
     }
+
+    /// On Linux the dialog belongs to the desktop (xdg-desktop-portal), or to `zenity`; with neither
+    /// `rfd` has nothing to open and the call returns as if the person had cancelled.
+    fn hint(&self) -> Option<&str> {
+        cfg!(target_os = "linux").then_some(LINUX_DIALOG_HINT)
+    }
 }
+
+const LINUX_DIALOG_HINT: &str = "If nothing opens, this system has no file dialog for the program: \
+install xdg-desktop-portal (with the part for your desktop, e.g. xdg-desktop-portal-gtk) or zenity.";
 
 /// Do the logs stay next to the program? Pure, so every platform's rule is tested everywhere.
 fn keep_beside_exe(os: Os, exe_dir: Option<&std::path::Path>, portable_marker: bool) -> bool {
@@ -248,6 +257,19 @@ fn main() -> eframe::Result {
 mod tests {
     use super::{Os, choose_log_dir, keep_beside_exe, window_icon};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_the_linux_dialog_has_a_hint_for_a_dialog_that_does_not_open() {
+        use wifi_wabbit_ui::SaveDialog;
+        let hint = super::NativeSaveDialog.hint();
+        assert_eq!(hint.is_some(), cfg!(target_os = "linux"));
+        if let Some(h) = hint {
+            assert!(
+                h.contains("xdg-desktop-portal") && h.contains("zenity"),
+                "{h}"
+            );
+        }
+    }
 
     #[test]
     fn the_window_icon_is_compiled_in_and_has_a_rounded_transparent_tile() {

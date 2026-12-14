@@ -28,6 +28,11 @@ pub trait SaveDialog: Send + Sync {
     /// Asks where to put the zip, `suggested_name` pre-filled; waits until the dialog is closed.
     /// `None`: cancelled.
     fn ask_zip_path(&self, suggested_name: &str) -> Option<PathBuf>;
+    /// What to do when the dialog never opens (a platform whose dialog may be missing says so);
+    /// it is added to the tooltip of the button. `None`: nothing to add.
+    fn hint(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// One way a platform takes the zip without a file dialog (a button each).
@@ -233,6 +238,18 @@ impl SaveAs {
         matches!(*self.phase(), Phase::Working | Phase::Replace(..))
     }
 
+    /// The tooltip of the "Save as" button: what it does, and the platform's hint for a dialog
+    /// that does not open.
+    fn dialog_tip(&self) -> String {
+        match &self.target {
+            Target::Dialog(d) => match d.hint() {
+                Some(h) => format!("{BUTTON_TIP}\n\n{h}"),
+                None => BUTTON_TIP.to_string(),
+            },
+            Target::Export(_) => String::new(),
+        }
+    }
+
     /// [`source_of`] without looking at the disk every frame.
     fn source(&mut self, st: &UiState) -> Option<PathBuf> {
         if let Some(s) = st.recording_span.as_ref().filter(|s| s.dir.is_dir()) {
@@ -293,15 +310,19 @@ impl SaveAs {
         let source = self.source(st);
         let busy = self.busy();
         let locked = self.locked();
-        let buttons: Vec<(&str, &str)> = match &self.target {
-            Target::Dialog(_) => vec![(BUTTON, BUTTON_TIP)],
-            Target::Export(e) => e.actions().iter().map(|a| (a.label, a.tip)).collect(),
+        let buttons: Vec<(&str, String)> = match &self.target {
+            Target::Dialog(_) => vec![(BUTTON, self.dialog_tip())],
+            Target::Export(e) => e
+                .actions()
+                .iter()
+                .map(|a| (a.label, a.tip.to_string()))
+                .collect(),
         };
         for (i, (label, tip)) in buttons.into_iter().enumerate() {
             let label = if busy { BUTTON_BUSY } else { label };
             let r = ui.add_enabled(source.is_some() && !locked, egui::Button::new(label));
             let r = r.on_hover_text(if source.is_some() {
-                tip
+                tip.as_str()
             } else {
                 BUTTON_TIP_NONE
             });
@@ -504,6 +525,32 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{folder}_001_link.csv")), "ts_ms\n1\n").unwrap();
         (base, dir)
+    }
+
+    /// A dialog that has a hint for the tooltip.
+    struct Hinting;
+
+    impl SaveDialog for Hinting {
+        fn ask_zip_path(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn hint(&self) -> Option<&str> {
+            Some("If nothing opens, install a file dialog.")
+        }
+    }
+
+    #[test]
+    fn the_tooltip_of_the_button_carries_the_hint_of_the_platform_when_it_has_one() {
+        let s = SaveAs::new(Arc::new(Fake::new(None)));
+        assert_eq!(s.dialog_tip(), BUTTON_TIP);
+        let s = SaveAs::new(Arc::new(Hinting));
+        let tip = s.dialog_tip();
+        assert!(
+            tip.starts_with(BUTTON_TIP)
+                && tip.ends_with("If nothing opens, install a file dialog."),
+            "{tip}"
+        );
+        assert!(tip.contains("\n\n"));
     }
 
     #[test]

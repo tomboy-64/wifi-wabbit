@@ -159,6 +159,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
 - **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
 
+### Save as: tooltip for a missing file dialog on Linux
+
+- Without xdg-desktop-portal and without `zenity` the system's save dialog cannot open, and the program takes that for a cancel: the **Save as …** button seemed to do nothing. Its tooltip now says what to install. Windows and Android are unchanged.
+- Tests: the tooltip is the old text without a hint and carries the hint with one; the desktop dialog has the hint on Linux only.
+
 ### Save as: no silent overwrite after `.zip` was added
 
 - A name typed without an extension gets `.zip` (as before). The system's save dialog asked about the name it saw, so an existing `name.zip` was overwritten without a question. The program now asks – **Replace** or **Cancel** – and writes nothing before the answer. A name that was typed with `.zip` is still the dialog's own question; a folder of that name is reported as not saved, not asked about. Android is unchanged (its buttons never take a name).
