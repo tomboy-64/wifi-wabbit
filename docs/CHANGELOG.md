@@ -118,6 +118,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `copy_to_stream` (the zip into the Downloads folder) checks the length that the reader returned against the buffer before the bytes go to Java; a reader that claims more than it was given is an error, not a read beyond the buffer.
 - **Not run on a phone:** type-checked and checked with clippy against the `jni` crate on a Linux host.
 
+### Android: a failed start is reported
+
+- When `eframe` cannot start the app (no graphics context, for example) or ends with an error, the message is written to stderr, which `android-activity` forwards to logcat: `adb logcat -s RustStdoutStderr`. Before, the error was dropped and the app closed without a trace.
+- **Not checked:** `apps/android` only compiles for Android; the change is two lines and formatted with `rustfmt`.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

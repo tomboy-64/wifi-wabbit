@@ -84,7 +84,8 @@ fn android_main(app: AndroidApp) {
         viewport: egui::ViewportBuilder::default(),
         ..Default::default()
     };
-    let _ = eframe::run_native(
+    // android-activity forwards stderr to logcat, so a failed start shows in `adb logcat`
+    if let Err(e) = eframe::run_native(
         "wifi-wabbit",
         options,
         Box::new(move |cc| {
@@ -97,7 +98,9 @@ fn android_main(app: AndroidApp) {
                 ui
             }))
         }),
-    );
+    ) {
+        eprintln!("wifi-wabbit: the app could not start or ended with an error: {e}");
+    }
     // the activity is about to be destroyed; the polling threads go on without it
     wifi_wabbit_backend_android::forget_activity();
 }
