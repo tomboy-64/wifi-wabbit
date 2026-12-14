@@ -146,6 +146,7 @@ fn a_slow_attempt_is_a_timeout_at_the_attempt_limit_not_later() {
     let timing = Timing {
         tick: Duration::from_millis(100),
         attempt: Duration::from_millis(150),
+        first_attempt: Duration::from_millis(150),
         window_ticks: 2,
         cap_ticks: 5,
     };
@@ -165,6 +166,139 @@ fn a_slow_attempt_is_a_timeout_at_the_attempt_limit_not_later() {
     .expect("the series did not end");
     assert_eq!(outcome, ProbeOutcome::Timeout { after_ms: 150 });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ticks of 100 ms, the first attempt may take 3 s, the others 100 ms; a long window.
+fn slow_first(window_ticks: u32) -> Timing {
+    Timing {
+        tick: Duration::from_millis(100),
+        attempt: Duration::from_millis(100),
+        first_attempt: Duration::from_millis(3000),
+        window_ticks,
+        cap_ticks: 60,
+    }
+}
+
+fn start_ms(row: &Row) -> i64 {
+    row["ts_ms"].parse().unwrap()
+}
+
+#[test]
+fn the_first_attempt_is_not_cut_at_a_tick_and_keeps_its_real_time() {
+    // the first request answers after 800 ms with the expected code; the tries of the next
+    // ticks (504) start on the clock without waiting for it
+    let slow_ok = ProbeOutcome::Ok {
+        rtt_ms: 800,
+        status: 204,
+    };
+    let probe = Scripted::new(vec![slow_ok.clone(), code(504)], vec![]);
+    probe.set_http_delays_ms(vec![800]);
+    let r = rig("http-slow-first", probe.clone(), slow_first(30), false);
+    let last = wait_for(Duration::from_secs(15), || {
+        http_done(&r, ProbeTrigger::Start)
+    })
+    .expect("the series did not end");
+    assert_eq!(last, slow_ok, "the real answer of the first try ends it");
+    r.stop();
+
+    let rows = r.rows("active_probes", START);
+    let first = rows.iter().find(|d| d["tick"] == "1").expect("tick 1");
+    assert_eq!(first["outcome"], "ok");
+    assert_eq!(
+        first["duration_ms"], "800",
+        "its real time, not a cut at 100 ms"
+    );
+    let second = rows.iter().find(|d| d["tick"] == "2").expect("tick 2");
+    // tick 2 went out on the clock while tick 1 was still running, and ended before it
+    let (t1, t2) = (start_ms(first), start_ms(second));
+    assert!(
+        (100..700).contains(&(t2 - t1)),
+        "tick 2 started {} ms after tick 1",
+        t2 - t1
+    );
+    assert_ne!(
+        rows[0]["tick"],
+        "1",
+        "the row of tick 1 comes when it ends: {:?}",
+        col(&rows, "tick")
+    );
+    assert!(
+        rows.iter()
+            .filter(|d| d["tick"] != "1")
+            .all(|d| d["outcome"] == "response")
+    );
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[test]
+fn whichever_try_gets_the_expected_code_first_ends_the_series_and_the_other_still_has_its_row() {
+    // the first request is slow and says 504; the second, on the next tick, is answered at once
+    let slow_504 = ProbeOutcome::Response {
+        status: 504,
+        rtt_ms: 700,
+    };
+    let probe = Scripted::new(vec![slow_504, ok204()], vec![]);
+    probe.set_http_delays_ms(vec![700]);
+    let r = rig("http-second-wins", probe.clone(), slow_first(30), false);
+    let last = wait_for(Duration::from_secs(15), || {
+        http_done(&r, ProbeTrigger::Start)
+    })
+    .expect("the series did not end");
+    assert_eq!(
+        last,
+        ok204(),
+        "tick 2 ended it, long before tick 1 answered"
+    );
+    // the row of the slow first try is still written when it ends – with its own result
+    let rows = wait_for(Duration::from_secs(10), || {
+        let rows = r.rows("active_probes", START);
+        (rows.len() == 2).then_some(rows)
+    })
+    .expect("the first try never got its row");
+    r.stop();
+    assert_eq!(col(&rows, "tick"), ["2", "1"], "{rows:?}");
+    assert_eq!(col(&rows, "outcome"), ["ok", "response"]);
+    assert_eq!(rows[1]["duration_ms"], "700");
+    assert_eq!(
+        probe.http_calls(),
+        2,
+        "nothing was started after the expected code"
+    );
+    // the late result does not replace the one that ended the series
+    assert_eq!(http_done(&r, ProbeTrigger::Start), Some(ok204()));
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[test]
+fn the_first_attempt_has_a_limit_of_its_own_and_a_cut_one_is_a_timeout_row() {
+    let probe = Scripted::new(vec![ok204(), code(504)], vec![]);
+    probe.set_http_delays_ms(vec![1500]); // the first try would answer after 1.5 s
+    let timing = Timing {
+        first_attempt: Duration::from_millis(300),
+        ..slow_first(6)
+    };
+    let r = rig("http-first-cut", probe, timing, false);
+    wait_for(Duration::from_secs(15), || {
+        http_done(&r, ProbeTrigger::Start)
+    })
+    .expect("the series did not end");
+    std::thread::sleep(Duration::from_millis(1800)); // the cut request ends in the background
+    r.stop();
+    let rows = r.rows("active_probes", START);
+    let first = rows.iter().find(|d| d["tick"] == "1").expect("tick 1");
+    assert_eq!(first["outcome"], "timeout");
+    assert_eq!(first["duration_ms"], "300");
+    assert_eq!(
+        rows.iter().filter(|d| d["tick"] == "1").count(),
+        1,
+        "the answer that came after the cut is not a second row"
+    );
+    assert!(
+        rows.iter().all(|d| d["outcome"] != "ok"),
+        "{:?}",
+        col(&rows, "outcome")
+    );
+    let _ = std::fs::remove_dir_all(&r.dir);
 }
 
 #[test]
@@ -335,6 +469,7 @@ fn a_stop_waits_for_the_series_that_is_still_running() {
     let timing = Timing {
         tick: Duration::from_millis(400),
         attempt: Duration::from_millis(300),
+        first_attempt: Duration::from_millis(300),
         window_ticks: 6,
         cap_ticks: 12,
     };

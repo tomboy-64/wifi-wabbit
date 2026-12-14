@@ -127,7 +127,7 @@ driver; other drivers may differ):
   before and after.
 * A **manual** check (`trigger = manual`) is one single try with the normal time limits (5 s HTTP,
   2 s DNS) and asks the cached name as well; the series after a connect asks only the uncached name
-  with 1 s limits. Do not compare their times one to one.
+  with 1 s limits (its first HTTP try 5 s, see section 5). Do not compare their times one to one.
 * Quote the `ts_ms` (and the local time) of the rows a statement rests on, and count and sum with
   code, not by eye – `link` has two rows per second.
 
@@ -144,10 +144,10 @@ read = lambda t: pd.concat(pd.read_csv(f) for f in sorted(glob.glob(f"*_{t}.csv"
 p, d = read("active_probes"), read("active_dns")
 key = ["session", "run"]
 
-# HTTP: first ok row, counted from the start of the first try
+# HTTP: the ok row that ended first (the first try can end after later ones), counted from the start of the first try
 start = p[p.tick == 1].groupby(key).ts_ms.min()
-ok = p[p.outcome == "ok"].sort_values("tick").groupby(key).first()
-http_ready_ms = ok.ts_ms + ok.duration_ms - start.reindex(ok.index)      # no row: never ok
+ok = p[p.outcome == "ok"].assign(end=lambda x: x.ts_ms + x.duration_ms).sort_values("end").groupby(key).first()
+http_ready_ms = ok.end - start.reindex(ok.index)                         # no row: never ok
 
 # DNS: when each server first answered the uncached name; ready = the last one of all servers
 d = d[d.server.notna()]                                                  # rows with a server
@@ -421,7 +421,13 @@ tries on a common 1 s clock**: HTTP and DNS try once per second, starting as soo
 has an IPv4 address (after 20 s without one the series starts anyway). **Every try is one row.**
 
 * **HTTP.** The URL is asked once per tick with a limit of 1 s for the whole request (an attempt
-  that takes longer counts as `timeout` and is abandoned). **Every HTTP answer is a result** – the
+  that takes longer counts as `timeout` and is abandoned) – **except the first try, which has the
+  normal limit of 5 s**, because right after a connect it is the one that may be slow (a lost SYN is
+  sent again only after 1 s, the resolver is cold). It is **not waited for**: the second try starts
+  at 1 s all the same, so for a moment two requests are on their way, and **whichever of them gets
+  the expected code first ends the series**. The first try keeps its real time and answer in its
+  row, which is written when it ends – after the rows of the tries that started later, and also
+  after the series is over if another try ended it. **Every HTTP answer is a result** – the
   server, or a transparent proxy in the network, was reached – and its code is in `status`. The
   series ends at the **expected code**: 204 for a URL ending in `/generate_204`, else 200. Every
   other result (another code, timeout, refused, …) is tried again; after **every change of the
@@ -436,15 +442,17 @@ has an IPv4 address (after 20 s without one the series starts anyway). **Every t
   result of a server), at most 60. The servers are read again every tick, so one that is handed out
   late is asked too.
 * A new automatic series (another connect or roam) **cancels the running one**, so at most one
-  request per second leaves the program. A cancelled series simply ends with its last row.
+  request per second *starts* (the first HTTP try may still be running when the second one does).
+  A cancelled series starts nothing more; a try that is still on its way ends with its row.
 * The **manual** check (`trigger = manual`) is **one try** with the normal limits (HTTP 5 s, DNS
   2 s) and all three DNS queries; its rows have `tick` = 1.
 
 General rules:
 
 * **`ts_ms` is the start of that try; the row is written when the try ends.** Rows of one series
-  are in `tick` order. Overlapping runs (a manual check during a series) can interleave – sort
-  before a time join.
+  are in `tick` order except that the **first HTTP try can end after later ones** (its row then
+  comes after theirs). Overlapping runs (a manual check during a series) can interleave – sort
+  by `tick` or `ts_ms` before a time join.
 * **After Stop** the files stay open for checks that are still running, **at most 10 s**; their
   remaining rows are written. The passive tables stop at once. A check that began before recording
   started but ends during it leaves rows from then on.
@@ -458,7 +466,7 @@ General rules:
 | column | type | meaning |
 |---|---|---|
 | `run`, `probe_id` | int | keys (section 3); `probe_id` is the same for the whole series |
-| `tick` | int | number of the try within the series, 1 for the first (and only, for `manual`). Counted from the start of the series, so try `n` starts about `n − 1` seconds after try 1 |
+| `tick` | int | number of the try within the series, 1 for the first (and only, for `manual`). Counted from the start of the series, so try `n` starts about `n − 1` seconds after try 1. The first try may run for up to 5 s (the others 1 s) and is not waited for, so its row can come after those of `tick` 2, 3 … |
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
 | `url` | text | the URL asked, `http://` or `https://` |
 | `outcome` | text | `ok` (the expected code: 204 for `…/generate_204`, else 200), `response` (an answer with **any other status**, see `status` – e.g. `302`, `418`, `504`, or the `200` of a captive portal on `generate_204`), `http_error` (an answer that is no HTTP status line, or an invalid URL), `dns_error`, `tcp_refused`, `tls_error` (`https://` only: the TCP connection was made, but the TLS handshake was **not accepted** – an unknown issuer, another name, an expired or not-yet-valid certificate, an alert, a server that does not speak TLS; the reason is in `detail`. A **valid timing result** like `response`: something answered, only not as expected), `timeout` |
@@ -467,10 +475,12 @@ General rules:
 | `status` | int | HTTP status of the answer; empty if there was none (network errors, a TLS error, unreadable answer, invalid URL) |
 | `dns_ms` | int | time the **HTTP check itself** needed to resolve the name through the system resolver (what an application experiences, caches included); empty if the lookup failed or the host is an IP address. **Not** the result of the DNS check |
 
-Reading a series: a series that ends with `ok` succeeded; every row before it is how the network
-settled (*settling*, not an outage). The **time until ready** is the first `ok` row's
-`ts_ms + duration_ms` minus the `ts_ms` of `tick` 1 (formula and code under "Start here"). A series
-whose last row is not `ok` ended without the expected answer; the kinds of failure in its rows say
+Reading a series: a series that ends with `ok` succeeded; every try that ended before it shows how
+the network settled (*settling*, not an outage). The **time until ready** is the `ts_ms + duration_ms`
+of the `ok` row that **ended first** minus the `ts_ms` of `tick` 1 (formula and code under "Start
+here"). A row of `tick` 1 with a long `duration_ms` is a real slow answer, not a cut; a second `ok`
+row of the same series (the first try answering after another one had ended it) is no new result.
+A series that has no `ok` row ended without the expected answer; the kinds of failure in its rows say
 where it stuck (`timeout` – nothing came back; `dns_error` – the resolver; `response` – somebody
 answered, e.g. a captive portal; `tls_error` – somebody answered, but not with a TLS handshake the
 program accepts).
@@ -545,11 +555,12 @@ only `timeout` rows; the series ends 10 ticks after the last change.
   narrow channel – look at a run of rows. Windows and Android do not report it (empty throughout).
   The AP's own width is `associations.ap_width_mhz`, read from its beacon (an AP that hides its
   HT/VHT/HE operation elements from the scan shows nothing there).
-* **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s, so
-  a slow answer (a resolver that needs 2 s) is a `timeout` in the series and shows its real time only
-  in a manual check. The abandoned request still ends in the background and warms the resolver cache
-  for the next try – the series therefore measures "when can the network answer within 1 s", not
-  "how long does the first lookup take".
+* **Active-table timestamps are start times** of one try; a try of the series is limited to 1 s –
+  the first HTTP try to 5 s –, so a slow answer (a resolver that needs 2 s) in a later try is a
+  `timeout` in the series and shows its real time only in a manual check or in the first HTTP try.
+  The abandoned request still ends in the background and warms the resolver cache for the next try –
+  the series therefore measures "when can the network answer within 1 s", not "how long does the
+  first lookup take" (the first HTTP try does tell that, up to 5 s).
 * **Counters are sampled**, not logged per frame: a roam between two samples shows in the difference
   of the surrounding rows; the 10 s window of `roaming` is a different, shorter view of the same data.
 * **A failed write** (disk full, folder gone) is shown in the recording panel as `CSV error: <table>:

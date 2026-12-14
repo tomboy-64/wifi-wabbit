@@ -1237,7 +1237,7 @@ struct Worker {
     last_auto_probe: Option<Instant>,
     /// The clock of the series after a connect or roam.
     timing: Timing,
-    /// Stops the running series when a newer one starts: one clock, one request per second.
+    /// Stops the running series when a newer one starts: one clock, one series.
     series_cancel: Arc<AtomicBool>,
     /// Set when the adapter changes (a new flag for the new adapter): what a check that is still
     /// running for the old one learns afterwards is not shown as the new adapter's.
@@ -2163,7 +2163,7 @@ impl Worker {
         let run = self.probe_seq.fetch_add(1, Ordering::Relaxed);
         let series = trigger != ProbeTrigger::Manual;
         let cancel = if series {
-            // one clock, one request per second: the series that is still running ends here
+            // one clock, one series: the series that is still running ends here
             let fresh = Arc::new(AtomicBool::new(false));
             let old = std::mem::replace(&mut self.series_cancel, fresh.clone());
             old.store(true, Ordering::Relaxed);

@@ -144,6 +144,8 @@ pub fn timeout() -> ProbeOutcome {
 /// Remembers what it was asked.
 pub struct Scripted {
     http: Mutex<VecDeque<ProbeOutcome>>,
+    /// How long the n-th HTTP call takes before it answers (milliseconds; none = at once).
+    http_delays_ms: Mutex<Vec<u64>>,
     dns: Mutex<HashMap<IpAddr, VecDeque<DnsReply>>>,
     pub http_calls: AtomicUsize,
     /// The servers of every DNS call, with the options it came with.
@@ -154,6 +156,7 @@ impl Scripted {
     pub fn new(http: Vec<ProbeOutcome>, dns: Vec<(&str, Vec<DnsReply>)>) -> Arc<Scripted> {
         Arc::new(Scripted {
             http: Mutex::new(http.into()),
+            http_delays_ms: Mutex::new(Vec::new()),
             dns: Mutex::new(dns.into_iter().map(|(s, r)| (ip(s), r.into())).collect()),
             http_calls: AtomicUsize::new(0),
             dns_calls: Mutex::new(Vec::new()),
@@ -163,6 +166,11 @@ impl Scripted {
     /// Another script from now on.
     pub fn set_http(&self, http: Vec<ProbeOutcome>) {
         *self.http.lock().unwrap() = http.into();
+    }
+
+    /// The n-th HTTP call (counted from the start of the test) waits this long before it answers.
+    pub fn set_http_delays_ms(&self, delays: Vec<u64>) {
+        *self.http_delays_ms.lock().unwrap() = delays;
     }
 
     pub fn http_calls(&self) -> usize {
@@ -180,8 +188,13 @@ fn next<T: Clone>(q: &mut VecDeque<T>) -> Option<T> {
 
 impl ActiveProbe for Scripted {
     fn probe(&self, _iface: &str, _url: &str) -> ProbeOutcome {
-        self.http_calls.fetch_add(1, Ordering::SeqCst);
-        next(&mut self.http.lock().unwrap()).unwrap_or_else(ok204)
+        let n = self.http_calls.fetch_add(1, Ordering::SeqCst);
+        let outcome = next(&mut self.http.lock().unwrap()).unwrap_or_else(ok204);
+        let delay = self.http_delays_ms.lock().unwrap().get(n).copied();
+        if let Some(ms) = delay {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        outcome
     }
 
     fn dns_check_with(
@@ -290,6 +303,7 @@ pub fn quick(tick_ms: u64) -> Timing {
     Timing {
         tick: Duration::from_millis(tick_ms),
         attempt: Duration::from_millis(tick_ms * 4),
+        first_attempt: Duration::from_millis(tick_ms * 4),
         window_ticks: 4,
         cap_ticks: 12,
     }

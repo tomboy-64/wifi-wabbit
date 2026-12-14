@@ -251,6 +251,15 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - ARCHITECTURE.md has a paragraph on the clocks: timestamps and windows use the wall clock, series, cooldowns, rates and deadlines run on `Instant`, and what a step of the system clock does to the graphs.
 - Tests: late rows of an earlier recording (mutation-checked), taking the requests with and without an adapter, the DNS servers of a gone adapter (mutation-checked), `go_on` with a change tick that is ahead.
 
+### Online check: the first request is not cut at one second
+
+- In a series after a connect or roam the **first HTTP request has the normal limit of 5 s** instead of 1 s, and its real time and answer are kept. Before, a request that needed 1.4 s – a lost SYN is sent again only after 1 s, the resolver is cold right after a connect – was a `timeout` of exactly 1000 ms in the first row and its answer was thrown away, so a network that answered after 1.4 s looked dead in the data.
+- The first request is **not waited for**: the second starts at 1 s as before, so two are on their way for a moment. Whichever gets the expected code first ends the series; the first one still writes its row when it ends, with its own time and code. Later requests keep the limit of 1 s and do not overlap each other. A cancelled series starts nothing more, and a request that is on its way ends with its row.
+- In the CSV the row of `tick` 1 can come **after** the rows of `tick` 2, 3 …, and a series can have an `ok` row after the one that ended it. The time until ready is the `ok` row that *ended* first (`ts_ms + duration_ms`); `docs/CSV.md` has the new formula and code, the reading rules, the `tick` column and the pitfall text. "At most one request per second leaves the program" now reads: *starts*.
+- `Timing` has a new field, `first_attempt` (5 s in `Timing::SETTLE`), which has to end inside the window. DNS tries are unchanged. The manual check is still one attempt with the normal limits.
+- ARCHITECTURE (D1), the README and the test counts say the same.
+- Tests: a first request that answers after 800 ms while the clock goes on (real time in its row, tick 2 started 100 ms in, its row first), a slow first request that is beaten by the second (the series ends at tick 2, the row of tick 1 still comes with its own result and does not replace the outcome), a first request cut at its own limit (a `timeout` row of that length, no second row for the late answer). Mutation-checked: with the first request limited like the others, with the clock waiting for it, or with no row after the end, these tests fail.
+
 ## 0.8.15
 
 ### Security row
