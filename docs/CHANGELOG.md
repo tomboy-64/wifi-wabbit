@@ -159,15 +159,9 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
 - **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
 
-### `build-apk.sh doctor` without `eval`
+### Output of the helper programs on Linux
 
-- The checks of `doctor` are small functions that get their values as arguments (`has_dir "$ANDROID_HOME"`, …). Before, `check` built a command line from a string and ran it with `eval`, so an `ANDROID_HOME` or `JAVA_HOME` with a quote or `$(…)` in it broke the check or ran what it contained. The output of `doctor` is unchanged.
-- Checked: the output of the old and the new script is identical for an empty system, a complete mock-up of the SDK, the JDK and the tools, and an SDK without platform and JDK; with an `ANDROID_HOME` that holds a command, the old script ran it and the new one does not.
-
-### Save as: tooltip for a missing file dialog on Linux
-
-- Without xdg-desktop-portal and without `zenity` the system's save dialog cannot open, and the program takes that for a cancel: the **Save as …** button seemed to do nothing. Its tooltip now says what to install. Windows and Android are unchanged.
-- Tests: the tooltip is the old text without a hint and carries the hint with one; the desktop dialog has the hint on Linux only.
+- `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.
 
 ### Save as: no silent overwrite after `.zip` was added
 
@@ -190,9 +184,15 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 - Every checkout step has `persist-credentials: false` (the `sign-android` job had it already). `actions/checkout` otherwise writes the job token into `.git/config`, where every later step of the job – build scripts, `cargo`, `npm`-style helpers – could read it. No job fetches or pushes after the checkout; the git commands in the scripts only read the local repository and `gh release` takes its token from `GH_TOKEN`.
 
-### Output of the helper programs on Linux
+### Save as: tooltip for a missing file dialog on Linux
 
-- `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.
+- Without xdg-desktop-portal and without `zenity` the system's save dialog cannot open, and the program takes that for a cancel: the **Save as …** button seemed to do nothing. Its tooltip now says what to install. Windows and Android are unchanged.
+- Tests: the tooltip is the old text without a hint and carries the hint with one; the desktop dialog has the hint on Linux only.
+
+### `build-apk.sh doctor` without `eval`
+
+- The checks of `doctor` are small functions that get their values as arguments (`has_dir "$ANDROID_HOME"`, …). Before, `check` built a command line from a string and ran it with `eval`, so an `ANDROID_HOME` or `JAVA_HOME` with a quote or `$(…)` in it broke the check or ran what it contained. The output of `doctor` is unchanged.
+- Checked: the output of the old and the new script is identical for an empty system, a complete mock-up of the SDK, the JDK and the tools, and an SDK without platform and JDK; with an `ANDROID_HOME` that holds a command, the old script ran it and the new one does not.
 
 ### Documentation
 
