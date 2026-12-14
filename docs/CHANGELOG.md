@@ -159,6 +159,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
 - **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
 
+### Save as: no silent overwrite after `.zip` was added
+
+- A name typed without an extension gets `.zip` (as before). The system's save dialog asked about the name it saw, so an existing `name.zip` was overwritten without a question. The program now asks – **Replace** or **Cancel** – and writes nothing before the answer. A name that was typed with `.zip` is still the dialog's own question; a folder of that name is reported as not saved, not asked about. Android is unchanged (its buttons never take a name).
+- Tests: the job reports the existing file and leaves it as it was, the question names the file and both answers, Cancel keeps the old file and frees the button, Replace writes the zip over it, an answer without a question changes nothing.
+
 ### Output of the helper programs on Linux
 
 - `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.

@@ -9,7 +9,9 @@
 //! never waits for either.
 //!
 //! A recording that is still running can be saved, with a warning first: the zip then ends where
-//! the recording is now (see `core::recording`).
+//! the recording is now (see `core::recording`). A name typed without an extension gets `.zip`;
+//! when a file of that name exists, the program asks before it replaces it (the native dialog could
+//! not: it saw the name without the extension).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -64,6 +66,12 @@ pub const WARN_TEXT: [&str; 2] = [
 pub const WARN_YES: &str = "Save anyway";
 pub const WARN_NO: &str = "Cancel";
 
+pub const REPLACE_TITLE: &str = "Replace the existing file?";
+pub const REPLACE_TEXT: &str = "The name had no extension, so .zip was added – and a file of that name exists already. \
+     Saving replaces it; what it holds is gone.";
+pub const REPLACE_YES: &str = "Replace";
+pub const REPLACE_NO: &str = "Cancel";
+
 /// How long the result stays next to the button.
 const RESULT_SHOWN: Duration = Duration::from_secs(12);
 /// How often the folder is looked at for the last recording (no recording of this run yet).
@@ -85,6 +93,20 @@ pub enum Outcome {
         summary: ZipSummary,
     },
     Failed(String),
+    /// The name got `.zip` from us and a file of that name exists: nothing was written, the
+    /// person is asked first.
+    Exists(PathBuf),
+}
+
+/// Packs the recording into `dest`. Blocking.
+pub fn pack(source: &Path, dest: &Path) -> Outcome {
+    match recording::zip_recording(source, dest) {
+        Ok(summary) => Outcome::Saved {
+            path: dest.to_path_buf(),
+            summary,
+        },
+        Err(e) => Outcome::Failed(format!("Could not save {}: {e}", dest.display())),
+    }
 }
 
 /// The whole job: look at the recording, ask where to put it, pack it. Blocking.
@@ -95,17 +117,16 @@ pub fn run_job(dialog: &dyn SaveDialog, source: &Path) -> Outcome {
     let Some(mut dest) = dialog.ask_zip_path(&recording::suggested_zip_name(source)) else {
         return Outcome::Cancelled;
     };
-    // a name typed without an extension is still a zip
+    // a name typed without an extension is still a zip. The dialog asked about the name it saw:
+    // a file that has the name with the extension was not asked about – that is ours to ask
+    // (a folder of that name is no question: packing it fails with the reason)
     if dest.extension().is_none() {
         dest.set_extension("zip");
+        if dest.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            return Outcome::Exists(dest);
+        }
     }
-    match recording::zip_recording(source, &dest) {
-        Ok(summary) => Outcome::Saved {
-            path: dest,
-            summary,
-        },
-        Err(e) => Outcome::Failed(format!("Could not save {}: {e}", dest.display())),
-    }
+    pack(source, &dest)
 }
 
 /// The whole job of a platform without a file dialog: pack the recording into the scratch folder,
@@ -155,6 +176,8 @@ pub fn source_of(st: &UiState) -> Option<PathBuf> {
 enum Phase {
     Idle,
     Working,
+    /// Waiting for the answer to "replace the existing file?": the file, and the recording for it.
+    Replace(PathBuf, PathBuf),
     Done(Outcome, Instant),
 }
 
@@ -205,6 +228,11 @@ impl SaveAs {
         matches!(*self.phase(), Phase::Working)
     }
 
+    /// A job runs or a question about its result is open: no second one starts.
+    fn locked(&self) -> bool {
+        matches!(*self.phase(), Phase::Working | Phase::Replace(..))
+    }
+
     /// [`source_of`] without looking at the disk every frame.
     fn source(&mut self, st: &UiState) -> Option<PathBuf> {
         if let Some(s) = st.recording_span.as_ref().filter(|s| s.dir.is_dir()) {
@@ -222,17 +250,31 @@ impl SaveAs {
 
     /// Opens the dialog (or hands the zip over: `action`) and packs the recording, on a thread.
     fn start(&mut self, ctx: &egui::Context, source: PathBuf, action: usize) {
+        let target = self.target.clone();
+        let job_source = source.clone();
+        self.spawn(ctx, source, move || match &target {
+            Target::Dialog(d) => run_job(d.as_ref(), &job_source),
+            Target::Export(e) => run_export(e.as_ref(), action, &job_source),
+        });
+    }
+
+    /// Runs `job` on a thread and files its outcome: nothing for a cancel, the question for an
+    /// existing file (`source` is what the answer packs), else the result next to the button.
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        source: PathBuf,
+        job: impl FnOnce() -> Outcome + Send + 'static,
+    ) {
         *self.phase() = Phase::Working;
-        let (target, phase, ctx) = (self.target.clone(), self.phase.clone(), ctx.clone());
+        let (phase, ctx) = (self.phase.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("wabbit-save-zip".into())
             .spawn(move || {
-                let outcome = match &target {
-                    Target::Dialog(d) => run_job(d.as_ref(), &source),
-                    Target::Export(e) => run_export(e.as_ref(), action, &source),
-                };
+                let outcome = job();
                 *phase.lock().unwrap_or_else(|e| e.into_inner()) = match outcome {
                     Outcome::Cancelled => Phase::Idle,
+                    Outcome::Exists(dest) => Phase::Replace(dest, source),
                     o => Phase::Done(o, Instant::now()),
                 };
                 ctx.request_repaint();
@@ -250,13 +292,14 @@ impl SaveAs {
     pub fn controls(&mut self, ui: &mut Ui, st: &UiState, recording: bool) {
         let source = self.source(st);
         let busy = self.busy();
+        let locked = self.locked();
         let buttons: Vec<(&str, &str)> = match &self.target {
             Target::Dialog(_) => vec![(BUTTON, BUTTON_TIP)],
             Target::Export(e) => e.actions().iter().map(|a| (a.label, a.tip)).collect(),
         };
         for (i, (label, tip)) in buttons.into_iter().enumerate() {
             let label = if busy { BUTTON_BUSY } else { label };
-            let r = ui.add_enabled(source.is_some() && !busy, egui::Button::new(label));
+            let r = ui.add_enabled(source.is_some() && !locked, egui::Button::new(label));
             let r = r.on_hover_text(if source.is_some() {
                 tip
             } else {
@@ -286,8 +329,65 @@ impl SaveAs {
         }
     }
 
-    /// The warning, while it is open. Call it once per frame.
+    /// The warning and the question about an existing file, while they are open. Call it once per
+    /// frame.
     pub fn dialog(&mut self, ctx: &egui::Context, st: &UiState, recording: bool) {
+        self.warning(ctx, st, recording);
+        self.replace_question(ctx);
+    }
+
+    /// "Replace the existing file?": Replace packs into it, Cancel (or Escape) leaves it alone.
+    fn replace_question(&mut self, ctx: &egui::Context) {
+        let dest = match &*self.phase() {
+            Phase::Replace(d, _) => d.clone(),
+            _ => return,
+        };
+        let mut answer = None;
+        let modal = egui::Modal::new(Id::unique("replace_zip_modal")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(REPLACE_TITLE);
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(dest.display().to_string()).strong()).wrap());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(REPLACE_TEXT)).wrap());
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(REPLACE_YES).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(REPLACE_NO).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            self.answer_replace(ctx, yes);
+        }
+    }
+
+    /// The answer to the question about an existing file: `true` packs into it, `false` leaves it.
+    fn answer_replace(&mut self, ctx: &egui::Context, yes: bool) {
+        // the lock is held only inside this block: `spawn` takes it again
+        let asked = {
+            let mut phase = self.phase();
+            match &*phase {
+                Phase::Replace(dest, source) => {
+                    let asked = (dest.clone(), source.clone());
+                    *phase = Phase::Idle;
+                    Some(asked)
+                }
+                _ => None, // no question was open: nothing changes
+            }
+        };
+        if let (true, Some((dest, source))) = (yes, asked) {
+            self.spawn(ctx, source.clone(), move || pack(&source, &dest));
+        }
+    }
+
+    fn warning(&mut self, ctx: &egui::Context, st: &UiState, recording: bool) {
         if !self.warn {
             return;
         }
@@ -327,7 +427,8 @@ impl SaveAs {
     }
 }
 
-/// The words, colour and tooltip for the result of a save. [`Outcome::Cancelled`] never reaches it.
+/// The words, colour and tooltip for the result of a save. [`Outcome::Cancelled`] and
+/// [`Outcome::Exists`] never reach it.
 fn result_text(o: &Outcome) -> (String, egui::Color32, String) {
     match o {
         Outcome::Saved { path, summary } => (
@@ -354,7 +455,7 @@ fn result_text(o: &Outcome) -> (String, egui::Color32, String) {
             ),
         ),
         Outcome::Failed(why) => ("Not saved".into(), BAD, why.clone()),
-        Outcome::Cancelled => (String::new(), MUTED, String::new()),
+        Outcome::Cancelled | Outcome::Exists(_) => (String::new(), MUTED, String::new()),
     }
 }
 
@@ -436,6 +537,34 @@ mod tests {
         assert!(base.join("typed.zip").is_file() && !base.join("typed").exists());
         let o = run_job(&Fake::new(None), &dir);
         assert_eq!(o, Outcome::Cancelled);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_existing_file_that_only_got_the_extension_from_us_is_asked_about_first() {
+        let (base, dir) = log_dir_with_recording("exists", "20261212_003012");
+        std::fs::write(base.join("typed.zip"), "old report").unwrap();
+        // typed without extension: `typed.zip` is not what the dialog saw – we ask, nothing is written
+        let o = run_job(&Fake::new(Some(base.join("typed"))), &dir);
+        assert_eq!(o, Outcome::Exists(base.join("typed.zip")));
+        assert_eq!(
+            std::fs::read_to_string(base.join("typed.zip")).unwrap(),
+            "old report"
+        );
+        // typed with the extension: the dialog asked about that name already, so it is written
+        let o = run_job(&Fake::new(Some(base.join("typed.zip"))), &dir);
+        assert!(matches!(&o, Outcome::Saved { .. }), "{o:?}");
+        assert_ne!(
+            std::fs::read(base.join("typed.zip")).unwrap(),
+            b"old report"
+        );
+        // a folder of that name is no question: packing fails with the reason
+        std::fs::create_dir(base.join("folder.zip")).unwrap();
+        let o = run_job(&Fake::new(Some(base.join("folder"))), &dir);
+        assert!(
+            matches!(&o, Outcome::Failed(m) if m.contains("folder.zip")),
+            "{o:?}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -732,6 +861,65 @@ mod tests {
         let _ = frame(&ctx, |_| s.dialog(&ctx, &st, false));
         assert!(!s.warn);
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn wait_until_not_working(s: &SaveAs) {
+        let t0 = Instant::now();
+        while s.busy() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!s.busy(), "the job did not finish in time");
+    }
+
+    #[test]
+    fn the_question_about_an_existing_file_names_it_and_replace_or_cancel_decides() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let st = UiState::default();
+        let (base, dir) = log_dir_with_recording("replace", "20261212_003012");
+        let old = base.join("typed.zip");
+        std::fs::write(&old, "old report").unwrap();
+        let mut s = SaveAs::new(Arc::new(Fake::new(Some(base.join("typed")))));
+        // no question open: nothing drawn
+        let shapes = frame(&ctx, |_| s.dialog(&ctx, &st, false));
+        assert!(!texts(&shapes).contains(&REPLACE_TITLE.to_string()));
+        // the job found the file: nothing written, the question is open, no second save can start
+        s.start(&ctx, dir.clone(), 0);
+        wait_until_not_working(&s);
+        assert!(matches!(&*s.phase(), Phase::Replace(d, _) if *d == old));
+        assert!(s.locked() && !s.busy());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old report");
+        // the question names the file and both answers
+        let shapes = frame(&ctx, |_| s.dialog(&ctx, &st, false));
+        let t = texts(&shapes);
+        for want in [
+            REPLACE_TITLE,
+            REPLACE_TEXT,
+            REPLACE_YES,
+            REPLACE_NO,
+            &old.display().to_string(),
+        ] {
+            assert!(t.contains(&want.to_string()), "{want}: {t:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old report");
+        // Cancel: the old file stays, the button is free again, no result is shown
+        s.answer_replace(&ctx, false);
+        assert!(matches!(&*s.phase(), Phase::Idle) && !s.locked());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old report");
+        // a second try, now answered with Replace: the zip is written over it
+        s.start(&ctx, dir, 0);
+        wait_until_not_working(&s);
+        s.answer_replace(&ctx, true);
+        wait_until_not_working(&s);
+        assert!(
+            matches!(&*s.phase(), Phase::Done(Outcome::Saved { path, .. }, _) if *path == old),
+            "not replaced"
+        );
+        assert_eq!(&std::fs::read(&old).unwrap()[..2], b"PK");
+        // an answer without a question changes nothing
+        s.answer_replace(&ctx, true);
+        assert!(matches!(&*s.phase(), Phase::Done(..)));
         let _ = std::fs::remove_dir_all(&base);
     }
 
