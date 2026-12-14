@@ -159,6 +159,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
 - **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
 
+### Output of the helper programs on Linux
+
+- `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

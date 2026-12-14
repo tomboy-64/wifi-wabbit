@@ -2,7 +2,9 @@
 //! returns its stdout. Used only for *reading* settings, never for changing them.
 //!
 //! Stdout is drained in a thread while we wait, so output larger than the pipe
-//! buffer cannot make the child block (and then look like a timeout).
+//! buffer cannot make the child block (and then look like a timeout). It is taken as bytes and
+//! converted with replacement characters: a value that is not valid UTF-8 (a name from the
+//! network) costs that character, not the whole output.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -31,11 +33,11 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn drain<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
     thread::spawn(move || {
-        let mut s = String::new();
+        let mut bytes = Vec::new();
         if let Some(mut r) = r {
-            let _ = r.read_to_string(&mut s);
+            let _ = r.read_to_end(&mut bytes); // what was read before an error still counts
         }
-        s
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
@@ -111,6 +113,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.len(), 1_048_576);
+    }
+
+    #[test]
+    fn output_that_is_not_utf8_keeps_everything_else() {
+        // 0xFF is no UTF-8 at all; before, the whole output became an empty string
+        let out = run("sh", &["-c", "printf 'ok\\377more'"], DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(out, "ok\u{FFFD}more");
+        // a truncated multi-byte sequence at the very end
+        let out = run("sh", &["-c", "printf 'x\\303'"], DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(out, "x\u{FFFD}");
     }
 
     #[test]
