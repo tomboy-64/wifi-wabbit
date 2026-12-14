@@ -217,6 +217,15 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 - Every point of the Errors graph is taken over a window of at least one second instead of one 500 ms poll: one dropped packet is 1 per second on two points, not 2 per second on one, and a driver that updates its counters once a second no longer draws 0, 2n, 0, 2n. A counter that restarted inside the window leaves a gap, as before. The CSV is unchanged (raw counters).
 
+### HTTPS check
+
+- The online check takes `https://` URLs. TLS is rustls with the `ring` provider and the root certificates of `webpki-roots` (built into the program, not the system store); TLS 1.2 and 1.3, HTTP/1.1. The new crates (rustls, ring, rustls-webpki, webpki-roots and their small helpers) are in `Cargo.lock` and `docs/THIRD-PARTY-LICENSES.md`.
+- The check wants a time, so every outcome that is not a timeout counts. A handshake that is not accepted (unknown issuer, other name, expired certificate or a clock that is off, an alert, a server that does not speak TLS) is `tls_error` with the time it took and the reason in `detail`; it is orange like an answer with another code, not red, and a series keeps trying. The table cell reads `TLS error · 31 ms`.
+- After the connection is open, the handshake, the request and the status line share one limit of 5 s (before, `http://` had 5 s for the write and 5 s for every read); a write that times out is a `timeout`, not "no valid answer".
+- The `Host` header leaves out the default port of the scheme (443 for `https://`).
+- `docs/CSV.md` (columns `url`, `outcome`, `duration_ms`, `status`, and the notes on reading a series), the README, ARCHITECTURE (D1, limits) and the tooltips of the online check say how HTTPS and `tls_error` read.
+- Tests: loopback servers with a test CA (`crates/core/testdata/tls`, made by `generate.sh`, valid until 2126): trusted certificate (name and IP address), another status over TLS, an unknown issuer, another name, a server that speaks plain HTTP, a server that closes at once, the time limit of a silent server.
+
 ## 0.8.15
 
 ### Security row

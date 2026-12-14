@@ -265,7 +265,7 @@ fn finish_http(env: &CheckEnv, job: &Job, last: Option<ProbeOutcome>, reached_ms
     if !cancelled {
         let level = if outcome.is_ok() {
             LogLevel::Info
-        } else if outcome.is_response() {
+        } else if outcome.is_answer() {
             LogLevel::Warn
         } else {
             LogLevel::Error

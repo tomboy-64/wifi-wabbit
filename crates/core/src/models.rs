@@ -468,6 +468,10 @@ pub enum ProbeOutcome {
     TcpRefused {
         duration_ms: u32,
     },
+    /// The TCP connection was made, but the TLS handshake was not accepted (an unknown issuer, a
+    /// wrong name, an expired certificate or a clock that is off, an alert, a server that does not
+    /// speak TLS). Something answered and the time is a result – the check just did not get the
+    /// expected answer. `detail` is the reason.
     TlsError {
         duration_ms: u32,
         detail: String,
@@ -493,6 +497,13 @@ impl ProbeOutcome {
             self,
             ProbeOutcome::Ok { .. } | ProbeOutcome::Response { .. }
         )
+    }
+    /// Something in the path answered, so the time is a result: an HTTP answer (expected or not)
+    /// or a TLS handshake that was not accepted. Only the expected answer is green; the rest of
+    /// these is yellow. A timeout, a failed name lookup, a refused connection and an unreadable
+    /// answer are not an answer.
+    pub fn is_answer(&self) -> bool {
+        self.is_response() || matches!(self, ProbeOutcome::TlsError { .. })
     }
     /// Same result as `other` for the purpose of "has it changed": the kind and, for an
     /// HTTP answer, the status code – not the time it took.
@@ -527,7 +538,7 @@ impl ProbeOutcome {
             }
             ProbeOutcome::DnsError { .. } => "DNS error".into(),
             ProbeOutcome::TcpRefused { .. } => "refused".into(),
-            ProbeOutcome::TlsError { .. } => "TLS error".into(),
+            ProbeOutcome::TlsError { duration_ms, .. } => format!("TLS error · {duration_ms} ms"),
             ProbeOutcome::Timeout { .. } => "timeout".into(),
             ProbeOutcome::HttpError { rtt_ms: 0, .. } => "invalid URL".into(),
             ProbeOutcome::HttpError { .. } => "no valid answer".into(),
@@ -621,6 +632,25 @@ mod tests {
         assert!(ok.is_ok() && !r504.is_ok());
         assert!(ok.is_response() && r504.is_response());
         assert!(!ProbeOutcome::Timeout { after_ms: 1 }.is_response());
+        // a TLS handshake that was not accepted is an answer with a time, but no HTTP answer
+        let tls = ProbeOutcome::TlsError {
+            duration_ms: 31,
+            detail: "invalid peer certificate: UnknownIssuer".into(),
+        };
+        assert!(tls.is_answer() && !tls.is_response() && !tls.is_ok());
+        assert_eq!(tls.short(), "TLS error · 31 ms");
+        assert!(r504.is_answer() && ok.is_answer());
+        for no_answer in [
+            ProbeOutcome::Timeout { after_ms: 1 },
+            ProbeOutcome::DnsError { duration_ms: 1 },
+            ProbeOutcome::TcpRefused { duration_ms: 1 },
+            ProbeOutcome::HttpError {
+                status: 0,
+                rtt_ms: 1,
+            },
+        ] {
+            assert!(!no_answer.is_answer(), "{no_answer:?}");
+        }
         assert_eq!(r504.code(), "response");
         assert_eq!(r504.http_status(), Some(504));
     }

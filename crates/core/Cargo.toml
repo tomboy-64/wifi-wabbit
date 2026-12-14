@@ -11,4 +11,6 @@ workspace = true
 
 [dependencies]
 jiff.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
 flate2 = "1.1.11"

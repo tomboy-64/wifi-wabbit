@@ -8,14 +8,22 @@
 //!
 //! * **DNS runs through the system resolver** (`getaddrinfo`) and cannot be bound to an
 //!   interface; with a differing default route, name resolution may take another path.
-//! * **`http://` only.** HTTPS would mean a TLS stack (e.g. rustls); until then `https://`
-//!   is honestly reported as "not implemented".
+//! * **`http://` and `https://`.** HTTPS runs TLS (rustls, see [`tls`]) over the same socket; what
+//!   the check wants is a *time*, so every outcome that is not a timeout counts: a certificate
+//!   that is not accepted is a [`ProbeOutcome::TlsError`] with the time it took, not a failure
+//!   to measure.
+//! * **After the connection is open, one limit** ([`TIMEOUT`]) covers everything: the TLS
+//!   handshake, the request and the status line.
+
+mod tls;
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use rustls::ClientConfig;
 
 use crate::models::ProbeOutcome;
 
@@ -41,7 +49,7 @@ pub struct Url {
     pub path: String,
 }
 
-/// Splits `http://host[:port][/path][?query][#fragment]`. The authority ends at the first of `/`,
+/// Splits `http[s]://host[:port][/path][?query][#fragment]`. The authority ends at the first of `/`,
 /// `?` and `#`; `path` is what the request line carries – the path and the query, `/` when both
 /// are missing (`http://host?x=1` asks for `/?x=1`); a fragment is never sent. A control
 /// character or a space in the host or the path is refused, so nothing of the URL can end a line
@@ -96,7 +104,7 @@ fn build_request(u: &Url) -> String {
     } else {
         u.host.clone()
     };
-    let host_hdr = if u.port == 80 {
+    let host_hdr = if u.port == if u.https { 443 } else { 80 } {
         host
     } else {
         format!("{host}:{}", u.port)
@@ -105,6 +113,51 @@ fn build_request(u: &Url) -> String {
         "GET {} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: wifi-wabbit\r\nAccept: */*\r\nConnection: close\r\n\r\n",
         u.path
     )
+}
+
+/// The connected socket with one deadline for everything that is read or written on it: before
+/// every step the socket's own time limit is set to what is left, so a server that answers a bit at
+/// a time cannot hold the check up for longer than [`TIMEOUT`] altogether.
+struct Limited {
+    sock: TcpStream,
+    deadline: Instant,
+}
+
+impl Limited {
+    fn new(sock: TcpStream) -> Self {
+        Self::until(sock, Instant::now() + TIMEOUT)
+    }
+
+    fn until(sock: TcpStream, deadline: Instant) -> Self {
+        Limited { sock, deadline }
+    }
+
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+impl Read for Limited {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.sock.set_read_timeout(Some(self.left()?))?;
+        self.sock.read(buf)
+    }
+}
+
+impl Write for Limited {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.sock.set_write_timeout(Some(self.left()?))?;
+        self.sock.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.sock.flush()
+    }
 }
 
 fn ms(t: Instant) -> u32 {
@@ -164,8 +217,18 @@ pub fn run_report_with(
     resolver: Option<&Resolver>,
     url: &str,
 ) -> (ProbeOutcome, Option<u32>) {
+    run_report_tls(connect, resolver, url, None)
+}
+
+/// [`run_report_with`] with another TLS configuration than the default one (tests: a CA of their own).
+fn run_report_tls(
+    connect: Connector<'_>,
+    resolver: Option<&Resolver>,
+    url: &str,
+    tls: Option<&Arc<ClientConfig>>,
+) -> (ProbeOutcome, Option<u32>) {
     let mut dns_ms = None;
-    let outcome = run_inner(connect, resolver, url, &mut dns_ms);
+    let outcome = run_inner(connect, resolver, url, tls, &mut dns_ms);
     (outcome, dns_ms)
 }
 
@@ -173,21 +236,38 @@ fn run_inner(
     connect: Connector<'_>,
     resolver: Option<&Resolver>,
     url: &str,
+    tls: Option<&Arc<ClientConfig>>,
     dns_ms: &mut Option<u32>,
 ) -> ProbeOutcome {
     let t0 = Instant::now();
+    let invalid_url = ProbeOutcome::HttpError {
+        status: 0,
+        rtt_ms: 0,
+    }; // rtt 0 = invalid URL
     let Some(u) = parse_url(url) else {
-        return ProbeOutcome::HttpError {
-            status: 0,
-            rtt_ms: 0,
-        }; // 0 = invalid URL
+        return invalid_url;
     };
-    if u.https {
-        return ProbeOutcome::TlsError {
-            duration_ms: 0,
-            detail: "HTTPS not implemented in this build".into(),
+    // for HTTPS: what the certificate is checked against, and the configuration to do it with
+    let secure = if u.https {
+        let Some(name) = tls::server_name(&u.host) else {
+            return invalid_url; // a host that is neither a DNS name nor an address
         };
-    }
+        let config = match tls {
+            Some(c) => Ok(c.clone()),
+            None => tls::default_config(),
+        };
+        match config {
+            Ok(c) => Some((c, name)),
+            Err(detail) => {
+                return ProbeOutcome::TlsError {
+                    duration_ms: ms(t0),
+                    detail,
+                };
+            }
+        }
+    } else {
+        None
+    };
     let t_dns = Instant::now();
     let resolved = resolve_with(resolver, &u.host, u.port);
     if resolved.is_ok() && u.host.parse::<IpAddr>().is_err() {
@@ -213,7 +293,7 @@ fn run_inner(
             Err(e) => last = Some(e),
         }
     }
-    let Some(mut s) = stream else {
+    let Some(s) = stream else {
         return match last.map(|e| e.kind()) {
             Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
                 ProbeOutcome::Timeout { after_ms: ms(t0) }
@@ -223,14 +303,45 @@ fn run_inner(
             },
         };
     };
-    let _ = s.set_read_timeout(Some(TIMEOUT));
-    let _ = s.set_write_timeout(Some(TIMEOUT));
+    let io = Limited::new(s);
     let req = build_request(&u);
-    if s.write_all(req.as_bytes()).is_err() {
-        return ProbeOutcome::HttpError {
-            status: 0,
-            rtt_ms: ms(t0),
-        };
+    match secure {
+        None => {
+            let mut io = io;
+            exchange(&mut io, &req, &u.path, t0)
+        }
+        Some((config, name)) => match tls::handshake(&config, name, io) {
+            Ok(mut session) => exchange(&mut session, &req, &u.path, t0),
+            Err(tls::Failure::Timeout) => ProbeOutcome::Timeout { after_ms: ms(t0) },
+            Err(tls::Failure::Refused(detail)) => ProbeOutcome::TlsError {
+                duration_ms: ms(t0),
+                detail,
+            },
+        },
+    }
+}
+
+/// Sends the request and reads the status line (plain or through TLS).
+fn exchange<S: Read + Write>(s: &mut S, req: &str, path: &str, t0: Instant) -> ProbeOutcome {
+    // What an I/O error means: no time left, a TLS error (a rejected certificate, an alert of the
+    // server) or just no usable answer.
+    let failed = |e: &io::Error| {
+        if tls::is_timeout(e) {
+            ProbeOutcome::Timeout { after_ms: ms(t0) }
+        } else if let Some(detail) = tls::detail_of(e) {
+            ProbeOutcome::TlsError {
+                duration_ms: ms(t0),
+                detail,
+            }
+        } else {
+            ProbeOutcome::HttpError {
+                status: 0,
+                rtt_ms: ms(t0),
+            }
+        }
+    };
+    if let Err(e) = s.write_all(req.as_bytes()).and_then(|()| s.flush()) {
+        return failed(&e);
     }
     // Only the status line matters – do not load the body.
     let mut buf = [0u8; 256];
@@ -239,27 +350,14 @@ fn run_inner(
         match s.read(&mut buf[n..]) {
             Ok(0) => break,
             Ok(k) => n += k,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return ProbeOutcome::Timeout { after_ms: ms(t0) };
-            }
-            Err(_) => {
-                return ProbeOutcome::HttpError {
-                    status: 0,
-                    rtt_ms: ms(t0),
-                };
-            }
+            Err(e) => return failed(&e),
         }
     }
     let rtt_ms = ms(t0);
     let Some(status) = parse_status(&buf[..n]) else {
         return ProbeOutcome::HttpError { status: 0, rtt_ms };
     };
-    classify(status, &u.path, rtt_ms)
+    classify(status, path, rtt_ms)
 }
 
 pub fn parse_status(head: &[u8]) -> Option<u16> {
@@ -596,14 +694,197 @@ mod tests {
     }
 
     #[test]
-    fn https_and_broken_urls_are_reported_honestly() {
-        assert!(matches!(
-            go("https://example.org/"),
-            ProbeOutcome::TlsError { .. }
-        ));
+    fn broken_urls_are_reported_honestly() {
         assert!(matches!(
             go("kaputt"),
-            ProbeOutcome::HttpError { status: 0, .. }
+            ProbeOutcome::HttpError {
+                status: 0,
+                rtt_ms: 0
+            }
         ));
+        // a host that is no DNS name and no address cannot be checked against a certificate
+        assert!(matches!(
+            go("https://a%b/"),
+            ProbeOutcome::HttpError {
+                status: 0,
+                rtt_ms: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn the_host_header_leaves_out_the_default_port_of_the_scheme() {
+        let host = |u: &str| {
+            build_request(&parse_url(u).unwrap())
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(host("http://example.org/"), "Host: example.org");
+        assert_eq!(host("http://example.org:443/"), "Host: example.org:443");
+        assert_eq!(host("https://example.org/"), "Host: example.org");
+        assert_eq!(host("https://example.org:80/"), "Host: example.org:80");
+        assert_eq!(host("https://[::1]:8443/"), "Host: [::1]:8443");
+        assert_eq!(parse_url("https://example.org/").unwrap().port, 443);
+    }
+
+    // ---- HTTPS against a local TLS server with a CA of its own (testdata/tls) ----
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::{RootCertStore, ServerConfig, ServerConnection};
+
+    const CA: &[u8] = include_bytes!("../testdata/tls/ca.der");
+    const LEAF: &[u8] = include_bytes!("../testdata/tls/leaf.der");
+    const LEAF_KEY: &[u8] = include_bytes!("../testdata/tls/leaf.key.der");
+
+    fn ring() -> Arc<rustls::crypto::CryptoProvider> {
+        tls::provider()
+    }
+
+    /// The client side of the tests: trusts the test CA and nothing else.
+    fn trusting_the_test_ca() -> Arc<ClientConfig> {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(CA)).unwrap();
+        Arc::new(
+            ClientConfig::builder_with_provider(ring())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }
+
+    /// `probe.test` is no real name: every name goes to the loopback address.
+    fn to_loopback() -> Resolver {
+        Arc::new(|_, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]))
+    }
+
+    /// A TLS server for one connection (certificate for `probe.test` and `127.0.0.1`): finishes the
+    /// handshake, reads the request, sends `reply`. Returns its port.
+    fn tls_server(reply: &'static [u8]) -> u16 {
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(ring())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(LEAF)],
+                    PrivateKeyDer::from(PrivatePkcs8KeyDer::from(LEAF_KEY)),
+                )
+                .unwrap(),
+        );
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut sock, _)) = l.accept() {
+                let mut conn = ServerConnection::new(config).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+                let mut b = [0u8; 512];
+                let n = tls.read(&mut b).unwrap_or(0);
+                if n > 0 {
+                    // the request must be built correctly, and the port is in the Host header
+                    assert!(
+                        std::str::from_utf8(&b[..n])
+                            .unwrap()
+                            .starts_with("GET /generate_204 HTTP/1.1\r\nHost: "),
+                    );
+                    let _ = tls.write_all(reply);
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        port
+    }
+
+    fn https(url: &str, config: Option<&Arc<ClientConfig>>) -> (ProbeOutcome, Option<u32>) {
+        run_report_tls(&connect_unbound, Some(&to_loopback()), url, config)
+    }
+
+    #[test]
+    fn https_with_a_certificate_that_is_trusted_is_an_answer_like_http() {
+        let cfg = trusting_the_test_ca();
+        let p = tls_server(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+        let (o, dns) = https(&format!("https://probe.test:{p}/generate_204"), Some(&cfg));
+        assert!(o.is_ok(), "{o:?}");
+        assert!(dns.is_some(), "the name was looked up");
+        // an address instead of a name: the certificate has it as an IP address entry
+        let p = tls_server(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let (o, dns) = https(&format!("https://127.0.0.1:{p}/generate_204"), Some(&cfg));
+        assert!(o.is_ok(), "{o:?}");
+        assert_eq!(dns, None);
+        // another code is a result with its code, as with http://
+        let p = tls_server(b"HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\n");
+        let (o, _) = https(&format!("https://probe.test:{p}/generate_204"), Some(&cfg));
+        assert!(
+            matches!(o, ProbeOutcome::Response { status: 302, .. }),
+            "{o:?}"
+        );
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_accepted_is_a_tls_error_with_its_time_and_still_an_answer() {
+        // the real roots do not know the test CA
+        let p = tls_server(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let (o, _) = https(&format!("https://probe.test:{p}/generate_204"), None);
+        let ProbeOutcome::TlsError {
+            duration_ms,
+            detail,
+        } = &o
+        else {
+            panic!("{o:?}")
+        };
+        assert!(detail.contains("UnknownIssuer"), "{detail}");
+        assert!(*duration_ms < 5000);
+        assert!(o.is_answer() && !o.is_ok() && !o.is_response());
+        assert_eq!(o.code(), "tls_error");
+        assert_eq!(o.http_status(), None);
+        assert_eq!(o.duration_ms(), *duration_ms);
+        assert!(o.short().starts_with("TLS error · "), "{}", o.short());
+        // the certificate is for probe.test, the URL names another host
+        let cfg = trusting_the_test_ca();
+        let p = tls_server(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let (o, _) = https(&format!("https://other.test:{p}/generate_204"), Some(&cfg));
+        let ProbeOutcome::TlsError { detail, .. } = &o else {
+            panic!("{o:?}")
+        };
+        assert!(detail.contains("other.test"), "{detail}");
+    }
+
+    #[test]
+    fn a_server_that_does_not_speak_tls_is_a_tls_error() {
+        // it answers the ClientHello with an HTTP reply
+        let p = serve_once(b"HTTP/1.1 400 Bad Request\r\n\r\n", false);
+        let (o, _) = https(&format!("https://probe.test:{p}/generate_204"), None);
+        assert!(matches!(o, ProbeOutcome::TlsError { .. }), "{o:?}");
+        // it closes the connection at once
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        thread::spawn(move || drop(l.accept()));
+        let (o, _) = https(&format!("https://probe.test:{p}/generate_204"), None);
+        let ProbeOutcome::TlsError { detail, .. } = &o else {
+            panic!("{o:?}")
+        };
+        assert!(detail.contains("closed"), "{detail}");
+    }
+
+    #[test]
+    fn a_silent_server_runs_into_the_time_limit_of_the_whole_exchange() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _held = l.accept().unwrap();
+        let t = Instant::now();
+        let io = Limited::until(sock, Instant::now() + Duration::from_millis(300));
+        let name = tls::server_name("probe.test").unwrap();
+        let r = tls::handshake(&trusting_the_test_ca(), name, io);
+        assert!(matches!(r, Err(tls::Failure::Timeout)));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        // a deadline that has passed stops before the socket is touched
+        let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut io = Limited::until(sock, Instant::now());
+        let e = io.read(&mut [0u8; 1]).unwrap_err();
+        assert!(tls::is_timeout(&e), "{e:?}");
+        assert!(tls::is_timeout(&io.write(b"x").unwrap_err()));
     }
 }

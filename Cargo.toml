@@ -38,6 +38,10 @@ unsafe_code = "deny"
 # Local time (`core::localtime`). Without the defaults: no `tz-fat`/`perf-inline` (size). The time zone database
 # comes from the system (zoneinfo on Linux, the concatenated one on Android) and is bundled where there is none (Windows).
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
+# TLS for the HTTPS check (`core::http_probe`): pure-Rust protocol, the `ring` crypto provider (a C/assembly build step, no
+# CMake or NASM), no aws-lc; no system certificate store – the trust anchors are bundled (webpki-roots).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 wifi-wabbit-core = { path = "crates/core" }
 wifi-wabbit-backend-sim = { path = "crates/backend-sim" }
 wifi-wabbit-backend-linux = { path = "crates/backend-linux" }

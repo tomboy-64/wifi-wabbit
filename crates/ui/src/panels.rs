@@ -1342,7 +1342,9 @@ const CHECK_ROWS_VISIBLE: usize = 30;
 
 const HTTP_BOX_TIP: &str = "HTTP check: requests the URL (below) through this adapter. Every answer is a result and shows its \
 status code and the time – the server, or a proxy of the network, was reached. Green = the expected code (204 for \
-…/generate_204, else 200), orange = another code, red = no answer (timeout, refused, DNS error).\n\
+…/generate_204, else 200), orange = another code, or (https://) a TLS handshake that was not accepted – a certificate \
+the program does not trust, a wrong name, a clock that is off – with the time it took; red = no answer (timeout, \
+refused, DNS error).\n\
 Ticked = part of every online check, automatic or by \"Check\".";
 
 const DNS_BOX_TIP: &str = "DNS check: asks every DNS server of this adapter directly for a name nobody can have cached \
@@ -1370,8 +1372,9 @@ Dot: green = usable answer, orange = the answer looks doubtful (also: the Check 
 Number: answer time in ms for a name that is not cached; \"+3 s\" = the server needed that long to answer. \
 Hover a line for the server's address and details. \"–\" = the check was not ticked when this row ran.";
 
-const URL_TIP: &str = "Address requested by the HTTP check. It should answer quickly and without content \
-(the default returns an empty 204).";
+const URL_TIP: &str = "Address requested by the HTTP check: http:// or https://. It should answer quickly and without \
+content (the default returns an empty 204). With https:// the time includes the TLS handshake; the certificate is \
+checked against the roots built into the program, not the ones of the system.";
 
 const DOMAIN_TIP: &str = "Domain for the DNS check.\n\
 Uncached: a random name below it (wabbit-<random>.<domain>). Nobody has it cached, so the resolver has to ask the \
@@ -1597,7 +1600,7 @@ fn http_cell(ui: &mut Ui, rec: Option<&ProbeRecord>) {
     };
     let color = match outcome {
         Some(o) if o.is_ok() => OK,
-        Some(o) if o.is_response() => WARN,
+        Some(o) if o.is_answer() => WARN,
         Some(_) => BAD,
         None => WARN,
     };

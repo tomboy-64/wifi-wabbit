@@ -118,6 +118,11 @@ driver; other drivers may differ):
   failure** (its last row is not `ok`) means the check never succeeded.
 * Not every `response` is a fault: `outcome = response` means the server – or a transparent proxy or
   captive portal in the Wi-Fi – **answered** with another status than expected (see `status`).
+  The same holds for `tls_error` (`https://` only): something answered, but the program did not
+  accept its certificate. The program trusts its **own list of root certificates, not the system's**,
+  so a TLS-inspecting proxy or a server with a private CA gives `tls_error` although a browser on the
+  same network is happy; a computer clock that is far off does too (`NotValidYet`, `Expired` in
+  `detail`). The time in `duration_ms` is real either way.
 * Whether a difference is a *roaming* problem needs a comparison: the same check without a roam, or
   before and after.
 * A **manual** check (`trigger = manual`) is one single try with the normal time limits (5 s HTTP,
@@ -455,11 +460,11 @@ General rules:
 | `run`, `probe_id` | int | keys (section 3); `probe_id` is the same for the whole series |
 | `tick` | int | number of the try within the series, 1 for the first (and only, for `manual`). Counted from the start of the series, so try `n` starts about `n − 1` seconds after try 1 |
 | `trigger` | text | `at start`, `after connect`, `after roam`, `manual` |
-| `url` | text | the URL asked (plain `http://` – HTTPS is not implemented) |
-| `outcome` | text | `ok` (the expected code: 204 for `…/generate_204`, else 200), `response` (an answer with **any other status**, see `status` – e.g. `302`, `418`, `504`, or the `200` of a captive portal on `generate_204`), `http_error` (an answer that is no HTTP status line, or an invalid URL), `dns_error`, `tcp_refused`, `tls_error`, `timeout` |
+| `url` | text | the URL asked, `http://` or `https://` |
+| `outcome` | text | `ok` (the expected code: 204 for `…/generate_204`, else 200), `response` (an answer with **any other status**, see `status` – e.g. `302`, `418`, `504`, or the `200` of a captive portal on `generate_204`), `http_error` (an answer that is no HTTP status line, or an invalid URL), `dns_error`, `tcp_refused`, `tls_error` (`https://` only: the TCP connection was made, but the TLS handshake was **not accepted** – an unknown issuer, another name, an expired or not-yet-valid certificate, an alert, a server that does not speak TLS; the reason is in `detail`. A **valid timing result** like `response`: something answered, only not as expected), `timeout` |
 | `detail` | text | the line shown in the UI (`204 · 24 ms`, `504 · 80 ms`, `Timeout after 1000 ms` …); text for people, parse the numeric columns instead |
-| `duration_ms` | int | start of the try until its result, **whatever the result** (answer, error or timeout); includes name resolution and connecting |
-| `status` | int | HTTP status of the answer; empty if there was none (network errors, unreadable answer, invalid URL) |
+| `duration_ms` | int | start of the try until its result, **whatever the result** (answer, error or timeout); includes name resolution and connecting and, for `https://`, the TLS handshake |
+| `status` | int | HTTP status of the answer; empty if there was none (network errors, a TLS error, unreadable answer, invalid URL) |
 | `dns_ms` | int | time the **HTTP check itself** needed to resolve the name through the system resolver (what an application experiences, caches included); empty if the lookup failed or the host is an IP address. **Not** the result of the DNS check |
 
 Reading a series: a series that ends with `ok` succeeded; every row before it is how the network
@@ -467,7 +472,8 @@ settled (*settling*, not an outage). The **time until ready** is the first `ok` 
 `ts_ms + duration_ms` minus the `ts_ms` of `tick` 1 (formula and code under "Start here"). A series
 whose last row is not `ok` ended without the expected answer; the kinds of failure in its rows say
 where it stuck (`timeout` – nothing came back; `dns_error` – the resolver; `response` – somebody
-answered, e.g. a captive portal).
+answered, e.g. a captive portal; `tls_error` – somebody answered, but not with a TLS handshake the
+program accepts).
 
 ### `active_dns` – DNS check, one row per DNS server and try
 
