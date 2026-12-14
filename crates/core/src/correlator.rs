@@ -90,8 +90,22 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     })
 }
 
-fn delta(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    Some(b?.saturating_sub(a?)) // counter reset ⇒ 0 instead of underflow
+/// How much a counter grew over `vals` (the readings that have it, oldest first). A counter that
+/// went back anywhere is followed only from there on: the station counters of Linux start again
+/// with every association, so two roams inside the window do it, and what was counted before the
+/// restart is gone. A difference across the restart would read 0 – "no retries" – for a window
+/// that had some. Fewer than two readings after the last restart show no change at all: `None`,
+/// not 0.
+fn counter_change(vals: &[u64]) -> Option<u64> {
+    let from = vals
+        .windows(2)
+        .rposition(|w| matches!(w, [a, b] if b < a))
+        .map_or(0, |i| i + 1);
+    let run = vals.get(from..)?;
+    if run.len() < 2 {
+        return None;
+    }
+    run.last()?.checked_sub(*run.first()?)
 }
 
 impl Correlator {
@@ -145,9 +159,10 @@ impl Correlator {
         median(self.rssi.iter().map(|(_, r)| *r as f64).collect())
     }
 
-    /// Creates the enriched roaming event. Must be called **before** `on_sample`
-    /// for the point in time after the roam, so that the deltas cover only
-    /// the time *before* the switch.
+    /// Creates the enriched roaming event. The counters and the RSSI cover only what was read
+    /// *before* `ts`: a sample taken at `ts` or later is the first one after the roam (a roam that
+    /// polling reconstructs from the BSSID change is stamped with the time of the sample that
+    /// shows it), so the order of this call and `on_sample` does not matter.
     pub fn on_roam(
         &mut self,
         ts: TimestampMs,
@@ -159,15 +174,14 @@ impl Correlator {
         let win: Vec<&(TimestampMs, LinkStats)> = self
             .stats
             .iter()
-            .filter(|(t, _)| *t >= ts - self.cfg.window_ms && *t <= ts)
+            .filter(|(t, _)| *t >= ts - self.cfg.window_ms && *t < ts)
             .collect();
-        // A counter's change over the window: first to last sample that has the counter at all.
-        // The last sample before a roam often has none (the station is already gone), which must
-        // not hide what the samples before it show.
+        // A counter's change over the window: first to last sample that has the counter at all
+        // (after its last restart, see `counter_change`). The last sample before a roam often has
+        // none (the station is already gone), which must not hide what the samples before it show.
         let d = |f: fn(&LinkStats) -> Option<u64>| {
-            let mut vals = win.iter().filter_map(|e| f(&e.1));
-            let first = vals.next()?;
-            delta(Some(first), vals.next_back().or(Some(first)))
+            let vals: Vec<u64> = win.iter().filter_map(|e| f(&e.1)).collect();
+            counter_change(&vals)
         };
         let retries = d(|s| s.retries);
         let rx_err = d(|s| s.rx_errors);
@@ -184,7 +198,7 @@ impl Correlator {
             .rssi
             .iter()
             .rev()
-            .find(|(t, _)| *t <= ts)
+            .find(|(t, _)| *t < ts)
             .map(|(_, r)| *r);
 
         let inferred_ft = duration_ms.and_then(|ms| match ms {
@@ -375,6 +389,72 @@ mod tests {
             c.on_roam(30_000, A, B, None, None).0.beacon_loss_before,
             Some(1)
         );
+    }
+
+    #[test]
+    fn a_counter_is_followed_from_its_last_restart() {
+        assert_eq!(counter_change(&[]), None);
+        assert_eq!(counter_change(&[5]), None); // one reading is no change
+        assert_eq!(counter_change(&[7, 7]), Some(0)); // standing still is a change of 0
+        assert_eq!(counter_change(&[1, 2, 5]), Some(4));
+        assert_eq!(counter_change(&[500, 520, 4, 9]), Some(5)); // restarted once
+        assert_eq!(counter_change(&[10, 4, 9, 2, 3]), Some(1)); // restarted twice
+        assert_eq!(counter_change(&[500, 520, 4]), None); // one reading after the restart
+        assert_eq!(counter_change(&[10, 20, 3]), None);
+        assert_eq!(counter_change(&[10, 4, 9, 2]), None);
+    }
+
+    #[test]
+    fn a_counter_that_restarted_inside_the_window_does_not_read_as_no_retries() {
+        // Linux: the station counters start again with every association, two roams within
+        // 10 s leave samples of both in the window.
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(21_000, Some(-60), stats(500, 3, 1));
+        c.on_sample(24_000, Some(-60), stats(520, 3, 1));
+        c.on_sample(27_000, Some(-60), stats(4, 0, 0)); // the new association
+        c.on_sample(29_000, Some(-60), stats(9, 0, 0));
+        let (ev, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!(ev.retries_before, Some(5));
+        assert_eq!(ev.rx_errors_before, Some(0));
+        assert_eq!(ev.beacon_loss_before, Some(0));
+        assert!(
+            ev.finding
+                .starts_with("Roam preceded by 5 retries and 0 rx_errors")
+        );
+
+        // one reading since the restart is not enough to say anything: unknown, not 0
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        c.on_sample(24_000, Some(-60), stats(520, 3, 1));
+        c.on_sample(29_000, Some(-60), stats(4, 0, 0));
+        let (ev, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!(ev.retries_before, None);
+        assert_eq!(ev.rx_errors_before, None);
+        assert_eq!(ev.beacon_loss_before, None);
+        assert_eq!(
+            ev.finding,
+            "Roam without counter data available, RSSI -60 dBm"
+        );
+    }
+
+    #[test]
+    fn a_sample_taken_at_the_time_of_the_roam_is_not_before_it() {
+        // Without an event source the roam is found on the sample that shows the new AP, and
+        // is stamped with that sample's time; its counters have started again.
+        let before = |c: &mut Correlator| {
+            c.on_sample(21_000, Some(-70), stats(100, 0, 0));
+            c.on_sample(29_500, Some(-75), stats(160, 0, 0));
+        };
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        before(&mut c);
+        c.on_sample(30_000, Some(-48), stats(2, 0, 0)); // already the new AP
+        let (ev, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!(ev.retries_before, Some(60));
+        assert_eq!(ev.rssi_before, Some(-75));
+        // the same with the call the other way round
+        let mut c = Correlator::new(CorrelatorConfig::default());
+        before(&mut c);
+        let (ev2, _) = c.on_roam(30_000, A, B, None, None);
+        assert_eq!((ev2.retries_before, ev2.rssi_before), (Some(60), Some(-75)));
     }
 
     #[test]

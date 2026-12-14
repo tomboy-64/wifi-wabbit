@@ -16,7 +16,7 @@ The technical foundation is a platform-neutral Rust core (`wifi-wabbit-core`) th
 
 | Component | Status |
 |---|---|
-| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 173 unit tests and 7 generated-input tests (`tests/parser_input.rs`) green (incl. the memory of the connected SSID's access points, the shared HTTP probe `http_probe`, used by Linux and Windows, the active DNS check `dns_probe`, the grouping of checks started together into one run, the window and clock of the series after a connect, the break list, the retention while recording) |
+| `core`: models, traits, `ie_parser`, `correlator`, `sink`, `monitor` | **implemented**, 176 unit tests and 7 generated-input tests (`tests/parser_input.rs`) green (incl. the memory of the connected SSID's access points, the shared HTTP probe `http_probe`, used by Linux and Windows, the active DNS check `dns_probe`, the grouping of checks started together into one run, the window and clock of the series after a connect, the break list, the retention while recording) |
 | `backend-sim`: simulation backend with Desktop and Android profiles | **implemented** (UI development, demo, gap presentation); 36 integration tests drive the real `Monitor` (online check and DNS check at start, the ticked checks and the single "Check" request, HTTP and DNS of one run in one row, AP memory, the CSV keys and link columns of a roam and its two checks, where a recording says its files are; 9 of them with a scripted probe and a short clock: retry until the expected code, a change of code restarting the window, the cap, a broken link ending with its last row, a slow attempt as a timeout, the manual check as one attempt, DNS asking only the servers that have not answered, the row without a server, Stop waiting for a running series) |
 | `ui`: egui interface (continuous 1–3 column layout, text zoom, nothing ever hidden), 77 tests | **implemented**, visually checked under Xvfb at 320 – 1900 px width, including 130 % zoom and a 360 px-high landscape window |
 | `apps/desktop`: Windows/Linux entry point | **implemented**; Linux built and started; the Windows target is type-checked and has never been started on Windows |
@@ -167,7 +167,7 @@ ActiveProbe (own thread, bound to adapter) ──────┘──► UI car
                     └──► *_active_probes.csv  (separate file, never in passive tables)
 ```
 
-The correlator keeps a sliding window (default 10 s **before** the event) and enriches it with counter deltas and the last RSSI. Only this turns "the BSSID changed" into a finding ("switch after 4 retries and 2 rx_errors, no beacon loss before"). Note: the previous version said "±10 s"; a window **after** the roam is not possible without delaying the finding. Trailing values (e.g. the first probe result) are therefore referenced via `probe_id` instead of being searched in the window.
+The correlator keeps a sliding window (default 10 s **before** the event) and enriches it with counter deltas and the last RSSI. Only this turns "the BSSID changed" into a finding ("switch after 4 retries and 2 rx_errors, no beacon loss before"). A window **after** the roam is not possible without delaying the finding. A sample taken at the time of the roam is the first one after it and is not in the window (a roam that polling reconstructs from the BSSID change is stamped with the time of the sample that shows the new AP). A counter that went back inside the window – on Linux the station counters start again with every association, so two roams within 10 s do it – is followed from its last restart on; with fewer than two readings after it the delta is unknown (`None`), not 0. Trailing values (e.g. the first probe result) are therefore referenced via `probe_id` instead of being searched in the window.
 
 ### 1.6 The "not measurable" principle (binding)
 
@@ -175,7 +175,7 @@ What a platform does not deliver is `None` (counters) or `Feature::NotMeasurable
 
 - **UI:** shows "not measurable" (italic, grey). Capability chips are the letter as ordinary grey text of the row followed by a bold mark: green check (offered), red cross (not offered), blue `?` (not measurable); `~k` = inference, not a measurement (not produced so far). The check and the cross are drawn as lines, the bold `?` by a second pass one pixel to the right (egui ships no bold font). A dotted underline marks the tooltip, here and on channels, band entries and the two column heads.
 - **CSV:** empty cell, no field that suggests a measurement that does not exist.
-- **Correlator:** missing counters stay `None`; the finding text says "ohne verfügbare Zählerdaten" ("without available counter data").
+- **Correlator:** missing counters stay `None`; the finding text says "Roam without counter data available".
 
 Mapping of the seven NetHawk functional areas:
 

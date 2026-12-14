@@ -230,6 +230,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 - `guid_from_str` accepts hex digits only in every field; before, a leading `+` (which `from_str_radix` takes) passed. The adapter ids come from the operating system, so no real id was affected.
 
+### Roaming findings: counters from their last restart
+
+- A counter that went back inside the 10 s before a roam is followed from its last restart on. On Linux the station counters (`retries`, `beacon_loss`) start again with every association, so two roams within 10 s left the difference across the restart at 0 and the finding said "Roam preceded by 0 retries" although there were some. With fewer than two readings after the restart, `retries_before`, `rx_errors_before` and `beacon_loss_before` are empty (a window with a single reading is empty too; it was 0).
+- A sample taken at the time of the roam is no longer part of its window. A roam that polling reconstructs from the BSSID change (no event source) is stamped with the time of the sample that shows the new AP, whose counters had started again; the counters and `rssi_before` now come from the samples before it.
+- `docs/CSV.md` (the three columns of `roaming`) and ARCHITECTURE say how an empty cell and a restarted counter read; the remark about the finding text in ARCHITECTURE is in English.
+- Tests: a counter restarted once or twice in the window, one reading after a restart, a sample at the time of the roam with the call order either way (mutation-checked).
+
 ## 0.8.15
 
 ### Security row
