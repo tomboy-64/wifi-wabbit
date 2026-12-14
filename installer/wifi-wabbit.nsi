@@ -13,6 +13,10 @@
 ;                    or for all users (C:\Program Files\wifi-wabbit) – chosen on a page of the installer.
 ; Silent             setup.exe /S [/CurrentUser | /AllUsers] [/D=C:\target\folder] [/DESKTOP]
 ;                    /DESKTOP = desktop shortcut
+; Folder             For all users the folder page asks once more when the folder is not below Program Files: elsewhere
+;                    (the root of C:\ for example) ordinary users can usually write, and could replace the program
+;                    that an administrator later starts. Installing there anyway is possible. A silent installation
+;                    is not asked (no page, no question).
 ; Uninstall          Add/Remove Programs, or "Uninstall.exe /S". Log files stay where they are.
 ;
 ; Logs are NOT written into the installation folder (Program Files is read-only for users):
@@ -84,6 +88,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Markus Bossert (BSD 2-Claus
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -106,6 +111,8 @@ LangString TXT_RUN ${LANG_ENGLISH} "Start wifi-wabbit"
 LangString TXT_RUN ${LANG_GERMAN} "wifi-wabbit starten"
 LangString MSG_NEED64 ${LANG_ENGLISH} "wifi-wabbit needs 64-bit Windows."
 LangString MSG_NEED64 ${LANG_GERMAN} "wifi-wabbit benötigt ein 64-Bit-Windows."
+LangString MSG_DIR_OPEN ${LANG_ENGLISH} "The folder$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nis not below Program Files. In a folder that ordinary users can write to, a user could replace wifi-wabbit.exe with another program, which an administrator would then start.$\r$\n$\r$\nInstall for all users into Program Files, or choose a folder that only administrators can write to.$\r$\n$\r$\nInstall into this folder anyway?"
+LangString MSG_DIR_OPEN ${LANG_GERMAN} "Der Ordner$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nliegt nicht unter Program Files. In einem Ordner, in den normale Benutzer schreiben dürfen, könnte ein Benutzer wifi-wabbit.exe durch ein anderes Programm ersetzen, das dann ein Administrator startet.$\r$\n$\r$\nInstallieren Sie für alle Benutzer nach Program Files oder wählen Sie einen Ordner, in den nur Administratoren schreiben dürfen.$\r$\n$\r$\nTrotzdem in diesen Ordner installieren?"
 LangString MSG_LOGS_KEPT ${LANG_ENGLISH} "Log and CSV files in %LOCALAPPDATA%\wifi-wabbit were kept."
 LangString MSG_LOGS_KEPT ${LANG_GERMAN} "Protokoll- und CSV-Dateien in %LOCALAPPDATA%\wifi-wabbit wurden nicht gelöscht."
 
@@ -160,6 +167,34 @@ Function .onInit
   ${StrStr} $R1 $R0 "/DESKTOP"
   ${If} $R1 != ""
     SectionSetFlags ${SecDesktop} ${SF_SELECTED}
+  ${EndIf}
+FunctionEnd
+
+; $R4 = 1 if $INSTDIR is the folder ${FOLDER} or lies below it. The next character must be a backslash or the end, so
+; "C:\Program Filesx" is not "C:\Program Files". The comparison ignores case, like Windows.
+!macro BelowFolder FOLDER
+  StrLen $R1 "${FOLDER}"
+  StrCpy $R2 $INSTDIR $R1
+  ${If} $R2 == "${FOLDER}"
+    StrCpy $R3 $INSTDIR 1 $R1
+    ${If} $R3 == "\"
+    ${OrIf} $R3 == ""
+      StrCpy $R4 1
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Leaving the folder page. For all users the folder should be one that only administrators can write to: below
+; Program Files it is. Anywhere else the user is asked, and may go on. (A silent installation answers "yes" by itself.)
+Function DirLeave
+  ${If} $MultiUser.InstallMode == "AllUsers"
+    StrCpy $R4 0
+    !insertmacro BelowFolder "$PROGRAMFILES64"
+    !insertmacro BelowFolder "$PROGRAMFILES32"
+    ${If} $R4 == 0
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(MSG_DIR_OPEN)" /SD IDYES IDYES +2
+      Abort ; stay on the folder page
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

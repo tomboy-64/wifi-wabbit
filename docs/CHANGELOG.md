@@ -146,6 +146,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - A folder chosen with `WIFI_WABBIT_LOG_DIR` and the folder next to the program keep the umask's permissions, so a shared folder keeps working.
 - New: `core::sink::set_private`, `CsvSink::new_with`.
 
+### Installer: a warning for all-users installations outside Program Files
+
+- When the installer is set to *all users* and the chosen folder is not below Program Files (`C:\Program Files` or `C:\Program Files (x86)`), the folder page asks before it goes on, in English or German. Reason: ordinary users can usually write outside Program Files (the root of `C:\`, for example) and could replace `wifi-wabbit.exe` or `Uninstall.exe`, which an administrator later starts. The answer "Yes" installs there anyway; the default button is "No".
+- A silent installation (`/S`) shows no page and is not asked. Installing for the current user is not asked either: only that user can run the program.
+- **Not run on Windows:** the script compiles with warnings as errors, and the file list of the installer is unchanged; the question itself was not seen on a screen.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.
