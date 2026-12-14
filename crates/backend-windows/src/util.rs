@@ -92,6 +92,24 @@ pub unsafe fn wide_ptr_to_string(p: *const u16) -> Option<String> {
     }))
 }
 
+/// # Safety
+/// `p` is null or points to a NUL-terminated ANSI string that stays valid for the call.
+pub unsafe fn ansi_ptr_to_string(p: *const u8) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let mut n = 0usize;
+    // SAFETY: the caller guarantees NUL termination; we stop at the first NUL.
+    while unsafe { *p.add(n) } != 0 {
+        n += 1;
+        if n > 1 << 16 {
+            break; // not a sane string – do not run off into memory
+        }
+    }
+    // SAFETY: `n` bytes were just read successfully.
+    Some(String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned())
+}
+
 /// NUL-terminated ANSI (`[i8; N]` as in `IP_ADAPTER_INFO`).
 pub fn c_chars_to_string(c: &[i8]) -> String {
     let bytes: Vec<u8> = c
@@ -293,6 +311,31 @@ mod tests {
         );
         // SAFETY: null is allowed.
         assert_eq!(unsafe { wide_ptr_to_string(std::ptr::null()) }, None);
+    }
+
+    #[test]
+    fn ansi_pointers_stop_at_nul_and_are_capped() {
+        let z = b"{ABC}-\xFF\0tail\0";
+        // SAFETY: `z` is NUL-terminated and alive.
+        assert_eq!(
+            unsafe { ansi_ptr_to_string(z.as_ptr()) }.as_deref(),
+            Some("{ABC}-\u{FFFD}") // a byte that is not UTF-8 is replaced, not an error
+        );
+        // SAFETY: null is allowed.
+        assert_eq!(unsafe { ansi_ptr_to_string(std::ptr::null()) }, None);
+        // a "string" with no terminator for 100 000 bytes: the read stops at the cap, far short of
+        // the end of the allocation (the NUL at the end only keeps this test itself in bounds)
+        let mut long = vec![b'a'; 100_000];
+        long.push(0);
+        // SAFETY: `long` is NUL-terminated and alive.
+        let got = unsafe { ansi_ptr_to_string(long.as_ptr()) }.unwrap();
+        assert_eq!(got.len(), (1 << 16) + 1);
+        // an empty string
+        // SAFETY: a lone NUL.
+        assert_eq!(
+            unsafe { ansi_ptr_to_string(c"".as_ptr().cast()) }.as_deref(),
+            Some("")
+        );
     }
 
     #[test]

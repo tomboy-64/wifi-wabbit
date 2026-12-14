@@ -129,6 +129,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - Test: the byte set to 2, 255 and 0 in three entries. With the change taken out the test fails (2 reads back as 0); with it, 2 and 255 read as `true`.
 - The other structures the Windows backend reads from OS memory contain no `bool` (checked against all 33 `windows-sys` structures the backend imports; the two `TCP_ESTATS_*_RW_v0` structures have one, but the program only writes them).
 
+### Windows: the adapter name is read with a limit
+
+- The name of an adapter from `GetAdaptersAddresses` was read with an unlimited `strlen`, while every other string Windows hands over is read up to 65 536 characters at most. The new `util::ansi_ptr_to_string` is the counterpart of `wide_ptr_to_string` (null gives nothing, a byte that is not UTF-8 is replaced); the safety comment now sits on the call itself.
+- Windows always terminates this string, so no failure is known; the change makes the reads uniform.
+- Test: stops at the NUL, null, an invalid byte, and a 100 000-byte string without terminator is cut at the limit.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

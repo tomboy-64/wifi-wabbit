@@ -17,7 +17,8 @@ use windows_sys::Win32::Networking::WinSock::SOCKET_ADDRESS;
 use wifi_wabbit_core::models::TimestampMs;
 
 use crate::util::{
-    c_chars_to_string, fmt_mac, guid_from_str, same_guid, time_t_to_ms, wide_ptr_to_string,
+    ansi_ptr_to_string, c_chars_to_string, fmt_mac, guid_from_str, same_guid, time_t_to_ms,
+    wide_ptr_to_string,
 };
 
 const MAX_NODES: usize = 512;
@@ -95,15 +96,8 @@ pub unsafe fn parse_addresses(head: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapt
             break;
         };
         let mut n = AdapterNet {
-            // SAFETY: `AdapterName` is a NUL-terminated ANSI string inside the block.
-            guid: if a.AdapterName.is_null() {
-                String::new()
-            } else {
-                String::from_utf8_lossy(
-                    unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const _) }.to_bytes(),
-                )
-                .into_owned()
-            },
+            // SAFETY: `AdapterName` is a NUL-terminated ANSI string inside the block (or null).
+            guid: unsafe { ansi_ptr_to_string(a.AdapterName) }.unwrap_or_default(),
             // SAFETY: NUL-terminated UTF-16 strings inside the block (or null).
             friendly_name: unsafe { wide_ptr_to_string(a.FriendlyName) }.unwrap_or_default(),
             description: unsafe { wide_ptr_to_string(a.Description) }.unwrap_or_default(),
