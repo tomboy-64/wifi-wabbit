@@ -152,6 +152,13 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - A silent installation (`/S`) shows no page and is not asked. Installing for the current user is not asked either: only that user can run the program.
 - **Not run on Windows:** the script compiles with warnings as errors, and the file list of the installer is unchanged; the question itself was not seen on a screen.
 
+### CI: the Android release key is used in a job of its own
+
+- `build-android` compiles the whole dependency tree, so the build scripts of every crate run in it; it no longer holds the keystore secrets. It builds the APK with a throw-away key and uploads it as the intermediate artifact `build-android` (kept one day, not published).
+- New job `sign-android` (stage 4, after all builds): the only one that reads `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. It runs `apksigner sign` on that APK, checks that the throw-away certificate is gone and uploads `release-android`. It compiles nothing. Without the secrets the APK stays as built and is named `…-testkey.apk`, as before.
+- The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
+- **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

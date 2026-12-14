@@ -12,10 +12,14 @@ run-name: Release ${{ github.ref_name }}
 #  sanity ───►  test-linux          build-linux                       installer-windows                  release
 #               test-windows        build-windows                     package-deb                        (after ALL of 4)
 #               test-android        build-android                     package-arch
+#                                                                     sign-android
 #
 # Each stage starts only when the one before is completely green; inside a stage the jobs run side by side,
 # each on its own runner. So a red check never costs the expensive stages, and the installer and the
 # packages are only made when every binary was built, and the release only when all of them exist.
+#
+# The Android release key is used in sign-android and nowhere else. That job compiles nothing; build-android, which
+# compiles the whole dependency tree (the build scripts of every crate run there), has no secret.
 
 on:
   push:
@@ -283,26 +287,15 @@ jobs:
             echo "NDK_HOME=$ndk"
           } >> "$GITHUB_ENV"
 
-      # With the repository secrets ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD the APK carries your
-      # release signature. Without them (forks, first try) a throw-away key is made: fine for testing,
-      # but a phone will refuse to update an app signed with another key.
-      - name: Signing key
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      # This job compiles every dependency, so every build script runs here: it holds no secret. The APK is built
+      # with a throw-away key; sign-android (stage 4) signs the finished APK with the release key.
+      - name: Throw-away signing key
         run: |
-          ks="$RUNNER_TEMP/release.jks"
-          if [[ -n $KS_B64 && -n $KS_PASS ]]; then
-            base64 -d <<<"$KS_B64" > "$ks"
-            echo "KEY_KIND=release" >> "$GITHUB_ENV"
-          else
-            KS_PASS=$(openssl rand -hex 16)
-            echo "::add-mask::$KS_PASS"
-            keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
-              -storepass "$KS_PASS" -dname "CN=wifi-wabbit CI (temporary key)" 2> /dev/null
-            echo "KEY_KIND=temporary" >> "$GITHUB_ENV"
-            echo "::warning title=Android signing::No keystore secret set - the APK is signed with a temporary key."
-          fi
+          ks="$RUNNER_TEMP/build.jks"
+          KS_PASS=$(openssl rand -hex 16)
+          echo "::add-mask::$KS_PASS"
+          keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
+            -storepass "$KS_PASS" -dname "CN=wifi-wabbit CI (temporary key)" 2> /dev/null
           echo "CARGO_APK_RELEASE_KEYSTORE=$ks" >> "$GITHUB_ENV"
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
 
@@ -329,18 +322,19 @@ jobs:
           # the app id: a pre-release is its own app (next to the release), the release is the one that gets updated
           want_id="wifiwabbit.app"; [[ $PRERELEASE != true ]] || want_id="wifiwabbit.app.pre"
           [[ $badge == *"name='$want_id'"* ]] || { echo "the APK is not the app $want_id"; exit 1; }
-          suffix=""; [[ $KEY_KIND == release ]] || suffix="-testkey"
           mkdir -p dist
-          cp "${apks[0]}" "dist/wifi-wabbit-${RELEASE}-android-arm64${suffix}.apk"
+          cp "${apks[0]}" "dist/wifi-wabbit-${RELEASE}-android-arm64-testkey.apk"
           ls -l dist
 
+      # An intermediate result for sign-android, not a release file: the name does not match the "release-*" pattern
+      # that the release job publishes.
       - uses: actions/upload-artifact@v6
         with:
-          name: release-android
+          name: build-android
           path: dist/*.apk
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 1
 
   # ── 4. Installer and packages, from the results of stage 3 ──
   # The installer is put together on Linux (makensis from the Ubuntu repository) from the zip of
@@ -492,10 +486,74 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # The Android release key is used here and nowhere else. This job compiles nothing and runs no code of the
+  # dependencies: it takes the APK of build-android (signed there with a throw-away key), signs it again with the
+  # release key and checks the result. Without the repository secrets ANDROID_KEYSTORE_BASE64 and
+  # ANDROID_KEYSTORE_PASSWORD (forks, first try) the APK stays as it is and is named "-testkey": fine for testing,
+  # but a phone will refuse to update an app signed with another key.
+  sign-android:
+    name: Sign – Android
+    needs: [sanity, build-linux, build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE: ${{ needs.sanity.outputs.release }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-android
+          path: unsigned
+      # apksigner is part of the Android build tools; the runner image brings them, sdkmanager only adds a missing version
+      - name: apksigner
+        run: |
+          build_tools=$(sed -n 's/^BUILD_TOOLS=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          bt="$ANDROID_HOME/build-tools/$build_tools"
+          if [[ ! -x $bt/apksigner ]]; then
+            [[ -w $ANDROID_HOME ]] || sudo chown -R "$USER" "$ANDROID_HOME"
+            sdkm=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+            yes | "$sdkm" --sdk_root="$ANDROID_HOME" "build-tools;$build_tools" > /dev/null
+          fi
+          "$bt/apksigner" --version
+          echo "BT=$bt" >> "$GITHUB_ENV"
+      - name: Sign and check
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mapfile -t apks < <(find unsigned -name '*.apk')
+          [[ ${#apks[@]} -eq 1 ]] || { echo "expected exactly one APK from build-android, found: ${apks[*]:-none}"; exit 1; }
+          mkdir -p dist
+          if [[ -n $KS_B64 && -n $KS_PASS ]]; then
+            out="dist/wifi-wabbit-${RELEASE}-android-arm64.apk"
+            ks="$RUNNER_TEMP/release.jks"
+            ( umask 077; base64 -d <<<"$KS_B64" > "$ks" )
+            # apksigner replaces the signature of the throw-away key; the key password is the keystore password
+            "$BT/apksigner" sign --ks "$ks" --ks-pass env:KS_PASS --out "$out" "${apks[0]}" < /dev/null
+            rm -f "$ks"
+            certs=$("$BT/apksigner" verify --verbose --print-certs "$out")
+            echo "$certs" | head -n 8
+            if grep -q 'temporary key' <<<"$certs"; then echo "the APK still carries the throw-away key"; exit 1; fi
+          else
+            out="dist/wifi-wabbit-${RELEASE}-android-arm64-testkey.apk"
+            cp "${apks[0]}" "$out"
+            echo "::warning title=Android signing::No keystore secret set - the APK is signed with a temporary key."
+          fi
+          ls -l dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   # ── 5. Publish the files of all builds and packages as a release ──
   release:
     name: Publish release
-    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch]
+    needs: [sanity, test-linux, test-windows, test-android, build-linux, build-windows, build-android, installer-windows, package-deb, package-arch, sign-android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
