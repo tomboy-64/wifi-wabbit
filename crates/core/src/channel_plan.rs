@@ -63,6 +63,9 @@ fn block_at(first: u16, k: u16) -> (u16, u16) {
 /// channel any block may end on.
 fn block_starts(band: Band, k: u16) -> Vec<(u16, u16)> {
     let mut v = Vec::new();
+    if k == 0 {
+        return v; // a block of no channel has no start (and the loops below would never end)
+    }
     match band {
         Band::Ghz2_4 => {}
         Band::Ghz5 => {
@@ -127,7 +130,11 @@ pub fn span(
         }
         (Band::Ghz2_4, _) => return None,
         (_, w) => {
+            // only the widths of the grid: 40, 80, 160, 320 (as in `blocks`)
             let k = w / 20;
+            if w % 20 != 0 || k < 2 || !k.is_power_of_two() {
+                return None;
+            }
             let found: Vec<(u16, u16)> = block_starts(band, k)
                 .into_iter()
                 .filter(|&(a, b)| (a..=b).contains(&primary) && (primary - a).is_multiple_of(4))
@@ -359,6 +366,19 @@ mod tests {
             span(Band::Ghz5, 165, 80, None, &[]).map(|s| (s.first, s.last)),
             Some((165, 177))
         );
+    }
+
+    #[test]
+    fn a_width_that_is_not_on_the_grid_has_no_span() {
+        // below 20 MHz a block has no channel: this used to run into an endless loop
+        for w in [0, 5, 10, 19, 30, 50, 100, 120, 640] {
+            for band in [Band::Ghz2_4, Band::Ghz5, Band::Ghz6] {
+                assert!(span(band, 36, w, None, &[]).is_none(), "{band:?} {w}");
+            }
+        }
+        assert!(block_starts(Band::Ghz5, 0).is_empty());
+        assert!(block_starts(Band::Ghz6, 0).is_empty());
+        assert!(blocks(Band::Ghz5, 10, &[36, 40]).is_empty());
     }
 
     #[test]

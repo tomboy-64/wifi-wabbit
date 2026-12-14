@@ -237,6 +237,20 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - `docs/CSV.md` (the three columns of `roaming`) and ARCHITECTURE say how an empty cell and a restarted counter read; the remark about the finding text in ARCHITECTURE is in English.
 - Tests: a counter restarted once or twice in the window, one reading after a restart, a sample at the time of the roam with the call order either way (mutation-checked).
 
+### Channel plan: only the widths of the grid have a block
+
+- `channel_plan::span` claims no block for a width that is not 20, 40, 80, 160 or 320 MHz (2.4 GHz: 20 and 40). A width below 20 MHz never ended: in a release build the program ran out of memory, in a debug build it panicked; widths in between (30, 50, 100 …) got a block of a single channel or of the wrong size. No access point reaches this (the parser starts at 20 MHz and only raises the width), but the function is public.
+- Test: widths 0, 5, 10, 19, 30, 50, 100, 120 and 640 in all three bands give no block (mutation-checked: without the guards the test fails).
+
+### Monitor: requests, late rows, details of an old adapter
+
+- The one-shot requests of the UI (*Check now*, *Enable/Stop TCP statistics*) are taken out of the settings in the same step as the settings are copied for a round of the monitor. A request made while a round was running used to be cleared unseen by that round (a second *Check now* within the same 500 ms, a Stop right behind a Start); it now waits for the next one. Without a selected adapter the requests stay where they are.
+- After **Stop**, a check that is still running (up to 10 s) writes its rows only into the recording it started in. Press Record again within those 10 s and the new recording no longer receives the last rows of the old run (with the run and association numbers of the old one). A check that started with recording off still writes into a recording that starts meanwhile.
+- A check that reads the DNS servers while the adapter is being changed no longer replaces the network details of the new adapter with those of the old one (they stayed wrong until the next refresh, up to 5 s).
+- `Timing::go_on` cannot wrap around (`saturating_sub`); a doc line of the Errors graph code is wrapped.
+- ARCHITECTURE.md has a paragraph on the clocks: timestamps and windows use the wall clock, series, cooldowns, rates and deadlines run on `Instant`, and what a step of the system clock does to the graphs.
+- Tests: late rows of an earlier recording (mutation-checked), taking the requests with and without an adapter, the DNS servers of a gone adapter (mutation-checked), `go_on` with a change tick that is ahead.
+
 ## 0.8.15
 
 ### Security row

@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -494,6 +494,7 @@ impl Monitor {
             last_auto_probe: None,
             timing,
             series_cancel: Arc::new(AtomicBool::new(false)),
+            adapter_gone: Arc::new(AtomicBool::new(false)),
             pending: Arc::new(AtomicUsize::new(0)),
             closing_since: None,
             closing: Arc::new(AtomicBool::new(false)),
@@ -640,8 +641,9 @@ impl Faults {
 }
 
 /// The rates between two readings, stamped `ts`; `None` without time between them or without any
-/// of the counters ([`FaultWindow`] chooses the two). A counter that went back (Linux: the station counters start again at every
-/// association; the interface was re-created) gives no value for that tick – it is not "0".
+/// of the counters ([`FaultWindow`] chooses the two). A counter that went back (Linux: the
+/// station counters start again at every association; the interface was re-created) gives no
+/// value for that tick – it is not "0".
 fn fault_rates_between(before: &Faults, now: &Faults, ts: TimestampMs) -> Option<FaultRate> {
     let dt = now.at.checked_duration_since(before.at)?.as_secs_f64();
     if dt <= 0.0 || !now.any() {
@@ -727,6 +729,20 @@ fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
 
 type SharedSink = Arc<Mutex<Option<CsvSink>>>;
 
+/// The settings for one round of the worker, with the one-shot requests of the UI (a manual
+/// check, the TCP helper's start or stop) taken out of the shared copy **in the same step**: a
+/// request that the UI makes while the round runs is then still there for the next one instead
+/// of being cleared unseen. Without an adapter the round does nothing with them, so they stay.
+fn take_requests(settings: &Mutex<Settings>) -> Settings {
+    let mut s = lock(settings);
+    let cfg = s.clone();
+    if s.adapter_id.is_some() {
+        s.check_now = false;
+        s.tcp_helper_request = None;
+    }
+    cfg
+}
+
 /// Appends one row to a table (nothing happens while recording is off). A failed write goes to
 /// `UiState::csv_error`, which the recording panel shows – for every table, the active ones too.
 /// The sink lock is released before the state lock is taken.
@@ -737,9 +753,26 @@ fn append_row(
     header: &str,
     fields: &[String],
 ) {
+    append_row_in(sink, state, None, table, header, fields);
+}
+
+/// [`append_row`] for a check thread: `only_in` is the folder of the recording the check started
+/// in. A row of a check that outlived its recording (Stop, then Start within the wait for running
+/// checks) is dropped instead of landing in the next recording, whose files know nothing of its
+/// run, association or session. `None` = any recording, and a check that started with recording
+/// off has none to be loyal to.
+fn append_row_in(
+    sink: &SharedSink,
+    state: &Mutex<UiState>,
+    only_in: Option<&Path>,
+    table: &'static str,
+    header: &str,
+    fields: &[String],
+) {
     let (written, removed) = {
         let mut guard = lock(sink);
         match guard.as_mut() {
+            Some(s) if only_in.is_some_and(|dir| s.dir() != dir) => (None, 0),
             Some(s) => {
                 let w = s.append(table, header, fields);
                 (Some(w), s.take_removed())
@@ -1206,6 +1239,9 @@ struct Worker {
     timing: Timing,
     /// Stops the running series when a newer one starts: one clock, one request per second.
     series_cancel: Arc<AtomicBool>,
+    /// Set when the adapter changes (a new flag for the new adapter): what a check that is still
+    /// running for the old one learns afterwards is not shown as the new adapter's.
+    adapter_gone: Arc<AtomicBool>,
     /// Check threads that are running; the recording is not closed while there are some.
     pending: Arc<AtomicUsize>,
     /// Since when the recording is waiting for running checks to end (after Stop).
@@ -1253,7 +1289,7 @@ impl Worker {
         }
 
         while !self.stop.load(Ordering::Relaxed) {
-            let cfg = lock(&self.settings).clone();
+            let cfg = take_requests(&self.settings);
             if let Some(iface) = cfg.adapter_id.clone() {
                 self.tick(&iface, &cfg);
             }
@@ -1406,6 +1442,8 @@ impl Worker {
             self.connect_pending = None;
             self.last_auto_probe = None;
             self.series_cancel.store(true, Ordering::Relaxed);
+            let old = std::mem::replace(&mut self.adapter_gone, Arc::new(AtomicBool::new(false)));
+            old.store(true, Ordering::Relaxed);
             self.correlator = Correlator::new(CorrelatorConfig::default());
             self.assoc.forget();
             self.assoc_row = None;
@@ -1468,14 +1506,13 @@ impl Worker {
         let fault_rate = self.faults.push(Faults::of(&stats, Instant::now()), now);
 
         // The helper for TCP statistics: the UI's request, then what it is doing now.
-        if let Some(on) = cfg.tcp_helper_request {
-            lock(&self.settings).tcp_helper_request = None;
-            if let Some(h) = self.src.performance.helper() {
-                if on {
-                    h.start();
-                } else {
-                    h.stop();
-                }
+        if let Some(on) = cfg.tcp_helper_request
+            && let Some(h) = self.src.performance.helper()
+        {
+            if on {
+                h.start();
+            } else {
+                h.stop();
             }
         }
         let tcp_helper = helper_status(&self.src);
@@ -1647,12 +1684,11 @@ impl Worker {
         self.connect_check(iface, cfg, conn.as_ref());
 
         // 6) Manual run of the selected checks
-        if cfg.check_now {
-            lock(&self.settings).check_now = false;
-            if let Some(c) = &conn {
-                let link = self.assoc.current();
-                self.start_checks(iface, cfg, c.bssid, &link, ProbeTrigger::Manual);
-            }
+        if cfg.check_now
+            && let Some(c) = &conn
+        {
+            let link = self.assoc.current();
+            self.start_checks(iface, cfg, c.bssid, &link, ProbeTrigger::Manual);
         }
 
         // 7) Recording of the periodic tables
@@ -2206,6 +2242,8 @@ impl Worker {
             connection: self.src.connection.clone(),
             state: self.state.clone(),
             sink: self.sink.clone(),
+            recording: lock(&self.sink).as_ref().map(|s| s.dir().to_path_buf()),
+            adapter_gone: self.adapter_gone.clone(),
             waker: self.waker.clone(),
             session: self.session,
             timing: self.timing,
@@ -2570,6 +2608,99 @@ mod tests {
         lock(&state).csv_error = None;
         append_row(&sink, &state, "active_dns", H_ACTIVE_DNS, &["1".into()]);
         assert_eq!(lock(&state).csv_error, None);
+    }
+
+    #[test]
+    fn a_check_that_outlived_its_recording_writes_nothing_into_the_next_one() {
+        let base = std::env::temp_dir().join(format!("wabbit_late_rows_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let csv_files = |dir: &Path| -> usize {
+            std::fs::read_dir(dir)
+                .map(|d| d.filter_map(|e| e.ok()).count())
+                .unwrap_or(0)
+        };
+        let first = CsvSink::new(&base, DEFAULT_MAX_BYTES).unwrap();
+        let dir_a = first.dir().to_path_buf();
+        let sink: SharedSink = Arc::new(Mutex::new(Some(first)));
+        let state = Mutex::new(UiState::default());
+        let row: Vec<String> = vec!["1".into()];
+        // in the recording it started in, a check's row is written
+        append_row_in(
+            &sink,
+            &state,
+            Some(&dir_a),
+            "active_dns",
+            H_ACTIVE_DNS,
+            &row,
+        );
+        assert_eq!(csv_files(&dir_a), 1);
+        // Stop, then Start while the check still runs: the new recording has another folder
+        let second = CsvSink::new(&base, DEFAULT_MAX_BYTES).unwrap();
+        let dir_b = second.dir().to_path_buf();
+        assert_ne!(dir_a, dir_b);
+        *lock(&sink) = Some(second);
+        append_row_in(
+            &sink,
+            &state,
+            Some(&dir_a),
+            "active_dns",
+            H_ACTIVE_DNS,
+            &row,
+        );
+        assert_eq!(
+            csv_files(&dir_b),
+            0,
+            "the late row must not land in the new recording"
+        );
+        assert_eq!(csv_files(&dir_a), 1);
+        assert_eq!(lock(&state).csv_error, None);
+        // a check of the new recording, and one that started with recording off, write there
+        append_row_in(
+            &sink,
+            &state,
+            Some(&dir_b),
+            "active_dns",
+            H_ACTIVE_DNS,
+            &row,
+        );
+        assert_eq!(csv_files(&dir_b), 1);
+        append_row_in(&sink, &state, None, "active_probes", H_ACTIVE_PROBES, &row);
+        assert_eq!(csv_files(&dir_b), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn requests_of_the_ui_are_taken_with_the_settings_and_stay_without_an_adapter() {
+        let settings = Mutex::new(Settings {
+            adapter_id: Some("wlan0".into()),
+            check_now: true,
+            tcp_helper_request: Some(true),
+            ..Settings::default()
+        });
+        let round = take_requests(&settings);
+        assert!(round.check_now);
+        assert_eq!(round.tcp_helper_request, Some(true));
+        {
+            let left = lock(&settings);
+            assert!(!left.check_now);
+            assert_eq!(left.tcp_helper_request, None);
+        }
+        // a request made after that is for the next round
+        lock(&settings).check_now = true;
+        assert!(take_requests(&settings).check_now);
+        assert!(!take_requests(&settings).check_now);
+        // nothing to run them on: they wait for an adapter
+        let settings = Mutex::new(Settings {
+            adapter_id: None,
+            check_now: true,
+            tcp_helper_request: Some(false),
+            ..Settings::default()
+        });
+        let round = take_requests(&settings);
+        assert!(round.check_now);
+        let left = lock(&settings);
+        assert!(left.check_now);
+        assert_eq!(left.tcp_helper_request, Some(false));
     }
 
     #[test]

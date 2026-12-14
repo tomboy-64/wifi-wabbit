@@ -49,7 +49,7 @@ impl Timing {
 
     /// Does the series go on after `tick`, given the tick of the last change of the result?
     pub fn go_on(&self, tick: u32, changed_tick: u32) -> bool {
-        tick - changed_tick < self.window_ticks && tick < self.cap_ticks
+        tick.saturating_sub(changed_tick) < self.window_ticks && tick < self.cap_ticks
     }
 
     /// How the DNS servers are asked in a series.
@@ -79,10 +79,28 @@ pub(super) struct CheckEnv {
     pub connection: Arc<dyn ConnectionMonitor>,
     pub state: Arc<Mutex<UiState>>,
     pub sink: SharedSink,
+    /// The folder of the recording that was open when the check started (see `append_row_in`).
+    pub recording: Option<PathBuf>,
+    /// Set when the adapter of the check is no longer the selected one.
+    pub adapter_gone: Arc<AtomicBool>,
     pub waker: Waker,
     pub session: TimestampMs,
     pub timing: Timing,
     pub stop: Arc<AtomicBool>,
+}
+
+impl CheckEnv {
+    /// One CSV row of this check: into the recording it started in, not into a later one.
+    fn row(&self, table: &'static str, header: &str, fields: &[String]) {
+        append_row_in(
+            &self.sink,
+            &self.state,
+            self.recording.as_deref(),
+            table,
+            header,
+            fields,
+        );
+    }
 }
 
 /// One check of a run: which, for what, how.
@@ -157,7 +175,13 @@ fn fresh_servers(env: &CheckEnv, iface: &str) -> Vec<IpAddr> {
     match env.connection.details(iface) {
         Ok(d) => {
             let s = d.dns.clone();
-            lock(&env.state).details = Some(d);
+            // The adapter may have changed while this was read: the details of the old one
+            // must not replace the new one's (the flag is set before the worker refreshes them).
+            let mut st = lock(&env.state);
+            if !env.adapter_gone.load(Ordering::Relaxed) {
+                st.details = Some(d);
+            }
+            drop(st);
             s
         }
         Err(_) => lock(&env.state)
@@ -209,7 +233,7 @@ pub(super) fn run_http(env: CheckEnv, job: Job, url: String, _busy: Busy) {
             opt(outcome.http_status()),
             opt(report.dns_ms),
         ]);
-        append_row(&env.sink, &env.state, "active_probes", H_ACTIVE_PROBES, &f);
+        env.row("active_probes", H_ACTIVE_PROBES, &f);
 
         let changed = last.as_ref().is_none_or(|l| !l.same_result(&outcome));
         if changed {
@@ -378,13 +402,13 @@ pub(super) fn run_dns(env: CheckEnv, job: Job, domain: String, _busy: Busy) {
                 .clone()
                 .unwrap_or_else(|| dns_probe::NO_SERVER.into());
             let row = dns_row(ts, &env, &job, tick, &domain, None, &why);
-            append_row(&env.sink, &env.state, "active_dns", H_ACTIVE_DNS, &row);
+            env.row("active_dns", H_ACTIVE_DNS, &row);
             note = Some(why);
         } else {
             note = None;
             for sc in &check.servers {
                 let row = dns_row(ts, &env, &job, tick, &domain, Some(sc), "");
-                append_row(&env.sink, &env.state, "active_dns", H_ACTIVE_DNS, &row);
+                env.row("active_dns", H_ACTIVE_DNS, &row);
                 match lines.iter_mut().find(|l| l.check.server == sc.server) {
                     Some(l) => {
                         if l.check.uncached.code() != sc.uncached.code() {
@@ -509,6 +533,56 @@ mod tests {
         // however often it changes, the cap ends it
         assert!(t.go_on(59, 55));
         assert!(!t.go_on(60, 59));
+        // a change tick that is ahead (cannot happen) does not wrap around into "far behind"
+        assert!(t.go_on(3, 5));
+    }
+
+    struct OneNet;
+
+    impl ConnectionMonitor for OneNet {
+        fn current(&self, _iface: &str) -> BResult<Option<ConnectionInfo>> {
+            Ok(None)
+        }
+        fn details(&self, _iface: &str) -> BResult<NetworkDetails> {
+            Ok(NetworkDetails {
+                dns: vec!["192.0.2.53".parse().unwrap()],
+                ..NetworkDetails::default()
+            })
+        }
+    }
+
+    struct NoProbe;
+
+    impl ActiveProbe for NoProbe {
+        fn probe(&self, _iface: &str, _url: &str) -> ProbeOutcome {
+            unreachable!("not used by this test")
+        }
+    }
+
+    #[test]
+    fn the_servers_of_an_adapter_that_is_gone_are_not_shown_as_the_details_of_the_new_one() {
+        let env = CheckEnv {
+            probe: Arc::new(NoProbe),
+            connection: Arc::new(OneNet),
+            state: Arc::new(Mutex::new(UiState::default())),
+            sink: Arc::new(Mutex::new(None)),
+            recording: None,
+            adapter_gone: Arc::new(AtomicBool::new(false)),
+            waker: Arc::new(|| {}),
+            session: 0,
+            timing: Timing::SETTLE,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let dns: Vec<IpAddr> = vec!["192.0.2.53".parse().unwrap()];
+        // the adapter is the selected one: the details are shown
+        assert_eq!(fresh_servers(&env, "wlan0"), dns);
+        assert!(lock(&env.state).details.is_some());
+        // the adapter was changed meanwhile: the check still gets its servers, the screen keeps
+        // what belongs to the new adapter
+        lock(&env.state).details = None;
+        env.adapter_gone.store(true, Ordering::Relaxed);
+        assert_eq!(fresh_servers(&env, "wlan0"), dns);
+        assert!(lock(&env.state).details.is_none());
     }
 
     #[test]
