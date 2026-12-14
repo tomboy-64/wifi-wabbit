@@ -15,13 +15,15 @@ use wifi_wabbit_backend_sim::{Profile, SimBackend};
 use wifi_wabbit_core::events::DiagEvent;
 use wifi_wabbit_core::models::{ReasonCode, ReasonDomain};
 use wifi_wabbit_core::monitor::Monitor;
+use wifi_wabbit_core::recording;
 use wifi_wabbit_core::sink::{
     H_ACTIVE_DNS, H_ACTIVE_PROBES, H_ASSOCIATIONS, H_EVENTS, H_LINK, H_ROAMING, H_SESSIONS,
+    is_recording_file_name,
 };
 use wifi_wabbit_core::traits::{BResult, EventSource};
 
 mod common;
-use common::{Row, read_table, wait_for};
+use common::{Row, csv_files, read_table, wait_for};
 
 fn spawn(tag: &str) -> (Monitor, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("wabbit-{tag}-{}", std::process::id()));
@@ -133,6 +135,48 @@ fn a_roam_is_joined_to_its_checks_and_every_table_names_the_link() {
             ]
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The retention and "Save as" look only at files with the names the program gives them
+/// (`is_recording_file_name`: the table is lower-case letters and `_`). A table with another kind
+/// of name would be neither packed nor ever cleaned away, so the files of a real recording – every
+/// table of docs/CSV.md – are held against that rule, and the zip must carry all of them.
+#[test]
+fn every_file_of_a_recording_has_a_name_the_zip_and_the_retention_recognise() {
+    const TABLES: [&str; 7] = [
+        "sessions",
+        "link",
+        "associations",
+        "roaming",
+        "events",
+        "active_probes",
+        "active_dns",
+    ];
+    let (mon, dir) = spawn("names");
+    mon.settings.lock().unwrap().recording = true;
+    // the simulation roams after about nine seconds: by then every table has a row
+    let all = wait_for(Duration::from_secs(40), || {
+        TABLES
+            .iter()
+            .all(|t| !read_table(&dir, t).1.is_empty())
+            .then_some(())
+    });
+    mon.settings.lock().unwrap().recording = false;
+    assert!(all.is_some(), "not every table was written: {TABLES:?}");
+
+    let names: Vec<String> = csv_files(&dir)
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+        .collect();
+    for n in &names {
+        assert!(is_recording_file_name(n), "not recognised: {n}");
+    }
+    // the zip holds every one of them
+    let folder = recording::latest_recording(&dir).expect("the folder of the recording");
+    let zip = dir.join("all.zip");
+    let packed = recording::zip_recording(&folder, &zip).unwrap();
+    assert_eq!(packed.files, names.len(), "{names:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

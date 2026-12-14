@@ -194,6 +194,10 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The checks of `doctor` are small functions that get their values as arguments (`has_dir "$ANDROID_HOME"`, …). Before, `check` built a command line from a string and ran it with `eval`, so an `ANDROID_HOME` or `JAVA_HOME` with a quote or `$(…)` in it broke the check or ran what it contained. The output of `doctor` is unchanged.
 - Checked: the output of the old and the new script is identical for an empty system, a complete mock-up of the SDK, the JDK and the tools, and an SDK without platform and JDK; with an `ANDROID_HOME` that holds a command, the old script ran it and the new one does not.
 
+### Test: the names of the recording files
+
+- `crates/backend-sim/tests/csv_keys.rs` records with the simulation until every table of `docs/CSV.md` has a row and demands that each file passes `is_recording_file_name` and is in the zip of "Save as". A table whose name did not fit the rule would otherwise be left out of the zip and out of the retention without a sound.
+
 ### Documentation
 
 - The test counts in the status table of ARCHITECTURE.md are the ones of `cargo test` (core 160 and 7, backend-sim 36, ui 77, backend-linux 95 and 12, backend-windows 40, backend-android 46; the last two run on a Linux host, the Windows and Android parts that need the system are not covered).
