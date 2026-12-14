@@ -260,6 +260,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - ARCHITECTURE (D1), the README and the test counts say the same.
 - Tests: a first request that answers after 800 ms while the clock goes on (real time in its row, tick 2 started 100 ms in, its row first), a slow first request that is beaten by the second (the series ends at tick 2, the row of tick 1 still comes with its own result and does not replace the outcome), a first request cut at its own limit (a `timeout` row of that length, no second row for the late answer). Mutation-checked: with the first request limited like the others, with the clock waiting for it, or with no row after the end, these tests fail.
 
+### CI: the Android lint job has the NDK compiler
+
+- *Tests – Android* failed in the Clippy step for `aarch64-linux-android`: the build script of `ring` (the crypto library of the HTTPS check) compiles C and assembler for the target, and the job had no C compiler for it (`failed to find tool "aarch64-linux-android-clang"`). The job now sets up the NDK like *Build – Android* (`scripts/build-apk.sh setup`) and exports `CC_aarch64_linux_android`, `CFLAGS_aarch64_linux_android` (`--target=aarch64-linux-android<min_sdk_version>`, read from `apps/android/Cargo.toml`) and `AR_aarch64_linux_android` – the variables `cargo-apk2` sets for the APK build itself, so *Build – Android* needed no change. It stops with a clear message if the compiler is not where it should be.
+- ARCHITECTURE (the type-check commands, the CI description) and the notes on `cargo check` / `clippy` for Android on a development machine say that a C compiler for the target is needed, and which variables point it at the NDK.
+
 ## 0.8.15
 
 ### Security row

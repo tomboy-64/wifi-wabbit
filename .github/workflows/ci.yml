@@ -160,7 +160,22 @@ jobs:
           targets: aarch64-linux-android
           cache-key: test-android
           save-cache: "true"
-      # The JNI/NDK code only exists for the Android target: lint it there. No NDK needed, nothing is linked.
+      # `ring` (TLS) compiles C and assembler for the target in its build script, so even a lint run needs the
+      # NDK compiler. The variables are the ones cargo-apk2 sets for the APK build (build-android); nothing is linked.
+      - name: Android NDK (C compiler for build scripts)
+        run: |
+          [[ -w $ANDROID_HOME ]] || sudo chown -R "$USER" "$ANDROID_HOME"
+          yes | scripts/build-apk.sh setup > /dev/null
+          ndk_version=$(sed -n 's/^NDK_VERSION=\([0-9.]*\).*/\1/p' scripts/build-apk.sh)
+          min_sdk=$(sed -n 's/^min_sdk_version *= *\([0-9]*\).*/\1/p' apps/android/Cargo.toml)
+          bin="$ANDROID_HOME/ndk/$ndk_version/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          [[ -n $ndk_version && -n $min_sdk && -x $bin/clang && -x $bin/llvm-ar ]] || { echo "NDK compiler not found in $bin"; exit 1; }
+          {
+            echo "CC_aarch64_linux_android=$bin/clang"
+            echo "CFLAGS_aarch64_linux_android=--target=aarch64-linux-android$min_sdk"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      # The JNI/NDK code only exists for the Android target: lint it there.
       - name: Clippy (target aarch64-linux-android)
         run: cargo clippy --locked -p wifi-wabbit-backend-android -p wifi-wabbit-android --target aarch64-linux-android --all-targets -- -D warnings
       # The parsing/decision modules are plain Rust and run on the host.
