@@ -502,7 +502,7 @@ mod tests {
         let base = tmp(name);
         let dir = base.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("x_001_link.csv"), "ts_ms\n1\n").unwrap();
+        std::fs::write(dir.join(format!("{folder}_001_link.csv")), "ts_ms\n1\n").unwrap();
         (base, dir)
     }
 
@@ -582,7 +582,7 @@ mod tests {
         );
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         // a place that cannot be written
-        std::fs::write(empty.join("a.csv"), "x").unwrap();
+        std::fs::write(empty.join("20261212_003012_001_a.csv"), "x").unwrap();
         let bad = base.join("missing-folder").join("x.zip");
         let o = run_job(&Fake::new(Some(bad.clone())), &empty);
         assert!(

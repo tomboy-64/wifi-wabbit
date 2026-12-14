@@ -164,6 +164,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - A name typed without an extension gets `.zip` (as before). The system's save dialog asked about the name it saw, so an existing `name.zip` was overwritten without a question. The program now asks – **Replace** or **Cancel** – and writes nothing before the answer. A name that was typed with `.zip` is still the dialog's own question; a folder of that name is reported as not saved, not asked about. Android is unchanged (its buttons never take a name).
 - Tests: the job reports the existing file and leaves it as it was, the question names the file and both answers, Cancel keeps the old file and frees the button, Replace writes the zip over it, an answer without a question changes nothing.
 
+### Save as packs what the program wrote
+
+- The zip and the choice of the newest recording follow the rules of the retention: a folder or file counts only with the name the program gives it, and a link never counts, whatever it points to. Before, any `*.csv` was packed – also a link named `x.csv` to a file somewhere else (the zip is meant to be passed on) – and a link named like a newer start time could be taken for the newest recording. A CSV file copied into a recording folder by hand is no longer packed.
+- Tests: foreign `.csv` names are left out, a recording with only such files has nothing to pack, a link to a file and a link to a folder are ignored (Linux).
+
 ### Output of the helper programs on Linux
 
 - `nmcli`, `gsettings` and `dhcpcd` output that contains a byte which is not valid UTF-8 (a connection name or a DHCP option from the network) is read with replacement characters. Before, the whole output was dropped and the program saw "success, no data": the DHCP or proxy section stayed empty.

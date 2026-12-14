@@ -7,6 +7,10 @@
 //!
 //! The format is the plain one (deflate, UTF-8 names, no zip64): every unzip tool opens it. One
 //! file or the whole zip over 4 GiB is refused – the log directory is capped at 2 GiB anyway.
+//!
+//! What is looked at is what the retention looks at (`sink`): folders and files with the names the
+//! program gives them, and never a link – the zip is meant to be passed on, so it must not carry
+//! a file that only happens to lie there, or one a link points to from elsewhere.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -16,27 +20,30 @@ use std::time::SystemTime;
 use flate2::{Compression, Crc, write::DeflateEncoder};
 
 use crate::localtime::LocalTime;
-use crate::sink::is_recording_dir_name;
+use crate::sink::{is_recording_dir_name, is_recording_file_name};
 
 /// The newest recording folder of the log directory `base` (the running recording while there is
 /// one), `None` when nothing was recorded. The names are the start times, so the newest is the
-/// last by name.
+/// last by name. A link is no folder here, whatever it points to.
 pub fn latest_recording(base: &Path) -> Option<PathBuf> {
     fs::read_dir(base)
         .ok()?
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        // `DirEntry::file_type` does not follow links
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter(|e| e.file_name().to_str().is_some_and(is_recording_dir_name))
         .max_by_key(|e| e.file_name())
         .map(|e| e.path())
 }
 
-/// The `*.csv` files of a recording folder, by name (= by time).
+/// The files of a recording folder that the program wrote ([`is_recording_file_name`], not links),
+/// by name (= by time).
 fn recording_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_name().to_str().is_some_and(is_recording_file_name))
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "csv"))
         .collect();
     v.sort();
     Ok(v)
@@ -373,6 +380,78 @@ mod tests {
     }
 
     #[test]
+    fn only_files_with_the_programs_names_are_packed() {
+        let base = tmp("names");
+        let dir = base.join("20261212_003012");
+        fs::create_dir_all(&dir).unwrap();
+        // csv files that somebody else put there: no recording file
+        for n in [
+            "notes.csv",
+            "a.csv",
+            "x_001_link.csv",
+            "20261212_003012_link.csv",
+        ] {
+            fs::write(dir.join(n), "other").unwrap();
+        }
+        assert!(!has_files(&dir));
+        assert!(zip_recording(&dir, &base.join("none.zip")).is_err());
+        // with one of the program's: only that one is in the zip
+        fs::write(dir.join("20261212_003012_001_link.csv"), "mine").unwrap();
+        assert!(has_files(&dir));
+        let dest = base.join("out.zip");
+        assert_eq!(zip_recording(&dir, &dest).unwrap().files, 1);
+        let entries = read_zip(&fs::read(&dest).unwrap());
+        assert_eq!(
+            entries.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
+            vec!["20261212_003012/20261212_003012_001_link.csv"]
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A link is neither a recording folder nor a recording file, whatever its name and target.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_neither_packed_nor_taken_for_the_newest_recording() {
+        use std::os::unix::fs::symlink;
+        let base = tmp("links");
+        let outside = tmp("links_outside");
+        fs::write(outside.join("secret.txt"), "not a recording").unwrap();
+        fs::create_dir_all(outside.join("20990101_000000")).unwrap();
+        let dir = base.join("20261212_003012");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("20261212_003012_001_link.csv"), "mine").unwrap();
+        // a link named like a recording file, pointing at some other file
+        symlink(
+            outside.join("secret.txt"),
+            dir.join("20261212_003012_002_events.csv"),
+        )
+        .unwrap();
+        // a link named like a newer recording folder, pointing at a folder somewhere else
+        symlink(
+            outside.join("20990101_000000"),
+            base.join("20270101_000000"),
+        )
+        .unwrap();
+        assert_eq!(latest_recording(&base), Some(dir.clone()));
+        let dest = base.join("out.zip");
+        assert_eq!(zip_recording(&dir, &dest).unwrap().files, 1);
+        let entries = read_zip(&fs::read(&dest).unwrap());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1, b"mine");
+        // only a link: nothing to pack
+        let only = base.join("20261213_000000");
+        fs::create_dir_all(&only).unwrap();
+        symlink(
+            outside.join("secret.txt"),
+            only.join("20261213_000000_001_link.csv"),
+        )
+        .unwrap();
+        assert!(!has_files(&only));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
     fn a_recording_that_is_still_written_can_be_packed() {
         let base = tmp("running");
         let mut sink = crate::sink::CsvSink::new(&base, 1 << 20).unwrap();
@@ -405,7 +484,7 @@ mod tests {
         assert!(e.to_string().contains("no files yet"), "{e}");
         assert!(!dest.exists());
         // an unwritable destination is an error as well
-        fs::write(dir.join("a.csv"), "x").unwrap();
+        fs::write(dir.join("20261212_003012_001_a.csv"), "x").unwrap();
         assert!(zip_recording(&dir, &base.join("no-such-folder").join("x.zip")).is_err());
         let _ = fs::remove_dir_all(&base);
     }
