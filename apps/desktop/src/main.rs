@@ -68,6 +68,15 @@ fn keep_beside_exe(os: Os, exe_dir: Option<&std::path::Path>, portable_marker: b
     }
 }
 
+/// The log folder, and whether it is the program's own folder in the user's data folder. Only
+/// there are the recordings made private to the user (`core::sink::set_private`): a folder that
+/// somebody chose with `WIFI_WABBIT_LOG_DIR`, or one next to the program, may be shared on purpose.
+#[derive(Debug, PartialEq, Eq)]
+struct LogDir {
+    path: std::path::PathBuf,
+    per_user: bool,
+}
+
 /// Decides the log folder. `per_user_data` is the user's data folder of the platform
 /// (`%LOCALAPPDATA%`, `$XDG_DATA_HOME`), `None` where there is none.
 fn choose_log_dir(
@@ -75,17 +84,24 @@ fn choose_log_dir(
     exe_dir: Option<std::path::PathBuf>,
     keep_beside_exe: bool,
     per_user_data: Option<std::path::PathBuf>,
-) -> std::path::PathBuf {
+) -> LogDir {
+    let shared = |path| LogDir {
+        path,
+        per_user: false,
+    };
     if let Some(p) = env_override {
-        return p;
+        return shared(p);
     }
     if let (false, Some(base)) = (keep_beside_exe, per_user_data) {
-        return base.join("wifi-wabbit").join("logs");
+        return LogDir {
+            path: base.join("wifi-wabbit").join("logs"),
+            per_user: true,
+        };
     }
-    match exe_dir {
+    shared(match exe_dir {
         Some(d) => d.join("wifi-wabbit-logs"),
         None => "wifi-wabbit-logs".into(),
-    }
+    })
 }
 
 /// The user's data folder: `%LOCALAPPDATA%`; on Linux `$XDG_DATA_HOME` (only if absolute, as the
@@ -104,7 +120,7 @@ fn per_user_data(os: Os) -> Option<std::path::PathBuf> {
     }
 }
 
-fn log_dir() -> std::path::PathBuf {
+fn log_dir() -> LogDir {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|p| p.to_path_buf()));
@@ -211,8 +227,10 @@ fn main() -> eframe::Result {
         "wifi-wabbit",
         options,
         Box::new(move |cc| {
+            let logs = log_dir();
+            wifi_wabbit_core::sink::set_private(logs.per_user);
             Ok(Box::new(
-                WabbitApp::new(cc, sources, log_dir()).with_save_dialog(Arc::new(NativeSaveDialog)),
+                WabbitApp::new(cc, sources, logs.path).with_save_dialog(Arc::new(NativeSaveDialog)),
             ))
         }),
     );
@@ -253,7 +271,11 @@ mod tests {
             false,
             p("/c/Users/u/AppData/Local"),
         );
-        assert_eq!(d, PathBuf::from("/x/logs"));
+        assert_eq!(d.path, PathBuf::from("/x/logs"));
+        assert!(
+            !d.per_user,
+            "somebody's own choice may be shared on purpose"
+        );
     }
 
     #[test]
@@ -265,31 +287,37 @@ mod tests {
             p("/c/Users/u/AppData/Local"),
         );
         assert_eq!(
-            d,
+            d.path,
             PathBuf::from("/c/Users/u/AppData/Local/wifi-wabbit/logs")
         );
+        assert!(d.per_user);
         let d = choose_log_dir(None, p("/usr/bin"), false, p("/home/u/.local/share"));
-        assert_eq!(d, PathBuf::from("/home/u/.local/share/wifi-wabbit/logs"));
+        assert_eq!(
+            d.path,
+            PathBuf::from("/home/u/.local/share/wifi-wabbit/logs")
+        );
+        assert!(d.per_user);
     }
 
     #[test]
     fn a_program_that_keeps_its_logs_beside_itself_does_so() {
         let d = choose_log_dir(None, p("/d/tools/w"), true, p("/c/Users/u/AppData/Local"));
-        assert_eq!(d, PathBuf::from("/d/tools/w/wifi-wabbit-logs"));
+        assert_eq!(d.path, PathBuf::from("/d/tools/w/wifi-wabbit-logs"));
+        assert!(!d.per_user, "a folder next to the program may be shared");
     }
 
     #[test]
     fn without_a_data_folder_the_logs_stay_beside_the_program() {
         let d = choose_log_dir(None, p("/opt/w"), false, None);
-        assert_eq!(d, PathBuf::from("/opt/w/wifi-wabbit-logs"));
+        assert_eq!(d.path, PathBuf::from("/opt/w/wifi-wabbit-logs"));
+        assert!(!d.per_user);
     }
 
     #[test]
     fn without_any_location_the_folder_is_relative() {
-        assert_eq!(
-            choose_log_dir(None, None, false, None),
-            PathBuf::from("wifi-wabbit-logs")
-        );
+        let d = choose_log_dir(None, None, false, None);
+        assert_eq!(d.path, PathBuf::from("wifi-wabbit-logs"));
+        assert!(!d.per_user);
     }
 
     #[test]

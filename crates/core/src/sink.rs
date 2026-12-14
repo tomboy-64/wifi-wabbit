@@ -18,10 +18,24 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::localtime::stamp_now;
 use crate::models::TimestampMs;
+
+/// Do new recordings stay private to the user? Set once at program start (see [`set_private`]).
+static PRIVATE: AtomicBool = AtomicBool::new(false);
+
+/// Makes the recordings that start from now on private to the user: on Unix their folders get the
+/// mode 700 and their files 600 (without it the process's umask decides, usually 755 / 644, so
+/// other users of the machine can read them where the home folder is open). A recording holds the
+/// SSID and BSSID of the access points around, the address and the checked URL and domain.
+/// Folders and files that exist are not touched. Elsewhere this changes nothing: Windows and
+/// Android keep a user's data folder private themselves.
+pub fn set_private(on: bool) {
+    PRIVATE.store(on, Ordering::Relaxed);
+}
 
 pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// 90 days. (24 months would be ≈ 20 GB at 500 ms recording, see docs/ARCHITECTURE.md G2.)
@@ -89,6 +103,8 @@ pub struct CsvSink {
     max_bytes: u64,
     tables: HashMap<&'static str, OpenTable>,
     seq: u32,
+    /// New files are private to the user (Unix: mode 600).
+    private: bool,
     /// (retention, total cap), applied by [`maintain`](Self::maintain) – at the start and every
     /// time a new file is opened, so a recording of weeks stays within the limits too.
     limits: Option<(Duration, u64)>,
@@ -122,10 +138,27 @@ pub fn is_recording_dir_name(name: &str) -> bool {
         }
 }
 
-fn create_recording_dir(base: &Path) -> io::Result<PathBuf> {
+/// `create_dir` (`recursive`: `create_dir_all`) – private to the user on Unix when asked to.
+fn make_dir(path: &Path, recursive: bool, private: bool) -> io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(recursive);
+    #[cfg(unix)]
+    {
+        if private {
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = private; // the platform keeps a user's data folder private itself
+    }
+    b.create(path)
+}
+
+fn create_recording_dir(base: &Path, private: bool) -> io::Result<PathBuf> {
     for n in 1..=999 {
         let p = base.join(recording_dir_name(n));
-        match fs::create_dir(&p) {
+        match make_dir(&p, false, private) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -185,17 +218,24 @@ fn csv_files(base: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 impl CsvSink {
-    /// Starts a recording: creates its folder in `base`.
+    /// Starts a recording: creates its folder in `base`. Private to the user if
+    /// [`set_private`] said so.
     pub fn new(base: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
+        Self::new_with(base, max_bytes, PRIVATE.load(Ordering::Relaxed))
+    }
+
+    /// [`CsvSink::new`] with the choice made here instead of by [`set_private`].
+    pub fn new_with(base: impl Into<PathBuf>, max_bytes: u64, private: bool) -> io::Result<Self> {
         let base = base.into();
-        fs::create_dir_all(&base)?;
-        let dir = create_recording_dir(&base)?;
+        make_dir(&base, true, private)?;
+        let dir = create_recording_dir(&base, private)?;
         Ok(Self {
             base,
             dir,
             max_bytes,
             tables: HashMap::new(),
             seq: 0,
+            private,
             limits: None,
             removed: 0,
         })
@@ -256,10 +296,19 @@ impl CsvSink {
         let path = self
             .dir
             .join(format!("{stamp}_{:03}_{table}.csv", self.seq));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).append(true);
+        #[cfg(unix)]
+        {
+            if self.private {
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.private;
+        }
+        let mut file = opts.open(&path)?;
         let line = format!("{header}\n");
         file.write_all(line.as_bytes())?;
         Ok(OpenTable {
@@ -814,6 +863,62 @@ mod tests {
         s.append("events", H_EVENTS, &["1".into()]).unwrap();
         assert!(earlier.exists());
         assert_eq!(s.take_removed(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_recording_is_readable_by_its_user_only() {
+        let base = tmp("private").join("logs"); // neither the log folder nor its parent exist yet
+        let mut s = CsvSink::new_with(&base, DEFAULT_MAX_BYTES, true).unwrap();
+        s.append("events", H_EVENTS, &["1".into()]).unwrap();
+        s.append("link", H_LINK, &["1".into()]).unwrap();
+        s.flush();
+        assert_eq!(mode(&base), 0o700, "the log folder that was made");
+        assert_eq!(mode(s.dir()), 0o700, "the recording folder");
+        for f in s.current_files() {
+            assert_eq!(mode(&f), 0o600, "{}", f.display());
+        }
+        let _ = fs::remove_dir_all(base.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_exists_keeps_its_mode_and_a_sink_that_is_not_private_leaves_the_mode_to_the_system()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tmp("private_existing");
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        let s = CsvSink::new_with(&base, DEFAULT_MAX_BYTES, true).unwrap();
+        assert_eq!(mode(&base), 0o755, "an existing log folder is not changed");
+        assert_eq!(mode(s.dir()), 0o700);
+        // not private: the same mode a plain `create_dir` gets here (it depends on the umask)
+        let plain = base.join("plain");
+        fs::create_dir(&plain).unwrap();
+        let mut t = CsvSink::new_with(&base, DEFAULT_MAX_BYTES, false).unwrap();
+        t.append("events", H_EVENTS, &["1".into()]).unwrap();
+        assert_eq!(mode(t.dir()), mode(&plain));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_takes_the_program_wide_choice() {
+        // The only test that sets the flag. Another test that makes a sink in the meantime gets a
+        // private one; none of them looks at modes except through `new_with`.
+        let base = tmp("private_global");
+        set_private(true);
+        let s = CsvSink::new(&base, DEFAULT_MAX_BYTES);
+        set_private(false);
+        let s = s.unwrap();
+        assert_eq!(mode(s.dir()), 0o700);
         let _ = fs::remove_dir_all(&base);
     }
 }

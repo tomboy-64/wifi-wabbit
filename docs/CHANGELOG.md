@@ -140,6 +140,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The README (Windows row of the install table) and ARCHITECTURE.md (the TCP statistics requirement) say that the statistics are switched on for the connections of every program on the adapter, at most 256 per sample, and that the program does not switch them off again: the setting stays with each connection until it closes, also after wifi-wabbit has ended.
 - The dialog that asks before the helper starts says the same in plain words (every program's connections; the setting stays until the connection closes, also after the helper has ended; it only makes Windows count) instead of "nothing stays installed or changed".
 
+### Recordings are private to the user on Linux
+
+- In the default log folder (`~/.local/share/wifi-wabbit/logs`) new recording folders get the mode `700` and new files `600`; before, the umask decided (usually `755`/`644`, readable by other users of the machine wherever the home folder is open). Folders and files that exist are not changed.
+- A folder chosen with `WIFI_WABBIT_LOG_DIR` and the folder next to the program keep the umask's permissions, so a shared folder keeps working.
+- New: `core::sink::set_private`, `CsvSink::new_with`.
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.
