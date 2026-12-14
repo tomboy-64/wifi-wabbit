@@ -206,6 +206,7 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 
 ### Documentation
 
+- The helper paragraph of ARCHITECTURE.md names the limits of its protection: the token is on the command line, and connections are served one at a time.
 - The test counts in the status table of ARCHITECTURE.md are the ones of `cargo test` (core 160 and 7, backend-sim 36, ui 77, backend-linux 95 and 12, backend-windows 40, backend-android 46; the last two run on a Linux host, the Windows and Android parts that need the system are not covered).
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.
 - The per-version table of CSV.md (section 7) is now a description of what recordings of older builds look like; the versions stay in this file.
