@@ -123,6 +123,12 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - When `eframe` cannot start the app (no graphics context, for example) or ends with an error, the message is written to stderr, which `android-activity` forwards to logcat: `adb logcat -s RustStdoutStderr`. Before, the error was dropped and the app closed without a trace.
 - **Not checked:** `apps/android` only compiles for Android; the change is two lines and formatted with `rustfmt`.
 
+### Windows: the BSS list is read without an invalid `bool`
+
+- `WLAN_BSS_ENTRY` has one field that `windows-sys` declares as a Rust `bool` (`bInRegDomain`). Windows writes 0 or 1 there and nothing reads it, but the block is copied from raw bytes, and any other byte value in a `bool` is undefined behaviour. The byte is now made 0 or 1 before the copy, and the safety comment names the reason.
+- Test: the byte set to 2, 255 and 0 in three entries. With the change taken out the test fails (2 reads back as 0); with it, 2 and 255 read as `true`.
+- The other structures the Windows backend reads from OS memory contain no `bool` (checked against all 33 `windows-sys` structures the backend imports; the two `TCP_ESTATS_*_RW_v0` structures have one, but the program only writes them).
+
 ### Documentation
 
 - ARCHITECTURE.md and docs/CSV.md state what the program does instead of when it started to: the "since 0.8.x" remarks are plain statements.

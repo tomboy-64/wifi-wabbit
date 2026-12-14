@@ -18,6 +18,8 @@ use wifi_wabbit_core::models::{ApEntry, Band, Bssid, WifiStandard};
 use crate::util::{age_ms, khz_to_mhz, phy_standard, ssid_to_string};
 
 const HEADER: usize = 8; // dwTotalSize + dwNumberOfItems
+/// Position of `bInRegDomain` in the entry: the one field that is a Rust `bool` (see `split`).
+const IN_REG_DOMAIN: usize = std::mem::offset_of!(WLAN_BSS_ENTRY, bInRegDomain);
 /// Sanity bound: a real cache holds a few dozen entries.
 const MAX_ENTRIES: usize = 4096;
 
@@ -49,10 +51,20 @@ pub fn split(block: &[u8]) -> Vec<RawBss> {
         let Some(raw) = block.get(start..start + esz) else {
             break;
         };
-        // SAFETY: `raw` is exactly `size_of::<WLAN_BSS_ENTRY>()` bytes; the struct is plain data
-        // (integers and arrays), every bit pattern is valid, and `read_unaligned` needs no alignment.
+        // `bInRegDomain` is a `bool` in `windows-sys`, and only 0 and 1 are valid values of that
+        // type: whatever the OS (or a damaged block) holds there becomes 0 or 1 first. Nothing
+        // reads the field; this keeps the copy below valid for every possible input.
+        let mut bytes = [0u8; size_of::<WLAN_BSS_ENTRY>()];
+        bytes.copy_from_slice(raw);
+        if let Some(b) = bytes.get_mut(IN_REG_DOMAIN) {
+            *b = u8::from(*b != 0);
+        }
+        // SAFETY: `bytes` holds exactly `size_of::<WLAN_BSS_ENTRY>()` bytes. Every field is an
+        // integer or an array of integers (the enumerations are `i32` aliases) except
+        // `bInRegDomain`, which is 0 or 1 now, so every field is valid; `read_unaligned` needs no
+        // alignment.
         let entry: WLAN_BSS_ENTRY =
-            unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const WLAN_BSS_ENTRY) };
+            unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const WLAN_BSS_ENTRY) };
         let ies = (|| {
             let (off, len) = (entry.ulIeOffset as usize, entry.ulIeSize as usize);
             if len == 0 {
@@ -287,6 +299,33 @@ pub mod tests {
             },
         ]);
         assert!(to_ap_entries(&b, NOW).is_empty());
+    }
+
+    #[test]
+    fn a_boolean_byte_other_than_0_or_1_is_read_as_a_valid_bool() {
+        let spec = |bssid| Spec {
+            bssid,
+            ssid: b"x",
+            rssi: -60,
+            khz: 2_412_000,
+            phy: 0,
+            host_ts: 0,
+            ies: vec![],
+        };
+        let mut b = block(&[spec(AP1), spec(AP2), spec([1, 2, 3, 4, 5, 6])]);
+        let esz = size_of::<WLAN_BSS_ENTRY>();
+        // the bytes of `bInRegDomain` in the three entries: 2, 0xFF, 0
+        for (i, v) in [2u8, 0xFF, 0].into_iter().enumerate() {
+            b[HEADER + i * esz + IN_REG_DOMAIN] = v;
+        }
+        let v = split(&b);
+        assert_eq!(v.len(), 3);
+        // `as u8` shows the stored byte: 1 for both "true" inputs, not the raw 2 and 255
+        let seen: Vec<u8> = v.iter().map(|r| r.entry.bInRegDomain as u8).collect();
+        assert_eq!(seen, [1, 1, 0]);
+        // the rest of the entry is untouched
+        assert_eq!(v[1].bssid(), Bssid(AP2));
+        assert_eq!(v[1].entry.lRssi, -60);
     }
 
     #[test]
