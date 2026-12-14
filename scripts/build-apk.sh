@@ -55,10 +55,20 @@ detect_env() {
   export PATH="$ANDROID_HOME/platform-tools:$HOME/.cargo/bin:$PATH"
 }
 
+# The checks of `doctor`. Each one is a command with its arguments, run as it is: a value (ANDROID_HOME,
+# JAVA_HOME …) is only ever an argument and is never read as shell text.
+has_dir() { [[ -d $1 ]]; }
+has_file() { [[ -f $1 ]]; }
+has_exe() { [[ -x $1 ]]; }
+has_command() { command -v "$1"; }
+has_rust_target() { rustup target list --installed | grep -qx -- "$RUST_TARGET"; }
+
 MISSING=0
-check() { # description, command (as string), hint
-  if eval "$2" >/dev/null 2>&1; then printf '  ok      %s\n' "$1"
-  else printf '  MISSING %s\n          -> %s\n' "$1" "$3"; MISSING=1; fi
+check() { # description, hint, then the command and its arguments
+  local what=$1 hint=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then printf '  ok      %s\n' "$what"
+  else printf '  MISSING %s\n          -> %s\n' "$what" "$hint"; MISSING=1; fi
 }
 
 doctor() {
@@ -67,17 +77,17 @@ doctor() {
   echo "ANDROID_HOME     = $ANDROID_HOME"
   echo "ANDROID_NDK_ROOT = ${ANDROID_NDK_ROOT:-<not found>}"
   echo "JAVA_HOME        = ${JAVA_HOME:-<not found>}"
-  check "cargo"                  "command -v cargo"       "install rustup (sudo pacman -S rustup && rustup default stable)"
-  check "cargo-apk2"             "command -v cargo-apk2"  "cargo install cargo-apk2"
+  check "cargo"                  "install rustup (sudo pacman -S rustup && rustup default stable)" has_command cargo
+  check "cargo-apk2"             "cargo install cargo-apk2" has_command cargo-apk2
   if command -v rustup >/dev/null 2>&1; then
-    check "Rust-Target $RUST_TARGET" "rustup target list --installed | grep -qx $RUST_TARGET" "rustup target add $RUST_TARGET"
+    check "Rust-Target $RUST_TARGET" "rustup target add $RUST_TARGET" has_rust_target
   fi
-  check "JDK (keytool)"          "[[ -x \"${JAVA_HOME:-/nonexistent}/bin/keytool\" ]]" "sudo pacman -S jdk17-openjdk"
-  check "Android SDK folder"     "[[ -d \"$ANDROID_HOME\" ]]" "scripts/build-apk.sh setup (after installing sdkmanager)"
-  check "Platform android-$API" "[[ -f \"$ANDROID_HOME/platforms/android-$API/android.jar\" ]]" "scripts/build-apk.sh setup"
-  check "Build-Tools"            "compgen -G \"$ANDROID_HOME/build-tools/*\"" "scripts/build-apk.sh setup"
-  check "NDK"                    "[[ -f \"${ANDROID_NDK_ROOT:-/nonexistent}/source.properties\" ]]" "scripts/build-apk.sh setup"
-  check "adb (only for 'run')"    "command -v adb" "sudo pacman -S android-tools   (or platform-tools via setup)"
+  check "JDK (keytool)"          "sudo pacman -S jdk17-openjdk" has_exe "${JAVA_HOME:-/nonexistent}/bin/keytool"
+  check "Android SDK folder"     "scripts/build-apk.sh setup (after installing sdkmanager)" has_dir "$ANDROID_HOME"
+  check "Platform android-$API" "scripts/build-apk.sh setup" has_file "$ANDROID_HOME/platforms/android-$API/android.jar"
+  check "Build-Tools"            "scripts/build-apk.sh setup" compgen -G "$ANDROID_HOME/build-tools/*"
+  check "NDK"                    "scripts/build-apk.sh setup" has_file "${ANDROID_NDK_ROOT:-/nonexistent}/source.properties"
+  check "adb (only for 'run')"    "sudo pacman -S android-tools   (or platform-tools via setup)" has_command adb
   return $MISSING
 }
 

@@ -159,6 +159,11 @@ Newest version first. Usage: [README.md](../README.md) · Requirements and archi
 - The release job waits for `sign-android`. The checkout of the new job does not keep the job token.
 - **Not run:** `apksigner` is not available in the build environment, so the job was checked by actionlint and shellcheck only; the first tag run shows whether the new signature replaces the old one.
 
+### `build-apk.sh doctor` without `eval`
+
+- The checks of `doctor` are small functions that get their values as arguments (`has_dir "$ANDROID_HOME"`, …). Before, `check` built a command line from a string and ran it with `eval`, so an `ANDROID_HOME` or `JAVA_HOME` with a quote or `$(…)` in it broke the check or ran what it contained. The output of `doctor` is unchanged.
+- Checked: the output of the old and the new script is identical for an empty system, a complete mock-up of the SDK, the JDK and the tools, and an SDK without platform and JDK; with an `ANDROID_HOME` that holds a command, the old script ran it and the new one does not.
+
 ### Save as: tooltip for a missing file dialog on Linux
 
 - Without xdg-desktop-portal and without `zenity` the system's save dialog cannot open, and the program takes that for a cancel: the **Save as …** button seemed to do nothing. Its tooltip now says what to install. Windows and Android are unchanged.
