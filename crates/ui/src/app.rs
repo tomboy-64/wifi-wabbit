@@ -489,7 +489,10 @@ impl WabbitApp {
             }
             Card::Profile => panels::network_details(ui, st),
             Card::Findings => panels::findings(ui, st),
-            Card::Networks => panels::wifi_networks(ui, st),
+            Card::Networks => {
+                let settings = self.settings();
+                panels::wifi_networks(ui, st, &settings);
+            }
             Card::Probe => {
                 let settings = self.settings();
                 panels::active_probe(ui, st, &settings, &mut self.url_edit, &mut self.domain_edit);

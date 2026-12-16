@@ -19,6 +19,7 @@ pub const GROUP_MLME: &str = "mlme";
 pub const CMD_GET_INTERFACE: u8 = 5;
 pub const CMD_GET_STATION: u8 = 17;
 pub const CMD_GET_SCAN: u8 = 32;
+pub const CMD_TRIGGER_SCAN: u8 = 33;
 pub const CMD_AUTHENTICATE: u8 = 37;
 pub const CMD_ASSOCIATE: u8 = 38;
 pub const CMD_DEAUTHENTICATE: u8 = 39;

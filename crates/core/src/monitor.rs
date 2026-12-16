@@ -16,6 +16,7 @@ use crate::dns_probe::{self, DnsCheck, DnsOptions, ServerCheck};
 use crate::events::DiagEvent;
 use crate::localtime::LocalTime;
 use crate::models::*;
+use crate::scan_guard::ScanGuard;
 use crate::sink::*;
 use crate::tcp_helper::TcpHelperStatus;
 use crate::traits::*;
@@ -76,6 +77,9 @@ pub struct Settings {
     pub dns_domain: String,
     /// Run the selected checks now (UI sets, worker clears).
     pub check_now: bool,
+    /// Ask the platform for a scan now: the "Scan now!" button (UI sets, worker clears). The one
+    /// **active** call on the scanner – the program otherwise only reads what the OS has collected.
+    pub scan_now: bool,
     /// Start (`Some(true)`) or stop (`Some(false)`) the helper that measures TCP statistics with
     /// administrator rights (UI sets, worker clears).
     pub tcp_helper_request: Option<bool>,
@@ -92,6 +96,7 @@ impl Default for Settings {
             dns_enabled: true,
             dns_domain: dns_probe::DEFAULT_DOMAIN.into(),
             check_now: false,
+            scan_now: false,
             tcp_helper_request: None,
         }
     }
@@ -257,6 +262,15 @@ pub struct ProbeRecord {
     pub tries: u32,
 }
 
+/// What came of the last press on "Scan now!" – the card shows it for a while.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScanNote {
+    pub at: TimestampMs,
+    /// The platform took the request (the scan itself runs on its own from here).
+    pub ok: bool,
+    pub text: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
     Info,
@@ -408,6 +422,11 @@ pub struct UiState {
     /// All APs seen, remembered across scans (strongest first); see [`merge_known_aps`].
     pub known_aps: Vec<KnownAp>,
     pub scan_err: Option<String>,
+    /// The last "Scan now!" and what came of it.
+    pub scan_request: Option<ScanNote>,
+    /// "Scan now!" is greyed out until then, by the limit of the platform (`scan_guard`); the
+    /// card compares with its clock, so the value may lie in the past.
+    pub scan_blocked_until: Option<TimestampMs>,
     pub stats: LinkStats,
     pub stats_err: Option<String>,
     /// (rx, tx) in bit/s – from byte counters, no traffic of our own (C1).
@@ -463,6 +482,7 @@ impl Monitor {
         }));
         let stop = Arc::new(AtomicBool::new(false));
 
+        let scan_guard = ScanGuard::new(src.scanner.scan_limit());
         let w = Worker {
             src,
             settings: settings.clone(),
@@ -481,6 +501,7 @@ impl Monitor {
             rx: None,
             subscribed: None,
             last_scan: None,
+            scan_guard,
             last_details: None,
             last_counts: None,
             faults: FaultWindow::default(),
@@ -730,7 +751,7 @@ fn push_capped<T>(q: &mut VecDeque<T>, v: T, cap: usize) {
 type SharedSink = Arc<Mutex<Option<CsvSink>>>;
 
 /// The settings for one round of the worker, with the one-shot requests of the UI (a manual
-/// check, the TCP helper's start or stop) taken out of the shared copy **in the same step**: a
+/// check, a scan, the TCP helper's start or stop) taken out of the shared copy **in the same step**: a
 /// request that the UI makes while the round runs is then still there for the next one instead
 /// of being cleared unseen. Without an adapter the round does nothing with them, so they stay.
 fn take_requests(settings: &Mutex<Settings>) -> Settings {
@@ -738,6 +759,7 @@ fn take_requests(settings: &Mutex<Settings>) -> Settings {
     let cfg = s.clone();
     if s.adapter_id.is_some() {
         s.check_now = false;
+        s.scan_now = false;
         s.tcp_helper_request = None;
     }
     cfg
@@ -1221,6 +1243,8 @@ struct Worker {
     rx: Option<Receiver<DiagEvent>>,
     subscribed: Option<String>,
     last_scan: Option<Instant>,
+    /// The "Scan now!" requests made, against the limit of the platform.
+    scan_guard: ScanGuard,
     last_details: Option<Instant>,
     last_counts: Option<Counts>,
     faults: FaultWindow,
@@ -1261,6 +1285,47 @@ impl Worker {
             },
             MAX_LOG,
         );
+    }
+
+    /// The "Scan now!" button: asks the platform for a scan. It returns at once; what the scan
+    /// finds arrives through the cached results a few seconds later (the card's timer starts over).
+    /// The press is a line of the log and the card shows what came of it. While recording, a
+    /// request the platform took is a row of `events` too: an active scan can take the adapter off
+    /// its channel for a moment, and a reader of the passive tables has to be able to see when.
+    fn scan_now(&mut self, iface: &str, now: TimestampMs) {
+        // the button is greyed out meanwhile; a press that still arrives (two frames, an old
+        // request) is not passed on
+        if self.scan_guard.blocked_until(now).is_some() {
+            return;
+        }
+        let (ok, text) = match self.src.scanner.request_scan(iface) {
+            Ok(()) => (true, "Scan requested (Scan now! button)".to_string()),
+            Err(e) => (false, format!("Scan not started: {e}")),
+        };
+        let level = if ok { LogLevel::Info } else { LogLevel::Warn };
+        self.log(level, text.clone());
+        if ok {
+            self.scan_guard.taken(now);
+        } else {
+            self.scan_guard.refused(now);
+        }
+        {
+            let mut st = lock(&self.state);
+            st.scan_request = Some(ScanNote {
+                at: now,
+                ok,
+                text: text.clone(),
+            });
+            st.scan_blocked_until = self.scan_guard.blocked_until(now);
+        }
+        if ok {
+            let link = self.assoc.current();
+            let mut f = lead(now, self.session, &link);
+            f.push("scan_request".into());
+            f.extend(reason_cells(None));
+            f.push(text);
+            self.rec("events", H_EVENTS, f);
+        }
     }
 
     fn rec(&self, table: &'static str, header: &str, fields: Vec<String>) {
@@ -1629,6 +1694,10 @@ impl Worker {
                 }
                 Err(e) => lock(&self.state).scan_err = Some(e.to_string()),
             }
+        }
+        // 4b) "Scan now!": the one active call on the scanner
+        if cfg.scan_now {
+            self.scan_now(iface, now);
         }
         if self
             .last_details
@@ -2674,32 +2743,37 @@ mod tests {
         let settings = Mutex::new(Settings {
             adapter_id: Some("wlan0".into()),
             check_now: true,
+            scan_now: true,
             tcp_helper_request: Some(true),
             ..Settings::default()
         });
         let round = take_requests(&settings);
-        assert!(round.check_now);
+        assert!(round.check_now && round.scan_now);
         assert_eq!(round.tcp_helper_request, Some(true));
         {
             let left = lock(&settings);
-            assert!(!left.check_now);
+            assert!(!left.check_now && !left.scan_now);
             assert_eq!(left.tcp_helper_request, None);
         }
         // a request made after that is for the next round
         lock(&settings).check_now = true;
-        assert!(take_requests(&settings).check_now);
-        assert!(!take_requests(&settings).check_now);
+        lock(&settings).scan_now = true;
+        let round = take_requests(&settings);
+        assert!(round.check_now && round.scan_now);
+        let round = take_requests(&settings);
+        assert!(!round.check_now && !round.scan_now);
         // nothing to run them on: they wait for an adapter
         let settings = Mutex::new(Settings {
             adapter_id: None,
             check_now: true,
+            scan_now: true,
             tcp_helper_request: Some(false),
             ..Settings::default()
         });
         let round = take_requests(&settings);
-        assert!(round.check_now);
+        assert!(round.check_now && round.scan_now);
         let left = lock(&settings);
-        assert!(left.check_now);
+        assert!(left.check_now && left.scan_now);
         assert_eq!(left.tcp_helper_request, Some(false));
     }
 

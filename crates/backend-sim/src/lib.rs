@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -107,6 +108,10 @@ pub struct Inner {
     aps: Vec<SimAp>,
     home_count: usize,
     w: Mutex<World>,
+    /// How often a scan was asked for ("Scan now!").
+    scan_requests: AtomicU32,
+    /// How the simulated platform limits scans (read once when the monitor starts).
+    scan_limit: Mutex<ScanLimit>,
 }
 
 /// Cheaply cloneable handle to the shared simulation.
@@ -378,7 +383,20 @@ impl SimBackend {
                 rx_packets: 3_400_000,
                 tx_packets: 2_100_000,
             }),
+            scan_requests: AtomicU32::new(0),
+            scan_limit: Mutex::new(ScanLimit::Pause(std::time::Duration::from_secs(10))),
         }))
+    }
+
+    /// How often a scan was asked for through `WifiScanner::request_scan`.
+    pub fn scan_requests(&self) -> u32 {
+        self.scan_requests.load(Ordering::Relaxed)
+    }
+
+    /// Changes the limit the simulated platform declares (a pause of 10 s by default, like the
+    /// Linux one); the monitor reads it when it starts.
+    pub fn set_scan_limit(&self, limit: ScanLimit) {
+        *self.scan_limit.lock().unwrap_or_else(|e| e.into_inner()) = limit;
     }
 
     /// Bundles everything into `Sources` – one object, many trait roles.
@@ -698,6 +716,16 @@ impl ConnectionMonitor for SimBackend {
 }
 
 impl WifiScanner for SimBackend {
+    /// Takes the request and counts it; the simulated list is always fresh.
+    fn request_scan(&self, _iface: &str) -> BResult<()> {
+        self.scan_requests.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn scan_limit(&self) -> ScanLimit {
+        *self.scan_limit.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn cached_results(&self, _iface: &str) -> BResult<Vec<ApEntry>> {
         let w = self.w();
         Ok(self

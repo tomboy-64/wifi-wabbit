@@ -2,7 +2,8 @@
 //! Linux backend: nl80211 (Generic Netlink) + sysfs/proc.
 //!
 //! * **Passive**: `GET_SCAN` only reads the BSS list cached in the kernel and
-//!   triggers *no* scan (no `TRIGGER_SCAN`).
+//!   triggers *no* scan. The one exception is the "Scan now!" button
+//!   (`WifiScanner::request_scan`, [`scan`]): `TRIGGER_SCAN`, or NetworkManager's rescan.
 //! * **Events**: multicast group `mlme` (CONNECT/ROAM/DISCONNECT/
 //!   AUTHENTICATE/ASSOCIATE/DEAUTH/DISASSOC/CQM).
 //! * **Permissions**: the `GET_*` queries run without root. Whether subscribing
@@ -29,6 +30,7 @@ pub mod perf;
 pub mod probe;
 pub mod proxy;
 pub mod rtnl;
+pub mod scan;
 pub mod sockdiag;
 pub mod sysnet;
 
@@ -368,6 +370,29 @@ impl ConnectionMonitor for Nl80211 {
 }
 
 impl WifiScanner for Nl80211 {
+    fn scan_limit(&self) -> ScanLimit {
+        ScanLimit::Pause(scan::PAUSE)
+    }
+
+    /// **Active**, only for the "Scan now!" button: see [`scan`].
+    fn request_scan(&self, iface: &str) -> BResult<()> {
+        let ifindex = Self::ifindex(iface)?;
+        let fam = self.family()?;
+        let mut a = Vec::new();
+        put_u32(&mut a, ATTR_IFINDEX, ifindex);
+        let sent =
+            GenlSocket::open().and_then(|s| s.request(fam.id, NLM_F_ACK, CMD_TRIGGER_SCAN, &a));
+        match sent {
+            Ok(_) => Ok(()),
+            Err(e) => match scan::outcome(&e) {
+                scan::Trigger::Taken => Ok(()),
+                scan::Trigger::NeedsRights => scan::rescan_with_nmcli(iface)
+                    .map_err(|why| BackendError::PermissionDenied(scan::refusal(&why))),
+                scan::Trigger::Failed(w) => Err(BackendError::Io(format!("nl80211: {w}"))),
+            },
+        }
+    }
+
     /// Passive: kernel cache. Entries without a dBm value are omitted.
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>> {
         let ifindex = Self::ifindex(iface)?;

@@ -1004,14 +1004,45 @@ fn fmt_scan_age(ms: i64) -> String {
     }
 }
 
+/// "12 s", "2 min 3 s": how long a button is greyed out, rounded up to whole seconds.
+fn fmt_wait(ms: i64) -> String {
+    let s = (ms.max(0) + 999) / 1000;
+    if s >= 60 {
+        format!("{} min {} s", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+/// In how many ms the number of [`fmt_wait`] changes (the wait itself ends at 0).
+fn next_second_in(ms: i64) -> u64 {
+    // a few ms past the boundary, so the frame sees the new number
+    u64::try_from((ms.max(1) - 1) % 1000 + 1).unwrap_or(1000) + 5
+}
+
 /// The scan timer turns orange after this long without a scan.
 const SCAN_OLD_MS: i64 = 60_000;
 
 const SCAN_TIMER_TIP: &str = "Time since the operating system last scanned for networks. \
 Orange: it has been a while.\n\n\
-Passive: this program starts no scans, it reads what the OS has collected. \
-Access points the latest scan did not contain are greyed out and forgotten after a while \
+Passive: the program starts no scans of its own, it reads what the OS has collected – a scan only \
+when you press \"Scan now!\". Access points the latest scan did not contain are greyed out and forgotten after a while \
 (sooner for other networks than for yours).";
+
+const SCAN_NOW_TIP: &str = "Asks the system for a scan now. Active: the adapter leaves its channel to listen on \
+the others for a moment, which can disturb a connection that is being watched – the list is otherwise only \
+what the system has collected on its own. The result takes a few seconds; the timer next to the heading then \
+starts over.\n\
+A recording marks the request (kind scan_request in the events file).\n\
+Linux: needs CAP_NET_ADMIN, or NetworkManager (nmcli) to do it for you; NetworkManager takes a rescan only \
+about 10 s after its last scan. Windows: WlanScan. Android: the system allows an app 4 scans in 2 minutes.\n\
+After a press the button is greyed out for as long as the system makes the next scan wait, and 3 s longer; \
+the tooltip counts it down.";
+
+/// How long the card shows what came of a press on "Scan now!": the note that it was taken
+/// (the timer shows the result), the reason when it was not.
+const SCAN_NOTE_OK_MS: i64 = 10_000;
+const SCAN_NOTE_ERR_MS: i64 = 20_000;
 
 /// One AP row; `absent`: it was not in the latest scan (greyed).
 struct ApRow<'a> {
@@ -1173,7 +1204,7 @@ fn networks<'a>(
 }
 
 /// All Wi-Fi networks around, one box per network, with one scan timer in the header.
-pub fn wifi_networks(ui: &mut Ui, st: &UiState) {
+pub fn wifi_networks(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
     let now = now_ms();
     let conn = st.connection.as_ref();
     let connected = conn.map(|c| c.bssid);
@@ -1196,6 +1227,55 @@ pub fn wifi_networks(ui: &mut Ui, st: &UiState) {
             }
         },
         |ui| {
+            let can_scan = settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .adapter_id
+                .is_some();
+            // greyed out while the platform makes the next request wait (and 3 s longer)
+            let wait = st
+                .scan_blocked_until
+                .map(|until| until - now)
+                .filter(|ms| *ms > 0);
+            let r = ui.add_enabled(can_scan && wait.is_none(), active_button("Scan now!"));
+            let r = tip_live(r, |ui| {
+                if let Some(ms) = wait {
+                    ui.label(
+                        RichText::new(format!("Next scan possible in {}.", fmt_wait(ms)))
+                            .color(ACTIVE),
+                    );
+                    ui.add_space(4.0);
+                }
+                ui.add(egui::Label::new(SCAN_NOW_TIP).wrap());
+            });
+            if let Some(ms) = wait {
+                // the tooltip and the button follow the clock: next frame when the number changes
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(next_second_in(ms)));
+            }
+            if r.clicked() {
+                settings.lock().unwrap_or_else(|e| e.into_inner()).scan_now = true;
+            }
+        },
+        |ui| {
+            if let Some(n) = st.scan_request.as_ref().filter(|n| {
+                now - n.at
+                    < if n.ok {
+                        SCAN_NOTE_OK_MS
+                    } else {
+                        SCAN_NOTE_ERR_MS
+                    }
+            }) {
+                let text = if n.ok {
+                    "Scan requested – the list updates when the system has the results.".to_string()
+                } else {
+                    n.text.clone()
+                };
+                let color = if n.ok { MUTED } else { WARN };
+                ui.add(egui::Label::new(RichText::new(text).color(color).small()).wrap());
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
             if let Some(e) = &st.scan_err {
                 ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
             }
@@ -1345,13 +1425,13 @@ status code and the time – the server, or a proxy of the network, was reached.
 …/generate_204, else 200), orange = another code, or (https://) a TLS handshake that was not accepted – a certificate \
 the program does not trust, a wrong name, a clock that is off – with the time it took; red = no answer (timeout, \
 refused, DNS error).\n\
-Ticked = part of every online check, automatic or by \"Check\".";
+Ticked = part of every online check, automatic or by \"Check now!\".";
 
 const DNS_BOX_TIP: &str = "DNS check: asks every DNS server of this adapter directly for a name nobody can have cached \
-(uncached) – the resolver has to look it up upstream. The \"Check\" button also asks for a name just asked (cached); \
+(uncached) – the resolver has to look it up upstream. The \"Check now!\" button also asks for a name just asked (cached); \
 that time is in the tooltip of a line.\n\
 Servers on loopback (e.g. the systemd-resolved stub) are not asked.\n\
-Ticked = part of every online check, automatic or by \"Check\".";
+Ticked = part of every online check, automatic or by \"Check now!\".";
 
 const CHECK_TIP: &str = "Runs the ticked checks now, once, and adds one row to the table.\n\
 The same checks also run by themselves at start, after every connect and every AP change – there they retry \
@@ -1360,7 +1440,7 @@ last change, and show how long that took (+N s).\n\
 They generate traffic; results go to the *_active_probes.csv and *_active_dns.csv files, never into the passive tables.";
 
 const COL_WHEN_TIP: &str = "When the checks of this row started, what started them (program start, new connection, \
-AP change = roam, or the \"Check\" button) and the access point (last three bytes of its BSSID) the computer \
+AP change = roam, or the \"Check now!\" button) and the access point (last three bytes of its BSSID) the computer \
 was connected to. Hover a row for the details.";
 
 const COL_HTTP_TIP: &str = "Status code of the answer and how long the request took (or why there was none). \"+3 s\": the \
@@ -1368,7 +1448,7 @@ result needed that long to appear; a trailing … means the check still retries.
 \"–\" = the check was not ticked when this row ran.";
 
 const COL_DNS_TIP: &str = "One line per DNS server of the adapter, in the order the OS lists them (#1 first). \
-Dot: green = usable answer, orange = the answer looks doubtful (also: the Check button found the domain itself missing), red = no usable answer.\n\
+Dot: green = usable answer, orange = the answer looks doubtful (also: the Check now! button found the domain itself missing), red = no usable answer.\n\
 Number: answer time in ms for a name that is not cached; \"+3 s\" = the server needed that long to answer. \
 Hover a line for the server's address and details. \"–\" = the check was not ticked when this row ran.";
 
@@ -1390,80 +1470,88 @@ pub fn active_probe(
     url_edit: &mut String,
     domain_edit: &mut String,
 ) {
-    card(ui, "Online check", Some(Axis::Active), |ui| {
-        let runs = check_runs(st);
-        let busy = runs.first().is_some_and(|r| {
-            r.http.is_some_and(|p| p.state == ProbeState::Pending)
-                || r.dns.is_some_and(|d| d.state == DnsCheckState::Pending)
-        });
-
-        // Which checks are part of an online check, and one button for all of them.
-        let (mut http_on, mut dns_on) = {
-            let s = settings.lock().unwrap_or_else(|e| e.into_inner());
-            (s.probe_enabled, s.dns_enabled)
-        };
-        let mut changed = false;
-        let mut run = false;
-        ui.horizontal_wrapped(|ui| {
-            changed |= tip_ui(ui.checkbox(&mut http_on, "HTTP"), HTTP_BOX_TIP).changed();
-            changed |= tip_ui(ui.checkbox(&mut dns_on, "DNS"), DNS_BOX_TIP).changed();
-            let can_run = (http_on || dns_on) && !busy;
-            let r = ui.add_enabled(can_run, egui::Button::new("Check"));
-            run = tip_ui(r, CHECK_TIP).clicked();
-        });
-        if changed || run {
-            let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
-            s.probe_enabled = http_on;
-            s.dns_enabled = dns_on;
-            if run {
-                s.check_now = true;
-            }
-        }
-        if !(http_on || dns_on) {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Nothing ticked: no check runs, neither by itself nor by \"Check\".",
-                    )
-                    .color(WARN)
-                    .small(),
-                )
-                .wrap(),
-            );
-        }
-
-        ui.add_space(6.0);
-        if runs.is_empty() {
-            ui.label(muted("no check yet"));
-        } else {
-            check_table(ui, &runs, &st.breaks);
-        }
-
-        // What the checks ask for.
-        ui.add_space(6.0);
-        ui.separator();
-        let field_w = (ui.available_width() - 110.0).max(80.0);
-        egui::Grid::new("check_inputs")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                hint_label(ui, "URL (HTTP)", Some(URL_TIP));
-                let r = ui.add(egui::TextEdit::singleline(url_edit).desired_width(field_w));
-                if r.changed() {
-                    settings.lock().unwrap_or_else(|e| e.into_inner()).probe_url = url_edit.clone();
-                }
-                ui.end_row();
-                hint_label(ui, "Domain (DNS)", Some(DOMAIN_TIP));
-                let r = ui.add(egui::TextEdit::singleline(domain_edit).desired_width(field_w));
-                if r.changed() {
-                    settings
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .dns_domain = domain_edit.clone();
-                }
-                ui.end_row();
-            });
+    let runs = check_runs(st);
+    let busy = runs.first().is_some_and(|r| {
+        r.http.is_some_and(|p| p.state == ProbeState::Pending)
+            || r.dns.is_some_and(|d| d.state == DnsCheckState::Pending)
     });
+    // Which checks are part of an online check, and one button for all of them.
+    let (mut http_on, mut dns_on) = {
+        let s = settings.lock().unwrap_or_else(|e| e.into_inner());
+        (s.probe_enabled, s.dns_enabled)
+    };
+    let can_run = (http_on || dns_on) && !busy;
+    let mut changed = false;
+    let mut run = false;
+    card_with(
+        ui,
+        "Online check",
+        Some(Axis::Active),
+        |_| {},
+        |ui| {
+            let r = ui.add_enabled(can_run, active_button("Check now!"));
+            run = tip_ui(r, CHECK_TIP).clicked();
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                changed |= tip_ui(ui.checkbox(&mut http_on, "HTTP"), HTTP_BOX_TIP).changed();
+                changed |= tip_ui(ui.checkbox(&mut dns_on, "DNS"), DNS_BOX_TIP).changed();
+            });
+            if !(http_on || dns_on) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Nothing ticked: no check runs, neither by itself nor by \"Check now!\".",
+                        )
+                        .color(WARN)
+                        .small(),
+                    )
+                    .wrap(),
+                );
+            }
+
+            ui.add_space(6.0);
+            if runs.is_empty() {
+                ui.label(muted("no check yet"));
+            } else {
+                check_table(ui, &runs, &st.breaks);
+            }
+
+            // What the checks ask for.
+            ui.add_space(6.0);
+            ui.separator();
+            let field_w = (ui.available_width() - 110.0).max(80.0);
+            egui::Grid::new("check_inputs")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    hint_label(ui, "URL (HTTP)", Some(URL_TIP));
+                    let r = ui.add(egui::TextEdit::singleline(url_edit).desired_width(field_w));
+                    if r.changed() {
+                        settings.lock().unwrap_or_else(|e| e.into_inner()).probe_url =
+                            url_edit.clone();
+                    }
+                    ui.end_row();
+                    hint_label(ui, "Domain (DNS)", Some(DOMAIN_TIP));
+                    let r = ui.add(egui::TextEdit::singleline(domain_edit).desired_width(field_w));
+                    if r.changed() {
+                        settings
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .dns_domain = domain_edit.clone();
+                    }
+                    ui.end_row();
+                });
+        },
+    );
+    if changed || run {
+        let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
+        s.probe_enabled = http_on;
+        s.dns_enabled = dns_on;
+        if run {
+            s.check_now = true;
+        }
+    }
 }
 
 /// What started a run, in words.
@@ -1472,7 +1560,7 @@ fn trigger_text(t: ProbeTrigger) -> &'static str {
         ProbeTrigger::Start => "the first connection seen after the program started",
         ProbeTrigger::Connect => "a new connection (after a disconnect, or to another network)",
         ProbeTrigger::PostRoam => "a change of the access point within the network (roam)",
-        ProbeTrigger::Manual => "the \"Check\" button",
+        ProbeTrigger::Manual => "the \"Check now!\" button",
     }
 }
 
@@ -2644,6 +2732,7 @@ mod tests {
 
     /// Draws the "Wi-Fi networks in range" card `frames` times and returns what it drew.
     fn networks_texts(st: &UiState, width: f32) -> Vec<(String, egui::FontFamily, egui::Color32)> {
+        let settings: SharedSettings = Arc::new(Mutex::new(Settings::default()));
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let mut shapes = Vec::new();
@@ -2655,7 +2744,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| wifi_networks(ui, st));
+            let mut out = ctx.run_ui(input, |ui| wifi_networks(ui, st, &settings));
             out.textures_delta.clear();
             shapes = out.shapes;
         }
@@ -2981,5 +3070,455 @@ mod tests {
             security_text(Some(&AssocFacts::default()), Some(&unread)),
             None
         );
+    }
+
+    // ── the two buttons at the top right of a card ──
+
+    /// What a card drew: its texts with where they start and how big they are, and its rectangles
+    /// with a border.
+    struct Frames {
+        texts: Vec<(String, egui::Pos2, egui::Vec2)>,
+        borders: Vec<(egui::Rect, egui::Stroke)>,
+    }
+
+    impl Frames {
+        fn of(shapes: &[egui::epaint::ClippedShape]) -> Frames {
+            fn walk(s: &egui::Shape, f: &mut Frames) {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, f)),
+                    egui::Shape::Text(t) => {
+                        f.texts
+                            .push((t.galley.text().to_string(), t.pos, t.galley.size()));
+                    }
+                    egui::Shape::Rect(r) if r.stroke.width > 0.0 => {
+                        f.borders.push((r.rect, r.stroke));
+                    }
+                    _ => {}
+                }
+            }
+            let mut f = Frames {
+                texts: Vec::new(),
+                borders: Vec::new(),
+            };
+            shapes.iter().for_each(|c| walk(&c.shape, &mut f));
+            f
+        }
+
+        fn text(&self, s: &str) -> Option<egui::Rect> {
+            self.texts
+                .iter()
+                .find(|(t, ..)| t == s)
+                .map(|(_, p, size)| egui::Rect::from_min_size(*p, *size))
+        }
+
+        fn has_text(&self, s: &str) -> bool {
+            self.text(s).is_some()
+        }
+    }
+
+    /// Draws `add` for a few frames on a screen of `size`; with `press` the pointer then clicks on
+    /// the text of that name. Returns what the last frame drew.
+    fn click_through(
+        size: egui::Vec2,
+        press: Option<&str>,
+        mut add: impl FnMut(&mut Ui),
+    ) -> Frames {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| add(ui));
+            let f = Frames::of(&out.shapes);
+            out.drop_without_applying_deltas();
+            f
+        };
+        let mut last = frame(vec![]);
+        for _ in 0..2 {
+            last = frame(vec![]);
+        }
+        if let Some(name) = press {
+            let at = last.text(name).expect("the button is not drawn").center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            last = frame(vec![]);
+        }
+        last
+    }
+
+    fn settings_with(adapter: Option<&str>) -> SharedSettings {
+        Arc::new(Mutex::new(Settings {
+            adapter_id: adapter.map(str::to_string),
+            ..Settings::default()
+        }))
+    }
+
+    /// The orange border of an active button around the text `name`.
+    fn orange_border_around(f: &Frames, name: &str) -> bool {
+        let t = f.text(name).expect("no such text");
+        f.borders
+            .iter()
+            .any(|(r, stroke)| stroke.color == ACTIVE && stroke.width == 1.5 && r.contains_rect(t))
+    }
+
+    #[test]
+    fn scan_now_is_the_top_right_of_the_networks_card_and_has_an_orange_border() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState::default();
+        let f = click_through(egui::vec2(500.0, 600.0), None, |ui| {
+            wifi_networks(ui, &st, &settings)
+        });
+        let button = f.text("Scan now!").expect("no Scan now! button");
+        let title = f.text("Wi-Fi networks in range").expect("no title");
+        let badge = f.text("PASSIVE").expect("no badge");
+        // on the row of the title, to the right of everything in it, at the right edge of the card
+        assert!(
+            (button.center().y - title.center().y).abs() < 12.0,
+            "{button:?} {title:?}"
+        );
+        assert!(button.min.x > badge.max.x + 100.0, "{button:?} {badge:?}");
+        assert!(button.max.x > 450.0, "{button:?}");
+        assert!(orange_border_around(&f, "Scan now!"));
+        // a button of the card, not a second set of borders on the other texts
+        assert!(!orange_border_around(&f, "Wi-Fi networks in range"));
+    }
+
+    #[test]
+    fn pressing_scan_now_asks_for_one_scan_and_only_with_an_adapter() {
+        let st = UiState::default();
+        let with = settings_with(Some("wlan0"));
+        click_through(egui::vec2(500.0, 600.0), Some("Scan now!"), |ui| {
+            wifi_networks(ui, &st, &with)
+        });
+        assert!(with.lock().unwrap().scan_now);
+        assert!(
+            !with.lock().unwrap().check_now,
+            "the other request stays alone"
+        );
+
+        let without = settings_with(None);
+        click_through(egui::vec2(500.0, 600.0), Some("Scan now!"), |ui| {
+            wifi_networks(ui, &st, &without)
+        });
+        assert!(!without.lock().unwrap().scan_now, "nothing to scan with");
+    }
+
+    #[test]
+    fn the_card_says_what_came_of_the_press_for_a_while() {
+        let now = now_ms();
+        let note = |ago: i64, ok: bool, text: &str| UiState {
+            scan_request: Some(ScanNote {
+                at: now - ago,
+                ok,
+                text: text.into(),
+            }),
+            ..Default::default()
+        };
+        let settings = settings_with(Some("wlan0"));
+        let shown = |st: &UiState| {
+            click_through(egui::vec2(500.0, 600.0), None, |ui| {
+                wifi_networks(ui, st, &settings)
+            })
+        };
+        let taken = shown(&note(1_000, true, "Scan requested (Scan now! button)"));
+        assert!(
+            taken
+                .texts
+                .iter()
+                .any(|(t, ..)| t.starts_with("Scan requested"))
+        );
+        // the reason of a refusal is the platform's, word for word
+        let refused = shown(&note(
+            1_000,
+            false,
+            "Scan not started: permission denied: no",
+        ));
+        assert!(refused.has_text("Scan not started: permission denied: no"));
+        // old news goes: the taken one first, the refusal later
+        let old_taken = shown(&note(SCAN_NOTE_OK_MS + 1_000, true, "x"));
+        assert!(
+            !old_taken
+                .texts
+                .iter()
+                .any(|(t, ..)| t.starts_with("Scan requested"))
+        );
+        let still = shown(&note(
+            SCAN_NOTE_OK_MS + 1_000,
+            false,
+            "Scan not started: late",
+        ));
+        assert!(still.has_text("Scan not started: late"));
+        let gone = shown(&note(
+            SCAN_NOTE_ERR_MS + 1_000,
+            false,
+            "Scan not started: late",
+        ));
+        assert!(!gone.has_text("Scan not started: late"));
+    }
+
+    #[test]
+    fn check_now_is_the_top_right_of_the_online_check_card_and_has_an_orange_border() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState::default();
+        let (mut url, mut domain) = (String::new(), String::new());
+        let f = click_through(egui::vec2(500.0, 700.0), None, |ui| {
+            active_probe(ui, &st, &settings, &mut url, &mut domain)
+        });
+        let button = f.text("Check now!").expect("no Check now! button");
+        let title = f.text("Online check").expect("no title");
+        assert!(
+            (button.center().y - title.center().y).abs() < 12.0,
+            "{button:?} {title:?}"
+        );
+        assert!(button.max.x > 450.0, "{button:?}");
+        assert!(orange_border_around(&f, "Check now!"));
+        // the old button is gone: no other "Check", and the checkboxes stay below the title
+        assert!(!f.has_text("Check"));
+        assert!(f.text("HTTP").unwrap().min.y > title.max.y);
+    }
+
+    #[test]
+    fn pressing_check_now_asks_for_a_check_unless_nothing_is_ticked() {
+        let st = UiState::default();
+        let (mut url, mut domain) = (String::new(), String::new());
+        let on = settings_with(Some("wlan0"));
+        click_through(egui::vec2(500.0, 700.0), Some("Check now!"), |ui| {
+            active_probe(ui, &st, &on, &mut url, &mut domain)
+        });
+        assert!(on.lock().unwrap().check_now);
+        assert!(
+            !on.lock().unwrap().scan_now,
+            "the other request stays alone"
+        );
+
+        let off = settings_with(Some("wlan0"));
+        {
+            let mut s = off.lock().unwrap();
+            s.probe_enabled = false;
+            s.dns_enabled = false;
+        }
+        let f = click_through(egui::vec2(500.0, 700.0), Some("Check now!"), |ui| {
+            active_probe(ui, &st, &off, &mut url, &mut domain)
+        });
+        assert!(!off.lock().unwrap().check_now, "nothing is ticked");
+        assert!(
+            f.texts
+                .iter()
+                .any(|(t, ..)| t.contains("Nothing ticked") && t.contains("Check now!")),
+            "{:?}",
+            f.texts
+        );
+    }
+
+    /// The pointer rests on the text `over` while frames run at the given times (s, as the
+    /// clock of egui: a tooltip shows after a delay); `then` runs between the frames. Returns what
+    /// the last frame drew and how soon it asked to be drawn again.
+    fn hover_through(
+        size: egui::Vec2,
+        over: &str,
+        times: &[f64],
+        mut then: impl FnMut(usize),
+        mut add: impl FnMut(&mut Ui),
+    ) -> (Frames, std::time::Duration) {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| add(ui));
+            let f = Frames::of(&out.shapes);
+            let delay = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+            out.drop_without_applying_deltas();
+            (f, delay)
+        };
+        let (first, _) = frame(0.0, vec![]);
+        let at = first.text(over).expect("the text is not drawn").center();
+        let mut result = (first, std::time::Duration::MAX);
+        for (i, t) in times.iter().enumerate() {
+            then(i);
+            let moved = if i == 0 {
+                vec![egui::Event::PointerMoved(at)]
+            } else {
+                vec![]
+            };
+            result = frame(*t, moved);
+        }
+        result
+    }
+
+    #[test]
+    fn scan_now_is_greyed_out_while_the_platform_makes_it_wait_and_asks_again_after() {
+        let settings = settings_with(Some("wlan0"));
+        let waiting = UiState {
+            scan_blocked_until: Some(now_ms() + 20_000),
+            ..Default::default()
+        };
+        click_through(egui::vec2(500.0, 600.0), Some("Scan now!"), |ui| {
+            wifi_networks(ui, &waiting, &settings)
+        });
+        assert!(
+            !settings.lock().unwrap().scan_now,
+            "a press during the wait is no request"
+        );
+        // the wait is over (the state keeps the old time): the button works again
+        let over = UiState {
+            scan_blocked_until: Some(now_ms() - 1),
+            ..Default::default()
+        };
+        click_through(egui::vec2(500.0, 600.0), Some("Scan now!"), |ui| {
+            wifi_networks(ui, &over, &settings)
+        });
+        assert!(settings.lock().unwrap().scan_now);
+    }
+
+    #[test]
+    fn the_tooltip_of_the_greyed_out_button_counts_down_while_it_is_open() {
+        let settings = settings_with(Some("wlan0"));
+        let until = now_ms() + 2_500;
+        let st = UiState {
+            scan_blocked_until: Some(until),
+            ..Default::default()
+        };
+        let (f, again) = hover_through(
+            egui::vec2(500.0, 600.0),
+            "Scan now!",
+            &[0.1, 0.4, 0.9, 1.5, 2.0],
+            |i| {
+                // the clock of the program runs between the frames
+                if i == 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(1_300));
+                }
+            },
+            |ui| wifi_networks(ui, &st, &settings),
+        );
+        // the last frame: 1.2 s of the 2.5 s are over
+        assert!(
+            f.has_text("Next scan possible in 2 s."),
+            "{:?}",
+            f.texts.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>()
+        );
+        assert!(!f.has_text("Next scan possible in 3 s."));
+        // the button is drawn again by the time the number changes, and not later than that
+        assert!(again <= std::time::Duration::from_secs(1), "{again:?}");
+        // the tooltip tells what the button does as well
+        assert!(
+            f.texts
+                .iter()
+                .any(|(t, ..)| t.starts_with("Asks the system for a scan"))
+        );
+    }
+
+    #[test]
+    fn the_wait_is_shown_in_whole_seconds_rounded_up_and_in_minutes_when_long() {
+        assert_eq!(fmt_wait(12_000), "12 s");
+        assert_eq!(fmt_wait(11_001), "12 s");
+        assert_eq!(fmt_wait(1), "1 s");
+        assert_eq!(fmt_wait(59_000), "59 s");
+        assert_eq!(fmt_wait(123_000), "2 min 3 s");
+        // the frame that sees the number change comes right after the boundary
+        assert_eq!(next_second_in(2_500), 505);
+        assert_eq!(next_second_in(3_000), 1_005);
+        assert_eq!(next_second_in(400), 405);
+        assert_eq!(next_second_in(0), 6);
+    }
+
+    #[test]
+    fn without_a_wait_the_tooltip_is_the_plain_one() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState::default();
+        let (f, again) = hover_through(
+            egui::vec2(500.0, 600.0),
+            "Scan now!",
+            &[0.1, 0.4, 0.9, 1.5],
+            |_| {},
+            |ui| wifi_networks(ui, &st, &settings),
+        );
+        assert!(
+            f.texts
+                .iter()
+                .any(|(t, ..)| t.starts_with("Asks the system for a scan"))
+        );
+        assert!(
+            !f.texts
+                .iter()
+                .any(|(t, ..)| t.contains("Next scan possible"))
+        );
+        let _ = again;
+    }
+
+    /// How soon the card asks to be drawn again after a few quiet frames (nobody hovers).
+    fn quiet_repaint_delay(st: &UiState, settings: &SharedSettings) -> std::time::Duration {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 600.0));
+        let mut delay = std::time::Duration::ZERO;
+        for i in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(f64::from(i) * 0.1),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| wifi_networks(ui, st, settings));
+            delay = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+            out.drop_without_applying_deltas();
+        }
+        delay
+    }
+
+    #[test]
+    fn a_waiting_button_asks_for_a_redraw_when_the_number_changes_and_a_free_one_does_not() {
+        let settings = settings_with(Some("wlan0"));
+        let waiting = UiState {
+            scan_blocked_until: Some(now_ms() + 2_500),
+            ..Default::default()
+        };
+        let d = quiet_repaint_delay(&waiting, &settings);
+        assert!(
+            d > std::time::Duration::from_millis(100) && d <= std::time::Duration::from_secs(1),
+            "{d:?}"
+        );
+        let free = UiState::default();
+        assert_eq!(
+            quiet_repaint_delay(&free, &settings),
+            std::time::Duration::MAX
+        );
+    }
+
+    #[test]
+    fn a_narrow_card_wraps_the_title_row_next_to_the_button_and_clips_nothing() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState::default();
+        let width = 260.0;
+        let f = click_through(egui::vec2(width, 700.0), None, |ui| {
+            wifi_networks(ui, &st, &settings)
+        });
+        for name in ["Wi-Fi networks in range", "PASSIVE", "Scan now!"] {
+            let r = f
+                .text(name)
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            assert!(r.max.x <= width, "{name} sticks out: {r:?}");
+        }
     }
 }

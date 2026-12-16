@@ -54,6 +54,8 @@ categories = ["android.intent.category.LAUNCHER"]
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_WIFI_STATE"
 [[package.metadata.android.uses_permission]]
+name = "android.permission.CHANGE_WIFI_STATE"
+[[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"

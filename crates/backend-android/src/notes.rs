@@ -21,6 +21,13 @@ pub fn hidden(granted: bool, location_on: bool) -> String {
     }
 }
 
+/// `startScan()` answered `false` (the "Scan now!" button): Android limits the scans an app may
+/// start and does not say which of its reasons applies.
+pub fn scan_refused() -> &'static str {
+    "Android did not start the scan: it allows an app 4 scans in 2 minutes (the limit can be \
+     switched off under Developer options, Wi-Fi scan throttling), and none while Wi-Fi is off"
+}
+
 pub fn permission_denied() -> &'static str {
     "location permission is missing"
 }
@@ -59,7 +66,7 @@ pub fn wpad() -> &'static str {
 }
 
 pub fn scan() -> &'static str {
-    "The list is what Android has already scanned; wifi-wabbit never starts a scan. Android scans every few minutes \
+    "The list is what Android has already scanned; wifi-wabbit starts one only when you press \"Scan now!\". Android scans every few minutes \
      (rarely with the screen off), so read the age of each entry."
 }
 
@@ -71,6 +78,13 @@ pub fn traffic() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_scan_names_the_limit_and_the_way_around_it() {
+        let t = scan_refused();
+        assert!(t.contains("4 scans in 2 minutes"));
+        assert!(t.contains("Developer options"));
+    }
 
     #[test]
     fn the_hidden_reason_names_what_to_do() {

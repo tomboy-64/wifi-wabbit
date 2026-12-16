@@ -13,7 +13,8 @@ sufficient on its own. Read this section first, then look up columns in sections
 Android), notes disconnects and roams, and – separately and only when it is switched on – runs an
 *active* online check (HTTP and DNS) to see whether the network works after a change. The *passive*
 tables (`link`, `associations`, `roaming`, `events`) only read what the system
-already knows, and `sessions` says which program wrote them; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
+already knows (the one thing the program did itself in them is a `scan_request` row of `events`, when
+the person pressed **Scan now!**), and `sessions` says which program wrote them; the *active* tables (`active_probes`, `active_dns`) are the results of checks that
 generated traffic.
 
 **Ground rules**
@@ -405,15 +406,22 @@ First columns: `ts_ms, session, assoc, ssid, bssid` (section 2 says which link a
 
 | column | type | meaning |
 |---|---|---|
-| `kind` | text | `connect`, `disconnect`, `roam`, `supplicant_state`, `dhcp`, `dns_failure`, `beacon_loss`, `link_state` |
+| `kind` | text | `connect`, `disconnect`, `roam`, `supplicant_state`, `dhcp`, `dns_failure`, `beacon_loss`, `link_state`, `scan_request` |
 | `reason_domain`, `reason_value` | text, int | the reason the platform gave, for `disconnect` and `roam` events – as in `roaming`: `Ieee80211` (Linux: a number from the 802.11 reason code table, e.g. 4 = inactivity, 15 = 4-way handshake timeout) or `WindowsWlan` (Windows: a WLAN reason value – not comparable). Empty for every other kind and where the platform gives none: on a `roam` event only Linux gives one (the one of the deauthentication just before it), on a `disconnect` Linux and Windows (Windows: only a non-zero value), Android never |
 | `detail` | text | the same text as the log line; BSSIDs in it are shortened to their last three bytes (`…11:22:02`) – the full address is in `bssid` |
+
+`scan_request` is not something the platform reported but something the program did: the person pressed
+**Scan now!** and the platform took the request (`detail` = `Scan requested (Scan now! button)`; the reason
+columns are empty). A scan is **active** – the adapter leaves its channel to listen on the others for a
+moment – so a loss, a retry burst, a latency spike or a roam right after such a row can be the scan's doing,
+and the access points the system lists get fresh sightings at that time. A request the platform refused
+is no row (it is in the log only). Scans that the system makes on its own are not marked.
 
 ## 5 · Active tables
 
 The checks **generate traffic**, so they have their own files and are never mixed into the passive
 ones. A check runs at program start, after every connect and AP change (each only if ticked), and on
-the **Check** button.
+the **Check now!** button.
 
 **Series.** At program start, after a connect and after a roam, the network is often not ready yet
 (the resolver, the gateway, the captive proxy). These three triggers therefore run a **series of

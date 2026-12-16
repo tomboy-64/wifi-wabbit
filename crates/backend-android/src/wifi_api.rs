@@ -107,7 +107,15 @@ fn read_ies(env: &mut JNIEnv, sr: &JObject) -> Vec<RawIe> {
     .unwrap_or_default()
 }
 
-/// `WifiManager.getScanResults()` – what the system has already scanned; **no scan is started**.
+/// `WifiManager.startScan()` – **active**; only the "Scan now!" button calls it. Android limits
+/// it (a foreground app: 4 scans in 2 minutes, switchable off in the developer options) and
+/// answers `false` then; that is reported, not worked around. `Err(Security)` without the
+/// `CHANGE_WIFI_STATE` permission.
+pub fn start_scan(env: &mut JNIEnv, wifi: &JObject) -> JResult<bool> {
+    call_bool(env, wifi, "startScan", "()Z", &[])
+}
+
+/// `WifiManager.getScanResults()` – what the system has already scanned; **no scan is started** here (see [`start_scan`]).
 /// `Err(Security)` when the location permission is missing.
 pub fn read_scan(env: &mut JNIEnv, wifi: &JObject, sdk: i32) -> JResult<Vec<ApEntry>> {
     let now = now_us(env)?;

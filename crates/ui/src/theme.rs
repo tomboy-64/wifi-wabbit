@@ -95,15 +95,21 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn card(ui: &mut Ui, title: &str, axis: Option<Axis>, add: impl FnOnce(&mut Ui)) {
-    card_with(ui, title, axis, |_| {}, add);
+    card_with(ui, title, axis, |_| {}, |_| {}, add);
 }
 
-/// A card whose header carries more after the axis badge (`header`, e.g. a timer).
+/// A card whose header carries more after the axis badge (`header`, e.g. a timer) and, at the
+/// top right, an `action` (a button for something the card can be told to do).
+///
+/// The action is laid out first, from the right edge, and the title row wraps in the width that
+/// is left of it – a wrapping row of one row's height to start with, as `horizontal_wrapped`
+/// makes it, so its items are centred in the row and not in the height of the whole card.
 pub fn card_with(
     ui: &mut Ui,
     title: &str,
     axis: Option<Axis>,
     header: impl FnOnce(&mut Ui),
+    action: impl FnOnce(&mut Ui),
     add: impl FnOnce(&mut Ui),
 ) {
     Frame::new()
@@ -113,18 +119,33 @@ pub fn card_with(
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(title).strong().size(16.0));
-                match axis {
-                    Some(Axis::Passive) => badge(ui, "PASSIVE", PASSIVE),
-                    Some(Axis::Active) => badge(ui, "ACTIVE", ACTIVE),
-                    None => {}
-                }
-                header(ui);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                action(ui);
+                let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(
+                    row,
+                    Layout::left_to_right(Align::Center).with_main_wrap(true),
+                    |ui| {
+                        ui.label(RichText::new(title).strong().size(16.0));
+                        match axis {
+                            Some(Axis::Passive) => badge(ui, "PASSIVE", PASSIVE),
+                            Some(Axis::Active) => badge(ui, "ACTIVE", ACTIVE),
+                            None => {}
+                        }
+                        header(ui);
+                    },
+                );
             });
             ui.add_space(4.0);
             add(ui);
         });
+}
+
+/// A button for something the program **does** – sends traffic, asks the system for a scan: the
+/// orange border of the active axis (the badge, the "Online check" results), so it is not taken
+/// for one more way of looking at what is already there.
+pub fn active_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text)).stroke(Stroke::new(1.5, ACTIVE))
 }
 
 /// Pill label. A single allocated widget, so a wrapping row moves it to the next
@@ -287,6 +308,21 @@ pub fn tip_ui(r: Response, text: &str) -> Response {
     r.on_hover_ui(|ui| {
         ui.set_max_width(max);
         ui.add(egui::Label::new(text).wrap());
+    })
+}
+
+/// Like [`tip_ui`], but the tooltip is built again at every frame it is shown (a countdown
+/// goes on while the pointer rests) and it is shown on a greyed-out widget too, which
+/// `on_hover_ui` alone does not do.
+pub fn tip_live(r: Response, add: impl Fn(&mut Ui)) -> Response {
+    let max = (r.ctx.content_rect().width() - 32.0).clamp(160.0, 380.0);
+    let r = r.on_hover_ui(|ui| {
+        ui.set_max_width(max);
+        add(ui);
+    });
+    r.on_disabled_hover_ui(|ui| {
+        ui.set_max_width(max);
+        add(ui);
     })
 }
 

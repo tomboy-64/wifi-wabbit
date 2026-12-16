@@ -1,8 +1,9 @@
 //! Native Wifi (`wlanapi.dll`) calls. Everything here is a thin, checked wrapper; what the
 //! results *mean* is decided by the pure modules (`bss`, `notif`, `util`).
 //!
-//! `WlanScan` is **never** called: an active scan would disturb the roaming behaviour that is
-//! being observed. The BSS list is whatever Windows has collected on its own.
+//! `WlanScan` is called by one thing only, [`scan`] – the "Scan now!" button: an active scan
+//! disturbs the roaming behaviour that is being observed, so the program never starts one on its
+//! own. The BSS list is whatever Windows has collected on its own.
 
 #![allow(unsafe_code)] // Native Wifi calls: handles and lists allocated by the OS
 
@@ -17,7 +18,7 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCE_ACM,
     WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface,
-    WlanRegisterNotification, dot11_BSS_type_any, wlan_interface_state_connected,
+    WlanRegisterNotification, WlanScan, dot11_BSS_type_any, wlan_interface_state_connected,
     wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection, wlan_intf_opcode_rssi,
 };
 use windows_sys::core::GUID;
@@ -145,7 +146,7 @@ pub fn channel_number(h: &Handle, guid: &GUID) -> Option<u32> {
         .filter(|c| *c > 0)
 }
 
-/// The BSS list Windows has cached, as one block (see `bss::split`). No scan is triggered.
+/// The BSS list Windows has cached, as one block (see `bss::split`). No scan is triggered here (see [`scan`]).
 pub fn bss_block(h: &Handle, guid: &GUID) -> Result<Vec<u8>, u32> {
     let mut list: *mut WLAN_BSS_LIST = null_mut();
     // SAFETY: valid handle, GUID and out-pointer; null SSID = all networks.
@@ -166,6 +167,15 @@ pub fn bss_block(h: &Handle, guid: &GUID) -> Result<Vec<u8>, u32> {
         v
     };
     Ok(block)
+}
+
+/// Asks Windows for a scan (`WlanScan`, all networks, no extra information elements) – **active**;
+/// only the "Scan now!" button calls it. Returns at once; the BSS list has the results a few
+/// seconds later. Windows may refuse (`Err(code)`, e.g. while the adapter is busy or off).
+pub fn scan(h: &Handle, guid: &GUID) -> Result<(), u32> {
+    // SAFETY: valid handle and GUID; null SSID = every network, no extra data, nothing reserved.
+    let rc = unsafe { WlanScan(h.0, guid, null(), null(), null()) };
+    if rc == 0 { Ok(()) } else { Err(rc) }
 }
 
 // ───────────────────────── Notifications ─────────────────────────

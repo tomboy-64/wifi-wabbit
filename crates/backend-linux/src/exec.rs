@@ -1,5 +1,6 @@
 //! Runs a helper program (`nmcli`, `gsettings`, `dhcpcd`) with a timeout and
-//! returns its stdout. Used only for *reading* settings, never for changing them.
+//! returns its stdout. Used for *reading* settings, never for changing them; the one other use
+//! is the "Scan now!" button (`scan::rescan_with_nmcli`).
 //!
 //! Stdout is drained in a thread while we wait, so output larger than the pipe
 //! buffer cannot make the child block (and then look like a timeout). It is taken as bytes and

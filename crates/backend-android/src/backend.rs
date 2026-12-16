@@ -226,6 +226,32 @@ impl ConnectionMonitor for Android {
 }
 
 impl WifiScanner for Android {
+    /// Android 9 and later: four scans per app in 2 minutes while it is in the foreground (the
+    /// Developer option "Wi-Fi scan throttling" switches that off; the app cannot see it).
+    fn scan_limit(&self) -> ScanLimit {
+        ScanLimit::Window {
+            count: 4,
+            span: Duration::from_secs(120),
+        }
+    }
+
+    /// **Active**, only for the "Scan now!" button: `WifiManager.startScan()`. Android limits it
+    /// and says `false`; that is reported, not worked around.
+    fn request_scan(&self, _iface: &str) -> BResult<()> {
+        let started = with_env(|env, ctx| {
+            let wifi = wifi_api::wifi_manager(env, ctx)?;
+            wifi_api::start_scan(env, &wifi)
+        })
+        .map_err(to_error)?;
+        if started {
+            // what the scan finds is read again at once, not after the cache time
+            self.cache().scan = None;
+            Ok(())
+        } else {
+            Err(BackendError::Io(notes::scan_refused().into()))
+        }
+    }
+
     fn cached_results(&self, _iface: &str) -> BResult<Vec<ApEntry>> {
         match self.scan_list() {
             Ok(v) => Ok(v),

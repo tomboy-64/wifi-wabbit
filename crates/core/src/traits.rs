@@ -11,6 +11,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use crate::dns_probe::{DnsCheck, DnsOptions};
 use crate::events::DiagEvent;
@@ -58,12 +59,43 @@ pub trait ConnectionMonitor: Send + Sync {
     }
 }
 
+/// How a platform limits the scans an app may ask for. The monitor counts its own requests
+/// against it (see `scan_guard`) and greys "Scan now!" out accordingly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanLimit {
+    /// No limit is known.
+    None,
+    /// The platform takes a request only this long after the previous one.
+    Pause(Duration),
+    /// The platform takes at most `count` requests in any period of `span`.
+    Window { count: u32, span: Duration },
+}
+
 /// Passive scan: reads the results **already collected by the OS**.
 /// Triggers no scan itself (an active scan would distort the roaming
 /// behavior – exactly what NetHawk wants to avoid).
 /// Returns entries including capabilities already evaluated via `ie_parser`.
+///
+/// The one exception is [`WifiScanner::request_scan`], which the monitor calls only when the
+/// person presses "Scan now!".
 pub trait WifiScanner: Send + Sync {
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>>;
+
+    /// **Active**: asks the platform for a scan now. Returns when the request is made, not when
+    /// the scan is done – what it finds arrives through [`WifiScanner::cached_results`] a few
+    /// seconds later. A platform that limits scans (Android) or needs rights for them (Linux) says
+    /// so as an error; the limits are not worked around. Default: not available.
+    fn request_scan(&self, _iface: &str) -> BResult<()> {
+        Err(BackendError::Unsupported(
+            "this platform cannot start a scan",
+        ))
+    }
+
+    /// How the platform limits [`WifiScanner::request_scan`]: while a request has to wait, the
+    /// button is greyed out. Default: no limit known.
+    fn scan_limit(&self) -> ScanLimit {
+        ScanLimit::None
+    }
 }
 
 /// Push-based events (roam, disconnect, …).

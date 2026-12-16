@@ -280,7 +280,19 @@ impl ConnectionMonitor for Windows {
 }
 
 impl WifiScanner for Windows {
-    /// Passive: what Windows has collected on its own. `WlanScan` is never called.
+    /// `WlanScan` has no documented limit; Microsoft requires a driver that meets the logo
+    /// requirements to complete a scan within 4 s, and a request during a scan is of no use.
+    fn scan_limit(&self) -> ScanLimit {
+        ScanLimit::Pause(Duration::from_secs(4))
+    }
+
+    /// **Active**, only for the "Scan now!" button: `WlanScan`.
+    fn request_scan(&self, iface: &str) -> BResult<()> {
+        let guid = parse_guid(iface)?;
+        self.with_wlan(|h| wlan::scan(h, &guid))
+    }
+
+    /// Passive: what Windows has collected on its own. `WlanScan` is called by the button only.
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>> {
         let guid = parse_guid(iface)?;
         let blk = self.with_wlan(|h| wlan::bss_block(h, &guid))?;
