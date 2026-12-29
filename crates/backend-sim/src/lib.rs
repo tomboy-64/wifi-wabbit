@@ -112,6 +112,11 @@ pub struct Inner {
     scan_requests: AtomicU32,
     /// How the simulated platform limits scans (read once when the monitor starts).
     scan_limit: Mutex<ScanLimit>,
+    /// Why the simulated platform hides the Wi-Fi name and the access point (`None` = it does
+    /// not): a connection without SSID and BSSID, no scan list, until "Try again".
+    hidden: Mutex<Option<String>>,
+    /// How often "Try again" asked the platform again.
+    tries: AtomicU32,
 }
 
 /// Cheaply cloneable handle to the shared simulation.
@@ -385,12 +390,31 @@ impl SimBackend {
             }),
             scan_requests: AtomicU32::new(0),
             scan_limit: Mutex::new(ScanLimit::Pause(std::time::Duration::from_secs(10))),
+            hidden: Mutex::new(None),
+            tries: AtomicU32::new(0),
         }))
     }
 
     /// How often a scan was asked for through `WifiScanner::request_scan`.
     pub fn scan_requests(&self) -> u32 {
         self.scan_requests.load(Ordering::Relaxed)
+    }
+
+    /// The simulated platform hides the Wi-Fi name and the access point from now on, for the
+    /// reason given (like Windows 11 with location access off); [`SimBackend::allow_identity`]
+    /// or "Try again" ends it.
+    pub fn hide_identity(&self, why: &str) {
+        *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+    }
+
+    /// The simulated platform tells the Wi-Fi name and the access point again.
+    pub fn allow_identity(&self) {
+        *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// How often "Try again" asked the platform again.
+    pub fn tries(&self) -> u32 {
+        self.tries.load(Ordering::Relaxed)
     }
 
     /// Changes the limit the simulated platform declares (a pause of 10 s by default, like the
@@ -639,12 +663,26 @@ impl ConnectionMonitor for SimBackend {
         })
     }
 
+    fn hidden(&self) -> Option<String> {
+        self.hidden
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The simulated person "switches location on": what was hidden is told again.
+    fn try_again(&self) {
+        self.tries.fetch_add(1, Ordering::Relaxed);
+        self.allow_identity();
+    }
+
     fn current(&self, _iface: &str) -> BResult<Option<ConnectionInfo>> {
         let mut w = self.w();
         w.advance();
         if !w.connected {
             return Ok(None);
         }
+        let hidden = self.hidden().is_some();
         let a = &self.aps[w.cur];
         let rssi = self.rssi_of(a, &w);
         let pct = ((rssi + 100) * 2).clamp(0, 100) as u8;
@@ -655,17 +693,25 @@ impl ConnectionMonitor for SimBackend {
             _ => 144.0,
         };
         Ok(Some(ConnectionInfo {
-            ssid: a.ssid.unwrap_or("").into(),
-            bssid: a.bssid,
+            ssid: if hidden {
+                String::new()
+            } else {
+                a.ssid.unwrap_or("").into()
+            },
+            bssid: if hidden { Bssid::UNKNOWN } else { a.bssid },
             ipv4: Some(Ipv4Addr::new(10, 20, 4, 87)),
             rssi_dbm: rssi,
             signal_pct: pct,
             channel: a.channel,
             freq_mhz: a.freq,
             band: Band::from_freq_mhz(a.freq),
-            standard: a.standard,
-            rx_mbps: Some((max * pct as f32 / 100.0).round()),
-            tx_mbps: Some((max * pct as f32 / 100.0 * 0.85).round()),
+            standard: if hidden {
+                WifiStandard::Legacy
+            } else {
+                a.standard
+            },
+            rx_mbps: (!hidden).then(|| (max * pct as f32 / 100.0).round()),
+            tx_mbps: (!hidden).then(|| (max * pct as f32 / 100.0 * 0.85).round()),
             // The desktop reads the width of the rates like Linux does: the AP's width, halved
             // where the signal is weak (rate control falls back to narrower channels). The phone
             // profile gets none, like Android.
@@ -727,6 +773,9 @@ impl WifiScanner for SimBackend {
     }
 
     fn cached_results(&self, _iface: &str) -> BResult<Vec<ApEntry>> {
+        if let Some(why) = self.hidden() {
+            return Err(BackendError::PermissionDenied(why));
+        }
         let w = self.w();
         Ok(self
             .aps

@@ -80,6 +80,8 @@ pub struct Settings {
     /// Ask the platform for a scan now: the "Scan now!" button (UI sets, worker clears). The one
     /// **active** call on the scanner – the program otherwise only reads what the OS has collected.
     pub scan_now: bool,
+    /// Ask the platform again for what it hides: the "Try again" button (UI sets, worker clears).
+    pub try_again: bool,
     /// Start (`Some(true)`) or stop (`Some(false)`) the helper that measures TCP statistics with
     /// administrator rights (UI sets, worker clears).
     pub tcp_helper_request: Option<bool>,
@@ -97,6 +99,7 @@ impl Default for Settings {
             dns_domain: dns_probe::DEFAULT_DOMAIN.into(),
             check_now: false,
             scan_now: false,
+            try_again: false,
             tcp_helper_request: None,
         }
     }
@@ -424,6 +427,9 @@ pub struct UiState {
     pub scan_err: Option<String>,
     /// The last "Scan now!" and what came of it.
     pub scan_request: Option<ScanNote>,
+    /// Why the platform hides the Wi-Fi name and the access point (`ConnectionMonitor::hidden`);
+    /// the cards name it and offer "Try again".
+    pub hidden: Option<String>,
     /// "Scan now!" is greyed out until then, by the limit of the platform (`scan_guard`); the
     /// card compares with its clock, so the value may lie in the past.
     pub scan_blocked_until: Option<TimestampMs>,
@@ -760,6 +766,7 @@ fn take_requests(settings: &Mutex<Settings>) -> Settings {
     if s.adapter_id.is_some() {
         s.check_now = false;
         s.scan_now = false;
+        s.try_again = false;
         s.tcp_helper_request = None;
     }
     cfg
@@ -1082,6 +1089,8 @@ impl AssocTracker {
             if promised.is_none() {
                 let (how, from) = match prev {
                     None => (How::Connect, None),
+                    // the platform starts or stops naming the AP: no roam, a new association
+                    Some(b) if b.is_unknown() || c.bssid.is_unknown() => (How::Connect, None),
                     Some(b) if b != c.bssid => (How::Roam, Some(b)),
                     Some(_) => (How::Reassoc, None),
                 };
@@ -1527,6 +1536,16 @@ impl Worker {
             self.log(LogLevel::Info, format!("Adapter selected: {iface}"));
         }
 
+        // "Try again": what the platform hid is asked for again before the round reads it
+        if cfg.try_again {
+            self.src.connection.try_again();
+            self.last_scan = None; // the scan list is read in this round too
+            self.log(
+                LogLevel::Info,
+                "Asking the platform again for the Wi-Fi name and the access point (Try again button)",
+            );
+        }
+
         // 1) Connection
         let mut conn_read = true;
         let conn = match self.src.connection.current(iface) {
@@ -1540,6 +1559,7 @@ impl Worker {
                 None
             }
         };
+        lock(&self.state).hidden = self.src.connection.hidden();
         let rssi = conn.as_ref().map(|c| c.rssi_dbm);
 
         // 2) Counters (Option -> "not measurable")
@@ -1778,7 +1798,12 @@ impl Worker {
                         c.signal_pct.to_string(),
                         c.channel.to_string(),
                         c.freq_mhz.to_string(),
-                        c.standard.label().into(),
+                        // a connection whose AP the platform hides has no standard either
+                        if c.bssid.is_unknown() {
+                            String::new()
+                        } else {
+                            c.standard.label().into()
+                        },
                         opt(c.rx_mbps),
                         opt(c.tx_mbps),
                         opt(c.link_width_mhz),
@@ -2744,36 +2769,39 @@ mod tests {
             adapter_id: Some("wlan0".into()),
             check_now: true,
             scan_now: true,
+            try_again: true,
             tcp_helper_request: Some(true),
             ..Settings::default()
         });
         let round = take_requests(&settings);
-        assert!(round.check_now && round.scan_now);
+        assert!(round.check_now && round.scan_now && round.try_again);
         assert_eq!(round.tcp_helper_request, Some(true));
         {
             let left = lock(&settings);
-            assert!(!left.check_now && !left.scan_now);
+            assert!(!left.check_now && !left.scan_now && !left.try_again);
             assert_eq!(left.tcp_helper_request, None);
         }
         // a request made after that is for the next round
         lock(&settings).check_now = true;
         lock(&settings).scan_now = true;
+        lock(&settings).try_again = true;
         let round = take_requests(&settings);
-        assert!(round.check_now && round.scan_now);
+        assert!(round.check_now && round.scan_now && round.try_again);
         let round = take_requests(&settings);
-        assert!(!round.check_now && !round.scan_now);
+        assert!(!round.check_now && !round.scan_now && !round.try_again);
         // nothing to run them on: they wait for an adapter
         let settings = Mutex::new(Settings {
             adapter_id: None,
             check_now: true,
             scan_now: true,
+            try_again: true,
             tcp_helper_request: Some(false),
             ..Settings::default()
         });
         let round = take_requests(&settings);
-        assert!(round.check_now && round.scan_now);
+        assert!(round.check_now && round.scan_now && round.try_again);
         let left = lock(&settings);
-        assert!(left.check_now && left.scan_now);
+        assert!(left.check_now && left.scan_now && left.try_again);
         assert_eq!(left.tcp_helper_request, Some(false));
     }
 

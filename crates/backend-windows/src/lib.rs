@@ -7,6 +7,7 @@
 //! yet** – see docs/ARCHITECTURE.md for the list of things to verify there.
 
 pub mod bss;
+pub mod location;
 pub mod netinfo;
 pub mod notes;
 pub mod notif;

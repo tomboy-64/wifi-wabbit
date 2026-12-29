@@ -57,6 +57,17 @@ pub trait ConnectionMonitor: Send + Sync {
     fn association(&self, _iface: &str) -> BResult<AssocFacts> {
         Ok(AssocFacts::default())
     }
+
+    /// Why the platform hides the Wi-Fi name and the access point right now (Windows 11 while
+    /// location access is off): `current` then answers with the SSID empty and the BSSID
+    /// [`Bssid::UNKNOWN`], and the card offers "Try again". `None` = nothing is hidden.
+    fn hidden(&self) -> Option<String> {
+        None
+    }
+
+    /// Asks the platform again for what it refused (the "Try again" button; the platform may
+    /// show its own notice for that). Default: nothing to ask again.
+    fn try_again(&self) {}
 }
 
 /// How a platform limits the scans an app may ask for. The monitor counts its own requests

@@ -167,10 +167,28 @@ fn roam_ft_text(ft: Option<bool>, inferred: Option<bool>) -> (&'static str, &'st
 
 // ───────────────────────── 3 · Current connection ─────────────────────────
 
+const TRY_AGAIN_TIP: &str = "Asks the system once more for what it refused: the Wi-Fi name, the access point and \
+the list of networks. Windows may show its location notice again. It helps after location access was switched \
+on (Settings → Privacy & security → Location, or by your administrator); the program does not ask on its own, \
+because every request makes Windows show that notice.";
+
+/// What the platform hides (Windows 11 without location access) and the button that asks again.
+fn hidden_note(ui: &mut Ui, why: &str, settings: &SharedSettings) {
+    ui.add(egui::Label::new(RichText::new(why).color(WARN).small()).wrap());
+    let r = ui.button("Try again");
+    if tip_ui(r, TRY_AGAIN_TIP).clicked() {
+        settings.lock().unwrap_or_else(|e| e.into_inner()).try_again = true;
+    }
+    ui.add_space(6.0);
+}
+
 pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
     // The question before Windows' prompt (open only after "Enable TCP statistics …").
     crate::tcp_helper_ui::dialog(ui.ctx(), &st.tcp_helper, settings);
     card(ui, "Current connection", Some(Axis::Passive), |ui| {
+        if let Some(why) = &st.hidden {
+            hidden_note(ui, why, settings);
+        }
         let Some(c) = &st.connection else {
             ui.add(
                 egui::Label::new(
@@ -192,8 +210,17 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
             ui,
             "conn_grid",
             vec![
-                Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP),
-                Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP),
+                if c.bssid.is_unknown() {
+                    // the platform does not name the network or the access point
+                    Row::text("SSID", muted("unknown")).tip(SSID_TIP)
+                } else {
+                    Row::text("SSID", RichText::new(&c.ssid).strong()).tip(SSID_TIP)
+                },
+                if c.bssid.is_unknown() {
+                    Row::text("BSSID", muted("unknown")).tip(BSSID_TIP)
+                } else {
+                    Row::text("BSSID", mono(c.bssid.to_string())).tip(BSSID_TIP)
+                },
                 Row::new("Channel / band", |ui| {
                     let r = ui.add(
                         egui::Label::new(RichText::new(format!(
@@ -223,7 +250,11 @@ pub fn connection(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
                 .tip(CHANNEL_TIP),
                 Row::text(
                     "Wi-Fi standard",
-                    RichText::new(standard_text(c.standard, c.link_width_mhz)),
+                    if c.bssid.is_unknown() {
+                        muted("unknown")
+                    } else {
+                        RichText::new(standard_text(c.standard, c.link_width_mhz))
+                    },
                 )
                 .tip(STANDARD_TIP),
                 Row::opt(
@@ -1276,7 +1307,9 @@ pub fn wifi_networks(ui: &mut Ui, st: &UiState, settings: &SharedSettings) {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs(1));
             }
-            if let Some(e) = &st.scan_err {
+            if let Some(why) = &st.hidden {
+                hidden_note(ui, why, settings); // says what the error below would
+            } else if let Some(e) = &st.scan_err {
                 ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
             }
             let nets = networks(st, connected, extra.as_ref());
@@ -3520,5 +3553,93 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is not drawn"));
             assert!(r.max.x <= width, "{name} sticks out: {r:?}");
         }
+    }
+
+    // ── what the platform hides, and the button that asks again ──
+
+    const WHY: &str = "Windows hides the Wi-Fi name while location access is off.";
+
+    fn hidden_state() -> UiState {
+        UiState {
+            hidden: Some(WHY.into()),
+            connection: Some(ConnectionInfo {
+                ssid: String::new(),
+                bssid: Bssid::UNKNOWN,
+                standard: WifiStandard::Legacy,
+                ..conn(1, Band::Ghz5, 5180)
+            }),
+            scan_err: Some("scan list: denied".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_hidden_connection_says_why_shows_unknown_names_and_keeps_signal_and_channel() {
+        let settings = settings_with(Some("wlan0"));
+        let f = click_through(egui::vec2(700.0, 1400.0), None, |ui| {
+            connection(ui, &hidden_state(), &settings)
+        });
+        assert!(
+            f.has_text(WHY),
+            "the reason is the first thing the card says"
+        );
+        assert!(f.has_text("Try again"));
+        // SSID, BSSID and the standard are told as unknown, not as an empty name or a zero address
+        assert_eq!(f.texts.iter().filter(|(t, ..)| t == "unknown").count(), 3);
+        assert!(!f.has_text("00:00:00:00:00:00"));
+        assert!(f.has_text("36 · 5 GHz (5180 MHz)"), "the channel stays");
+    }
+
+    #[test]
+    fn a_known_connection_has_no_note_no_button_and_its_names() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState {
+            connection: Some(conn(1, Band::Ghz5, 5180)),
+            ..Default::default()
+        };
+        let f = click_through(egui::vec2(700.0, 1400.0), None, |ui| {
+            connection(ui, &st, &settings)
+        });
+        assert!(!f.has_text("Try again"));
+        assert!(f.has_text("Corp"));
+        assert!(!f.has_text("unknown"));
+    }
+
+    #[test]
+    fn try_again_asks_once_in_either_card_and_the_networks_card_does_not_repeat_the_error() {
+        let st = hidden_state();
+        let connection_card = settings_with(Some("wlan0"));
+        click_through(egui::vec2(700.0, 1400.0), Some("Try again"), |ui| {
+            connection(ui, &st, &connection_card)
+        });
+        assert!(connection_card.lock().unwrap().try_again);
+
+        let networks_card = settings_with(Some("wlan0"));
+        let f = click_through(egui::vec2(700.0, 900.0), Some("Try again"), |ui| {
+            wifi_networks(ui, &st, &networks_card)
+        });
+        assert!(networks_card.lock().unwrap().try_again);
+        assert!(f.has_text(WHY));
+        assert!(
+            !f.has_text("scan list: denied"),
+            "the reason is said once, in words the person can act on"
+        );
+        // the other requests stay alone
+        let s = networks_card.lock().unwrap();
+        assert!(!s.scan_now && !s.check_now);
+    }
+
+    #[test]
+    fn the_networks_card_keeps_a_plain_scan_error_without_a_button() {
+        let settings = settings_with(Some("wlan0"));
+        let st = UiState {
+            scan_err: Some("scan list: busy".into()),
+            ..Default::default()
+        };
+        let f = click_through(egui::vec2(700.0, 900.0), None, |ui| {
+            wifi_networks(ui, &st, &settings)
+        });
+        assert!(f.has_text("scan list: busy"));
+        assert!(!f.has_text("Try again"));
     }
 }

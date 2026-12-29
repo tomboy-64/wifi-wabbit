@@ -19,7 +19,8 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface,
     WlanRegisterNotification, WlanScan, dot11_BSS_type_any, wlan_interface_state_connected,
-    wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection, wlan_intf_opcode_rssi,
+    wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection,
+    wlan_intf_opcode_interface_state, wlan_intf_opcode_rssi,
 };
 use windows_sys::core::GUID;
 
@@ -131,6 +132,14 @@ pub fn current_connection(
         Err(ERROR_INVALID_STATE) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Whether the adapter is connected (`wlan_intf_opcode_interface_state`). Unlike
+/// [`current_connection`] this is not one of the calls that need location access; it says
+/// nothing about the access point.
+pub fn is_connected(h: &Handle, guid: &GUID) -> Result<bool, u32> {
+    query::<i32>(h, guid, wlan_intf_opcode_interface_state)
+        .map(|state| state == wlan_interface_state_connected)
 }
 
 /// RSSI of the connected AP in dBm, if the driver reports it.

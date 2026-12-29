@@ -60,6 +60,9 @@ pub struct Bssid(pub [u8; 6]);
 
 impl fmt::Display for Bssid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_unknown() {
+            return f.write_str("unknown");
+        }
         let b = self.0;
         write!(
             f,
@@ -70,8 +73,20 @@ impl fmt::Display for Bssid {
 }
 
 impl Bssid {
+    /// The access point of a connection that the platform does not name (Windows 11 while location
+    /// access is off). No access point has the address 00:00:00:00:00:00, so it cannot be mixed up
+    /// with one; it shows as "unknown" everywhere (UI, log, CSV).
+    pub const UNKNOWN: Bssid = Bssid([0; 6]);
+
+    pub fn is_unknown(&self) -> bool {
+        self.0 == [0; 6]
+    }
+
     /// Short form for narrow layouts: the last 3 octets.
     pub fn short(&self) -> String {
+        if self.is_unknown() {
+            return "unknown".into();
+        }
         let b = self.0;
         format!("…{:02x}:{:02x}:{:02x}", b[3], b[4], b[5])
     }

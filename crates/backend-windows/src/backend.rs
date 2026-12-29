@@ -1,7 +1,7 @@
 //! The Windows implementation of the `core` traits on top of Native Wifi and IP Helper.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use wifi_wabbit_core::ie_parser::parse_standard;
 use wifi_wabbit_core::models::*;
 use wifi_wabbit_core::traits::*;
 
+use crate::location::{self, LocationGate};
 use crate::netinfo::{AdapterNet, prefix_to_mask};
 use crate::notif::{self, Decoder};
 use crate::util::{self, guid_from_str, ssid_to_string};
@@ -26,6 +27,9 @@ const NET_TTL: Duration = Duration::from_secs(2);
 pub struct Windows {
     wlan: Mutex<Option<wlan::Handle>>,
     net: Mutex<Option<(Instant, Vec<AdapterNet>)>>,
+    /// Whether Windows refused the calls that need location access (see `location`). Shared with
+    /// the instance of the event thread.
+    gate: Arc<Mutex<LocationGate>>,
 }
 
 impl Default for Windows {
@@ -61,6 +65,16 @@ impl Windows {
         Self {
             wlan: Mutex::new(None),
             net: Mutex::new(None),
+            gate: Arc::new(Mutex::new(LocationGate::default())),
+        }
+    }
+
+    /// A second instance with its own handle that shares the location gate.
+    fn sharing(&self) -> Self {
+        Self {
+            wlan: Mutex::new(None),
+            net: Mutex::new(None),
+            gate: self.gate.clone(),
         }
     }
 
@@ -85,6 +99,31 @@ impl Windows {
         Err(win_err(last))
     }
 
+    /// [`Windows::with_wlan`] for the calls that Windows 11 counts as requests for the location
+    /// (`WlanGetNetworkBssList`, `WlanQueryInterface` for the current connection, `WlanScan`):
+    /// once Windows has refused one, none is made until `try_again` or a new `subscribe`.
+    fn with_location<R>(&self, f: impl Fn(&wlan::Handle) -> Result<R, u32>) -> BResult<R> {
+        if lock(&self.gate).blocked() {
+            return Err(BackendError::PermissionDenied(location::HIDDEN.into()));
+        }
+        self.probe_location(f)
+    }
+
+    /// Makes the call whatever the gate says and records what Windows answers.
+    fn probe_location<R>(&self, f: impl Fn(&wlan::Handle) -> Result<R, u32>) -> BResult<R> {
+        match self.with_wlan(f) {
+            Err(BackendError::PermissionDenied(_)) => {
+                lock(&self.gate).denied();
+                Err(BackendError::PermissionDenied(location::HIDDEN.into()))
+            }
+            Ok(v) => {
+                lock(&self.gate).granted();
+                Ok(v)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn nets(&self) -> BResult<Vec<AdapterNet>> {
         let mut g = lock(&self.net);
         if let Some((t, v)) = g.as_ref()
@@ -104,7 +143,7 @@ impl Windows {
     /// BSSID and SSID of the AP the adapter is connected to right now.
     fn ap_now(&self, guid: &GUID) -> Option<(Bssid, String)> {
         let a = self
-            .with_wlan(|h| wlan::current_connection(h, guid))
+            .with_location(|h| wlan::current_connection(h, guid))
             .ok()??;
         let assoc = a.wlanAssociationAttributes;
         Some((
@@ -118,6 +157,9 @@ impl Windows {
         for attempt in 0..3 {
             if let Some(ap) = self.ap_now(guid) {
                 return Some(ap);
+            }
+            if lock(&self.gate).blocked() {
+                return None; // Windows refuses: waiting does not change that
             }
             if attempt < 2 {
                 thread::sleep(Duration::from_millis(200));
@@ -158,18 +200,57 @@ impl AdapterSource for Windows {
     }
 }
 
+impl Windows {
+    /// The connection as far as Windows tells it while location access is off: whether the
+    /// adapter is connected, the signal and the channel – none of them is a call that needs the
+    /// location. No Wi-Fi name, no access point (`location::hidden_connection`).
+    fn current_without_names(&self, iface: &str, guid: &GUID) -> BResult<Option<ConnectionInfo>> {
+        if !self.with_wlan(|h| wlan::is_connected(h, guid))? {
+            return Ok(None);
+        }
+        let rssi = self
+            .with_wlan(|h| Ok(wlan::rssi(h, guid)))
+            .ok()
+            .flatten()
+            .ok_or(BackendError::Unsupported("driver reports no signal in dBm"))?;
+        let channel = self
+            .with_wlan(|h| Ok(wlan::channel_number(h, guid)))
+            .ok()
+            .flatten();
+        let ipv4 = self.net_of(iface).and_then(|n| iphlp::first_ipv4(&n));
+        Ok(Some(location::hidden_connection(rssi, channel, ipv4)))
+    }
+}
+
 impl ConnectionMonitor for Windows {
+    fn hidden(&self) -> Option<String> {
+        lock(&self.gate)
+            .blocked()
+            .then(|| location::HIDDEN.to_string())
+    }
+
+    /// The "Try again" button: the next round makes the calls again (Windows may show its own
+    /// notice for that).
+    fn try_again(&self) {
+        lock(&self.gate).reset();
+    }
+
     fn current(&self, iface: &str) -> BResult<Option<ConnectionInfo>> {
         let guid = parse_guid(iface)?;
-        let Some(attrs) = self.with_wlan(|h| wlan::current_connection(h, &guid))? else {
-            return Ok(None);
+        let attrs = match self.with_location(|h| wlan::current_connection(h, &guid)) {
+            Ok(Some(a)) => a,
+            Ok(None) => return Ok(None),
+            Err(BackendError::PermissionDenied(_)) => {
+                return self.current_without_names(iface, &guid);
+            }
+            Err(e) => return Err(e),
         };
         let assoc = attrs.wlanAssociationAttributes;
         let bssid = Bssid(assoc.dot11Bssid);
 
         // The BSS cache entry of the current AP: frequency, advertised standard, fallback RSSI.
         let entry = self
-            .with_wlan(|h| wlan::bss_block(h, &guid))
+            .with_location(|h| wlan::bss_block(h, &guid))
             .ok()
             .and_then(|blk| bss::split(&blk).into_iter().find(|b| b.bssid() == bssid));
 
@@ -218,7 +299,7 @@ impl ConnectionMonitor for Windows {
     /// WLAN API tells nothing else about the association.
     fn association(&self, iface: &str) -> BResult<AssocFacts> {
         let guid = parse_guid(iface)?;
-        let Some(attrs) = self.with_wlan(|h| wlan::current_connection(h, &guid))? else {
+        let Some(attrs) = self.with_location(|h| wlan::current_connection(h, &guid))? else {
             return Ok(AssocFacts::default());
         };
         let sec = attrs.wlanSecurityAttributes;
@@ -289,13 +370,14 @@ impl WifiScanner for Windows {
     /// **Active**, only for the "Scan now!" button: `WlanScan`.
     fn request_scan(&self, iface: &str) -> BResult<()> {
         let guid = parse_guid(iface)?;
-        self.with_wlan(|h| wlan::scan(h, &guid))
+        // a press is the person asking: Windows is asked even if it refused before
+        self.probe_location(|h| wlan::scan(h, &guid))
     }
 
     /// Passive: what Windows has collected on its own. `WlanScan` is called by the button only.
     fn cached_results(&self, iface: &str) -> BResult<Vec<ApEntry>> {
         let guid = parse_guid(iface)?;
-        let blk = self.with_wlan(|h| wlan::bss_block(h, &guid))?;
+        let blk = self.with_location(|h| wlan::bss_block(h, &guid))?;
         Ok(bss::to_ap_entries(&blk, now_ms()))
     }
 }
@@ -322,10 +404,12 @@ impl LinkStatsSource for Windows {
 impl EventSource for Windows {
     fn subscribe(&self, iface: &str) -> BResult<Receiver<DiagEvent>> {
         let guid = parse_guid(iface)?;
+        // a new adapter selection asks Windows once more what it refused before
+        lock(&self.gate).reset();
         let (raw_tx, raw_rx) = mpsc::channel();
         let sub = wlan::Subscription::start(guid, raw_tx).map_err(win_err)?;
 
-        let lookup = Windows::new(); // its own handle: the callback thread never touches ours
+        let lookup = self.sharing(); // its own handle: the callback thread never touches ours
         let mut dec = Decoder::default();
         if let Some((bssid, ssid)) = lookup.ap_now(&guid) {
             dec.seed(bssid, ssid);

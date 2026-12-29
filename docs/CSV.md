@@ -196,7 +196,7 @@ folder; the retention does not touch them.
 |---|---|
 | `ts_ms` | milliseconds since 1970-01-01 00:00:00 **UTC** (Unix epoch), integer. Passive tables: the time of the sample or event. Active tables: see section 5 |
 | `*_ms` | milliseconds. Decimal (`5.50`) only in `active_dns`, otherwise integer |
-| `bssid`, `*_bssid` | `aa:bb:cc:dd:ee:ff`, lower case |
+| `bssid`, `*_bssid` | `aa:bb:cc:dd:ee:ff`, lower case; the word `unknown` where the platform is connected but does not name the access point (Windows with location access off, see the notes) |
 | `rssi_dbm` | dBm, negative integer |
 | text | English; free text (`ssid`, `detail`, `finding`, `text`, `note`) may contain anything the network or the OS reports |
 
@@ -210,9 +210,9 @@ columns, in the same order (`roaming` has `from_bssid` and `to_bssid` instead of
 |---|---|---|
 | `ts_ms` | int | time, see above |
 | `session` | int | the time (`ts_ms` scale) at which the program was started. `assoc`, `run`, `probe_id` and `check_id` restart at 1 with every program start, so **a number is only unique together with `session`** |
-| `assoc` | int | **association counter**: counted by the program, 1 for the first association of a program start. A new association starts when the sampled BSSID differs from the sample before, when there was no link in the sample before, when a roam or connect event names an AP the samples have not shown yet, or when the station counters `retries` / `beacon_loss` fall although the AP is the same. The number rises and may skip values; it is **not** the number of times the AP changed. Empty = not associated |
-| `ssid` | text | network name of that association. Empty = not associated (or the OS gave none) |
-| `bssid` | text | access point of that association. Empty = not associated |
+| `assoc` | int | **association counter**: counted by the program, 1 for the first association of a program start. A new association starts when the sampled BSSID differs from the sample before (also from `unknown` to a real address and back: that is a connect with empty `from_bssid`, never a roam), when there was no link in the sample before, when a roam or connect event names an AP the samples have not shown yet, or when the station counters `retries` / `beacon_loss` fall although the AP is the same. The number rises and may skip values; it is **not** the number of times the AP changed. Empty = not associated |
+| `ssid` | text | network name of that association. Empty = not associated (or the OS gave none – also while `bssid` is `unknown`) |
+| `bssid` | text | access point of that association. Empty = not associated. `unknown` = associated, but the platform does not tell which access point (and no network name either) |
 
 What "the link the row belongs to" means per table:
 
@@ -310,7 +310,7 @@ The radio link and the address:
 | `signal_pct` | int 0–100 | **Linux, Android:** `clamp(2·(rssi_dbm + 100), 0, 100)`, i.e. −100 dBm = 0, −50 dBm = 100. **Windows:** the driver's own "signal quality" (`wlanSignalQuality`), *not* derived from `rssi_dbm` – not comparable between platforms |
 | `channel` | int | channel number (band from `freq_mhz`) |
 | `freq_mhz` | int | centre frequency of the channel |
-| `standard` | text | `a/b/g`, `Wi-Fi 4` … `Wi-Fi 8` – the PHY generation of the current link |
+| `standard` | text | `a/b/g`, `Wi-Fi 4` … `Wi-Fi 8` – the PHY generation of the current link. Empty while `bssid` is `unknown` |
 | `rx_mbps`, `tx_mbps` | float | negotiated link rate (Mbit/s), **not** throughput; may be fractional; empty if the OS gives none |
 | `link_width_mhz` | int | channel width of the **link** in MHz (5, 10, 20, 40, 80, 160 or 320), as the driver reports it for the rates in use – the wider of the last transmit and receive rate. **Linux only**; empty on Windows and Android, and on Linux while the driver gives no rate. A rate without a width flag is 20 MHz. What the AP announces is `associations.ap_width_mhz`; the link can be narrower (an adapter that supports less, or rate control that falls back at weak signal or on a busy channel), never meant to be wider |
 | `ipv4` | text | the adapter's IPv4 address at that moment; empty = none (yet), or the platform gives none. A change within one `assoc` is a new lease; a change at a roam is another network or VLAN behind the new access point |
@@ -529,6 +529,18 @@ only `timeout` rows; the series ends 10 ticks after the last change.
 * **Retries / beacon loss on Linux** reset at every association; `assoc` marks where, see `link`.
   On Windows and Android they do not exist. Some Linux drivers never move `beacon_loss`; then only
   retries mark a new association with the same AP, and the beacon losses are in `events`.
+* **Windows with location access off: `bssid` is `unknown`.** Windows 11 (24H2 and later) treats the
+  calls that name the network and the access point as requests for the location and refuses them
+  while location access is off – an organisation's policy can switch it off for everybody. The
+  program asks once, then stops asking (every request makes Windows show a notice) until the person
+  presses *Try again*, selects the adapter again or presses *Scan now!*. While it is refused the
+  `link` rows keep `rssi_dbm`, `signal_pct`, `channel`, `freq_mhz` and the counters;
+  `ssid` is empty, `bssid` is `unknown`, and `rx_mbps`, `tx_mbps`, `link_width_mhz` and
+  `standard` are empty; the `associations` row has the same `ssid`/`bssid`. The scan list is
+  not available, so there are no beacon facts (`ap_*` columns empty) and the program cannot tell
+  access points apart: a roam does not start a new association (the association ends when the
+  adapter disconnects). When the names come back (or go away) a new association starts (`how` =
+  `connect`, `from_bssid` empty).
 * **`assoc` is what the program saw.** An association that begins and ends between two samples,
   without an event, is not counted; on Windows and Android a re-association with the same AP that no
   event reports is not either (Linux shows it in the falling counters). Very rarely an association
