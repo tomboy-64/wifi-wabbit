@@ -277,7 +277,7 @@ impl ConnectionMonitor for Windows {
         let standard = util::phy_standard(assoc.dot11PhyType)
             .or_else(|| entry.as_ref().map(|b| parse_standard(&b.ies)))
             .unwrap_or(WifiStandard::Legacy);
-        let kbps = |v: u32| (v > 0).then(|| v as f32 / 1000.0);
+        let kbps = |v: u32| (v > 0).then_some(v as f32 / 1000.0);
 
         Ok(Some(ConnectionInfo {
             ssid: ssid_to_string(&assoc.dot11Ssid).unwrap_or_default(),
